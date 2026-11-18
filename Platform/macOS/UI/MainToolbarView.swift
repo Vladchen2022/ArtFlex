@@ -8,6 +8,24 @@ struct MainToolbarView: View {
     @State private var isRecoveryPresented = false
 
     var body: some View {
+        Group {
+            if editingViewModel.isSimplePainting {
+                simpleToolbar
+            } else {
+                regularToolbar
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color(red: 0.13, green: 0.13, blue: 0.14))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.white.opacity(0.07))
+                .frame(height: 1)
+        }
+    }
+
+    private var regularToolbar: some View {
         HStack(spacing: 14) {
             toolbarTextButton("新建") { hostViewModel.performCommand("new") }
             .disabled(hostViewModel.command("new")?.unavailableReason != nil)
@@ -59,6 +77,7 @@ struct MainToolbarView: View {
 
             Button { editingViewModel.isCommandSearchPresented = true } label: { Image(systemName: "magnifyingglass") }
                 .buttonStyle(.plain).accessibilityLabel("搜索命令").help("搜索命令 (Shift+Cmd+P)")
+            SimplePaintingProfilePicker(viewModel: editingViewModel)
             divider
 
             compactSlider(
@@ -113,6 +132,42 @@ struct MainToolbarView: View {
 
             Spacer(minLength: 0)
 
+            documentTitle
+        }
+    }
+
+    private var simpleToolbar: some View {
+        HStack(spacing: 14) {
+            ForEach(["new", "open", "save", "export"], id: \.self) { id in
+                if let command = hostViewModel.command(id) {
+                    toolbarTextButton(["new": "新建", "open": "打开", "save": "保存", "export": "导出"][id] ?? command.title) {
+                        hostViewModel.performCommand(id)
+                    }
+                    .disabled(command.unavailableReason != nil)
+                }
+            }
+            divider
+            ForEach(["undo", "redo"], id: \.self) { id in
+                if let command = editingViewModel.command(id) {
+                    Button(action: command.action) {
+                        Image(systemName: id == "undo" ? "arrow.uturn.backward" : "arrow.uturn.forward")
+                    }
+                    .buttonStyle(.plain)
+                    .buttonTooltip(command.title)
+                    .disabled(command.unavailableReason != nil)
+                }
+            }
+            Spacer(minLength: 0)
+            documentTitle
+            divider
+            SimplePaintingProfilePicker(viewModel: editingViewModel)
+            Button("退出简易模式") { editingViewModel.exitSimplePainting() }
+                .controlSize(.small)
+        }
+    }
+
+    private var documentTitle: some View {
+        HStack(spacing: 10) {
             Text(hostViewModel.workspace.document.metadata.name)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Color.white.opacity(0.82))
@@ -121,20 +176,9 @@ struct MainToolbarView: View {
             Circle()
                 .fill(saveIndicatorColor)
                 .frame(width: 10, height: 10)
-                .overlay(
-                    Circle()
-                        .stroke(Color.white.opacity(0.18), lineWidth: 1)
-                )
+                .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
                 .help(saveIndicatorDescription)
                 .accessibilityLabel(saveIndicatorDescription)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Color(red: 0.13, green: 0.13, blue: 0.14))
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color.white.opacity(0.07))
-                .frame(height: 1)
         }
     }
 

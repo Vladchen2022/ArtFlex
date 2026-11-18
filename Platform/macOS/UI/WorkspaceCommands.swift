@@ -91,8 +91,20 @@ extension WorkspaceViewModel {
             .init(id: "snapshot", title: "保存画布快照", category: "视图", action: requestSnapshotSavePrimaryAction),
             .init(id: "compare", title: "快照对比", category: "视图", unavailableReason: savedSnapshotCount == 0 ? "需要先保存快照" : nil, action: requestOpenSnapshotCompare)
         ]
-        return commands.map { command in
+        return commands.filter { command in
+            guard isSimplePainting else { return true }
+            switch command.id {
+            case "new", "open", "save", "saveAs", "export", "undo", "redo", "clearSelection",
+                 "fit", "actualSize", "zoomIn", "zoomOut", "newLayer", "duplicate":
+                return true
+            case "transform": return simplePaintingAllows(.freeTransform)
+            default: return false
+            }
+        }.map { command in
             var result = command
+            if isSimplePainting && ["newLayer", "duplicate"].contains(command.id) && !canAddSimplePaintingLayer {
+                result.unavailableReason = "已达到简易配置的图层上限"
+            }
             if draftBlocked && !["undo", "redo", "fit", "actualSize", "zoomIn", "zoomOut"].contains(command.id) { result.unavailableReason = "请先应用或取消调整" }
             return result
         }
@@ -196,9 +208,11 @@ private struct ArtFlexWorkspaceMenuItems: View {
             command("new", host)
             command("open", host)
             Menu("打开最近工程") { RecentProjectsMenu(model: host) }
-            Button("导入分层工程（ORA）…") { host.layerExchange.present(.importing) }
-            Button("导出分层工程（ORA）…") { host.layerExchange.present(.exporting) }
-            Button("管理保存的方案…") { host.branches.isPresented = true }
+            if !host.isSimplePainting {
+                Button("导入分层工程（ORA）…") { host.layerExchange.present(.importing) }
+                Button("导出分层工程（ORA）…") { host.layerExchange.present(.exporting) }
+                Button("管理保存的方案…") { host.branches.isPresented = true }
+            }
             if let documents {
                 Button("关闭当前文档") { documents.close(documents.activeID) }.keyboardShortcut("w", modifiers: .command)
                 if !documents.recoverable.isEmpty {
@@ -206,11 +220,13 @@ private struct ArtFlexWorkspaceMenuItems: View {
                         ForEach(documents.recoverable) { item in Button(item.name) { documents.recover(item) } }
                     }
                 }
-                Menu("复制当前图层到文档") {
-                    ForEach(documents.sessions.filter { $0.id != documents.activeID }) { session in
-                        Button(session.model.workspace.document.metadata.name) { documents.copyActiveLayer(to: session.id) }
-                    }
-                }.disabled(documents.sessions.count < 2 || documents.isTransferring)
+                if !host.isSimplePainting {
+                    Menu("复制当前图层到文档") {
+                        ForEach(documents.sessions.filter { $0.id != documents.activeID && !$0.model.isSimplePainting }) { session in
+                            Button(session.model.workspace.document.metadata.name) { documents.copyActiveLayer(to: session.id) }
+                        }
+                    }.disabled(documents.sessions.count < 2 || documents.isTransferring)
+                }
             }
         case .save:
             command("save", host)
@@ -221,32 +237,44 @@ private struct ArtFlexWorkspaceMenuItems: View {
             command("undo", editor)
             command("redo", editor)
         case .editing:
-            Button("合并拷贝") { editor.copyMergedPixels() }.keyboardShortcut("c", modifiers: [.command, .shift])
+            if !editor.isSimplePainting {
+                Button("合并拷贝") { editor.copyMergedPixels() }.keyboardShortcut("c", modifiers: [.command, .shift])
+            }
             Button("删除选区内容") { editor.deleteSelectionOrActiveLayer() }.keyboardShortcut(.delete, modifiers: [])
                 .disabled(editor.isTransformingSelection || editor.isWorkflowAdjustmentActive)
             Divider()
-            Button("应用变形") { editor.applySelectionTransform() }.disabled(!editor.isTransformingSelection)
-            Button("取消变形") { editor.cancelSelectionTransform() }.disabled(!editor.isTransformingSelection)
-            Button("搜索命令…") { editor.isCommandSearchPresented = true }.keyboardShortcut("p", modifiers: [.command, .shift])
+            if editor.simplePaintingAllows(.freeTransform) {
+                Button("应用变形") { editor.applySelectionTransform() }.disabled(!editor.isTransformingSelection)
+                Button("取消变形") { editor.cancelSelectionTransform() }.disabled(!editor.isTransformingSelection)
+            }
+            if !editor.isSimplePainting {
+                Button("搜索命令…") { editor.isCommandSearchPresented = true }.keyboardShortcut("p", modifiers: [.command, .shift])
+            }
         case .layers:
             category("图层")
-            Button("盖印图层") { editor.stampVisibleLayers() }.keyboardShortcut("e", modifiers: [.command, .option, .shift]).disabled(editor.isWorkflowAdjustmentActive)
+            if !editor.isSimplePainting {
+                Button("盖印图层") { editor.stampVisibleLayers() }.keyboardShortcut("e", modifiers: [.command, .option, .shift]).disabled(editor.isWorkflowAdjustmentActive)
+            }
         case .selection:
             command("clearSelection", editor)
             command("fill", editor)
             ForEach(editor.searchableCommands.filter { $0.category == "选区" && $0.id != "clearSelection" && $0.id != "fill" }) { command in
                 WorkspaceCommandButton(command: command)
             }
-            Button("填充套索内容") { editor.fillLassoContents() }.disabled(editor.isWorkflowAdjustmentActive)
-            Button("擦除套索内容") { editor.eraseLassoContents() }.disabled(editor.isWorkflowAdjustmentActive)
+            if !editor.isSimplePainting {
+                Button("填充套索内容") { editor.fillLassoContents() }.disabled(editor.isWorkflowAdjustmentActive)
+                Button("擦除套索内容") { editor.eraseLassoContents() }.disabled(editor.isWorkflowAdjustmentActive)
+            }
         case .view:
             command("fit", editor)
             command("zoomIn", editor)
             command("zoomOut", editor)
-            Divider()
-            Toggle("同稿双视图", isOn: $host.showsDualCanvas)
-            Button("颜色管理与校样…") { host.isColorManagementPresented = true }
-            Button("绘画性能诊断…") { PerformanceDiagnosticsWindow.show() }
+            if !host.isSimplePainting {
+                Divider()
+                Toggle("同稿双视图", isOn: $host.showsDualCanvas)
+                Button("颜色管理与校样…") { host.isColorManagementPresented = true }
+                Button("绘画性能诊断…") { PerformanceDiagnosticsWindow.show() }
+            }
         }
     }
     @ViewBuilder private func command(_ id: String, _ model: WorkspaceViewModel) -> some View {

@@ -1778,7 +1778,7 @@ struct ToolSessionState: Codable, Sendable, Equatable {
         )
     }()
 
-    private var effectiveSmudgeBrush: BrushSettings {
+    var effectiveSmudgeBrush: BrushSettings {
         smudgeBrushUsesIndependentSettings ? smudgeBrush : drawingBrush
     }
 

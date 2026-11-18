@@ -80,7 +80,21 @@ final class QuickColorPickerPresentationProxy: ObservableObject {
 
 @MainActor
 final class WorkspaceViewModel: ObservableObject {
-    var createDocumentInNewSession: ((String, CanvasSize, Int, ArtPixelFormat, ArtColorSpace) -> Void)?
+    var createDocumentInNewSession: ((String, CanvasSize, Int, ArtPixelFormat, ArtColorSpace, SimplePaintingProfile?) -> Void)?
+    @Published private(set) var simplePaintingProfile: SimplePaintingProfile?
+    @Published private(set) var simpleBrushPresetID: String?
+    private(set) var simplePaintingBrushes: [BrushPreset] = []
+    @Published var simpleHistoryExitRequest: VisibleHistoryNavigationDirection?
+    private var newCanvasSimpleProfile: SimplePaintingProfile?
+    private struct RegularPaintingPresentation {
+        let session: ToolSessionState
+        let groups: [String: ToolKind]
+        let canvasLocked: Bool
+        let luminosityPreview: Bool
+        let proofProfile: ManagedRGBProfile?
+    }
+    private var regularPaintingTools: RegularPaintingPresentation?
+    private var simplePaintingToolsByProfile: [UUID: (session: ToolSessionState, brushID: String?)] = [:]
     var openDocumentInNewSession: ((URL) -> Void)?
     var recoverDocumentInNewSession: ((URL) -> Void)?
     var isSessionActive = true {
@@ -995,6 +1009,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func selectTool(_ tool: ToolKind) {
+        guard simplePaintingAllows(tool) else { return }
         if !momentaryTools.isSelecting { momentaryTools.discard() }
         guard editableLayerDraft == nil else { return }
         if isPreparingDocumentEdit { cancelDocumentPreparation() }
@@ -1079,7 +1094,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func prepareMomentaryTool(_ tool: ToolKind, keyCode: UInt16, timestamp: TimeInterval) -> MomentaryToolState? {
-        guard isSessionActive, !hasModalEditSession, !isWorkflowAdjustmentActive,
+        guard simplePaintingAllows(tool), isSessionActive, !hasModalEditSession, !isWorkflowAdjustmentActive,
               patternPlacementPhase == .idle, !isApplyingGradientCommit,
               !isTransformingSelection, straightLineState.phase == .idle,
               canvasCropState.bounds == nil,
@@ -1124,7 +1139,7 @@ final class WorkspaceViewModel: ObservableObject {
         return group.tools[nextIndex]
     }
 
-    private func performToolSelection(_ tool: ToolKind) {
+    private func performToolSelection(_ tool: ToolKind, updatesReferenceEditing: Bool = true) {
         let tool = Self.normalizedAvailableTool(tool)
         let previousTool = workspace.toolSession.activeTool
         if tool == .eyedropper, previousTool != .eyedropper {
@@ -1161,15 +1176,17 @@ final class WorkspaceViewModel: ObservableObject {
         bootstrap.workspaceStore.updateToolSession { session in
             session.activeTool = tool
         }
-        if previousTool == .perspective, tool != .perspective {
-            lockPerspectiveGuideForPainting()
-        } else if tool == .perspective {
-            activatePerspectiveGuideForEditing()
-        }
-        if previousTool == .blockReference, tool != .blockReference {
-            freezeBlockReferenceForPainting()
-        } else if tool == .blockReference {
-            activateBlockReferenceForEditing()
+        if updatesReferenceEditing {
+            if previousTool == .perspective, tool != .perspective {
+                lockPerspectiveGuideForPainting()
+            } else if tool == .perspective {
+                activatePerspectiveGuideForEditing()
+            }
+            if previousTool == .blockReference, tool != .blockReference {
+                freezeBlockReferenceForPainting()
+            } else if tool == .blockReference {
+                activateBlockReferenceForEditing()
+            }
         }
         syncBrightnessAdjustmentHotkeyState(for: tool)
         if let group = ToolSidebarGroup.group(containing: tool) {
@@ -1198,13 +1215,19 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func presentNewCanvasSheet() {
+        presentNewCanvasSheet(simpleProfile: simplePaintingProfile)
+    }
+
+    func presentNewCanvasSheet(simpleProfile: SimplePaintingProfile?) {
         guard !documentLifecycle.isTransitionPending,
               canBeginDocumentPersistence(action: "新建画布") else { return }
+        newCanvasSimpleProfile = simpleProfile ?? simplePaintingProfile
         isNewCanvasSheetPresented = true
     }
 
     func dismissNewCanvasSheet() {
         isNewCanvasSheetPresented = false
+        newCanvasSimpleProfile = nil
     }
 
     var timelapseRecorder: TimelapseRecorderController {
@@ -1377,6 +1400,12 @@ final class WorkspaceViewModel: ObservableObject {
         guard let group = shortcutSettings.toolGroup(forShortcutKey: key) else { return false }
         let shortcutTitle = shortcutSettings.shortcutDisplayTitle(for: group)
 
+        if let profile = simplePaintingProfile {
+            if let tool = group.tools.first(where: profile.allows) {
+                selectToolFromUI(tool, shortcutLabel: shortcutTitle)
+            }
+            return true
+        }
         if normalized.contains(.shift), group.isGrouped {
             selectToolFromUI(nextSidebarGroupTool(group), shortcutLabel: "Shift+\(shortcutTitle)")
         } else {
@@ -4803,6 +4832,12 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     private func applyBrushPreset(_ presetID: String, showFeedback: Bool) {
+        if simplePaintingProfile != nil {
+            if let preset = simplePaintingBrushes.first(where: { $0.id == presetID }) {
+                selectSimplePaintingBrush(preset)
+            }
+            return
+        }
         ideationBranchActivityHandler?()
         guard let preset = workspace.brushLibrary.preset(id: presetID) else {
             if showFeedback {
@@ -6689,6 +6724,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func addCurveAdjustmentLayer() {
+        guard !isSimplePainting else { return }
         guard ensureDocumentResourceBudget(
             additionalPaintLayers: 1,
             action: "新增调整层"
@@ -6811,6 +6847,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func addLayerGroup(containing layerIDs: Set<LayerID> = []) {
+        guard !isSimplePainting else { return }
         guard checkpointHistoryIfPossible(
             operationKind: "layerGroup.add",
             topologyOperation: true,
@@ -7069,6 +7106,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func stampVisibleLayers() {
+        guard !isSimplePainting else { return }
         guard !isTransformingSelection else {
             showStatus(.init(kind: .info, message: "请先应用或取消变形"))
             return
@@ -7140,6 +7178,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func addMaskToActiveLayer(revealsAll: Bool = true) {
+        guard !isSimplePainting else { return }
         let layerID = workspace.document.activeLayerID
         guard workspace.document.layer(layerID)?.isPaintLayer == true else {
             showStatus(.init(kind: .info, message: "只有绘画图层可以添加蒙版"))
@@ -7168,6 +7207,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func beginEditingActiveLayerMask() {
+        guard !isSimplePainting else { return }
         let layerID = workspace.document.activeLayerID
         guard workspace.document.layer(layerID)?.mask != nil else {
             showStatus(.init(kind: .info, message: "当前图层没有蒙版"))
@@ -7255,6 +7295,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func setLayerBlendMode(_ layerID: LayerID, blendMode: LayerBlendMode) {
+        guard !isSimplePainting else { return }
         guard workspace.document.layer(layerID)?.blendMode != blendMode else { return }
         guard checkpointHistoryIfPossible(captureMode: .metadataOnly) else { return }
         bootstrap.workspaceStore.updateDocument { document in
@@ -7265,6 +7306,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func toggleLayerClipping(_ layerID: LayerID) {
+        guard !isSimplePainting else { return }
         guard checkpointHistoryIfPossible(captureMode: .metadataOnly) else { return }
         var changed = false
         bootstrap.workspaceStore.updateDocument { document in
@@ -12293,7 +12335,7 @@ final class WorkspaceViewModel: ObservableObject {
             return true
         }
 
-        if normalizedModifiers.isEmpty,
+        if !isSimplePainting, normalizedModifiers.isEmpty,
            event.charactersIgnoringModifiers?.lowercased() == "a" {
             toggleLayerTransparentPixelLock(workspace.document.activeLayerID)
             return true
@@ -12404,7 +12446,7 @@ final class WorkspaceViewModel: ObservableObject {
             return true
         }
 
-        if normalizedModifiers == [.command, .shift],
+        if !isSimplePainting, normalizedModifiers == [.command, .shift],
            event.charactersIgnoringModifiers?.lowercased() == "c" {
             copyMergedPixels()
             return true
@@ -12425,6 +12467,11 @@ final class WorkspaceViewModel: ObservableObject {
             default:
                 break
             }
+        }
+
+        if isSimplePainting, normalizedModifiers.intersection([.command, .control, .option, .shift]).isEmpty,
+           let digit = event.charactersIgnoringModifiers, digit.count == 1, let shortcut = Int(digit) {
+            return activateBrushPresetShortcut(slotIndex: shortcut == 0 ? 9 : shortcut - 1)
         }
 
         if normalizedModifiers.intersection([.command, .control, .option]).isEmpty,
@@ -12448,7 +12495,7 @@ final class WorkspaceViewModel: ObservableObject {
             return true
         }
 
-        if isForegroundColorFillShortcut(
+        if !isSimplePainting, isForegroundColorFillShortcut(
             keyCode: event.keyCode,
             modifiers: normalizedModifiers
         ) {
@@ -13446,6 +13493,7 @@ final class WorkspaceViewModel: ObservableObject {
         if resolveTransformSession(reason: .historyNavigation) {
             return
         }
+        guard permitsSimplePaintingHistoryStep(.undo) else { return }
         if bootstrap.historyController.makePreparation(direction: .undo)?.requiresBackgroundPreparation == true {
             startPreparedHistoryNavigation(direction: .undo, steps: 1)
             return
@@ -13527,6 +13575,7 @@ final class WorkspaceViewModel: ObservableObject {
         if resolveTransformSession(reason: .historyNavigation) {
             return
         }
+        guard permitsSimplePaintingHistoryStep(.redo) else { return }
         if bootstrap.historyController.makePreparation(direction: .redo)?.requiresBackgroundPreparation == true {
             startPreparedHistoryNavigation(direction: .redo, steps: 1)
             return
@@ -14344,6 +14393,12 @@ final class WorkspaceViewModel: ObservableObject {
         with referenceImageAsset: ReferenceImageAsset? = nil,
         action: String
     ) -> Bool {
+        if let issue = simplePaintingProfile?.layerAdditionIssue(
+            currentCount: bootstrap.workspaceStore.state.document.paintLayers.count, adding: additionalPaintLayers
+        ) {
+            showStatus(.init(kind: .info, message: issue))
+            return false
+        }
         if let encodedCount = referenceImageAsset?.encodedImageData?.count,
            encodedCount > bootstrap.archiveReadLimits.maximumUncompressedAssetBytes {
             showStatus(.init(
@@ -14506,6 +14561,7 @@ final class WorkspaceViewModel: ObservableObject {
                 savedSnapshots: persistentSavedSnapshotPayloads(),
                 previewTexture: previewTexture
             )
+            if isSimplePainting { capture.workspace.toolSession = workspaceForNewDocumentSession.toolSession }
             // The live document name/path change only after the archive is safely written.
             capture.workspace.document.metadata.name = savedDocumentName
             pendingSaveHistoryPoint = captureSavedHistoryPoint()
@@ -14709,7 +14765,7 @@ final class WorkspaceViewModel: ObservableObject {
         sourceURL: URL,
         isRecovery: Bool
     ) throws {
-        let existingWorkspace = bootstrap.workspaceStore.state
+        let existingWorkspace = workspaceForNewDocumentSession
         var openedWorkspace = Self.workspaceForOpenedProject(
             result.workspace,
             currentWorkspace: existingWorkspace
@@ -14723,6 +14779,7 @@ final class WorkspaceViewModel: ObservableObject {
         )
 
         _ = drainPendingBrushCommitsIfNeeded(resetLiveSession: true)
+        if isSimplePainting { restoreRegularPaintingTools() }
         pauseDrawingStatsTracking()
         cancelColorAdjustmentSessionIfNeeded(showFeedback: false)
         cancelCurveAdjustmentIfNeeded(showFeedback: false)
@@ -15057,15 +15114,19 @@ final class WorkspaceViewModel: ObservableObject {
         pixelFormat: ArtPixelFormat = .rgba8,
         colorSpace: ArtColorSpace = .sRGB
     ) {
+        let simpleProfile = newCanvasSimpleProfile
         if let createDocumentInNewSession {
-            createDocumentInNewSession(name, canvasSize, resolutionDPI, pixelFormat, colorSpace); return
+            createDocumentInNewSession(name, canvasSize, resolutionDPI, pixelFormat, colorSpace, simpleProfile)
+            return
         }
         createNewCanvas(
             name: name,
             canvasSize: canvasSize,
             resolutionDPI: resolutionDPI,
             pixelFormat: pixelFormat, colorSpace: colorSpace,
-            decisionOverride: nil
+            decisionOverride: nil,
+            usesSingleLayer: simpleProfile != nil,
+            simpleProfileToEnter: simpleProfile
         )
     }
 
@@ -15074,14 +15135,16 @@ final class WorkspaceViewModel: ObservableObject {
         canvasSize: CanvasSize,
         resolutionDPI: Int,
         pixelFormat: ArtPixelFormat = .rgba8,
-        colorSpace: ArtColorSpace = .sRGB
+        colorSpace: ArtColorSpace = .sRGB,
+        usesSingleLayer: Bool = false
     ) {
         createNewCanvas(
             name: name,
             canvasSize: canvasSize,
             resolutionDPI: resolutionDPI,
             pixelFormat: pixelFormat, colorSpace: colorSpace,
-            decisionOverride: .discard
+            decisionOverride: .discard,
+            usesSingleLayer: usesSingleLayer
         )
     }
 
@@ -15091,7 +15154,9 @@ final class WorkspaceViewModel: ObservableObject {
         resolutionDPI: Int,
         pixelFormat: ArtPixelFormat,
         colorSpace: ArtColorSpace,
-        decisionOverride: NewCanvasCreationDecision?
+        decisionOverride: NewCanvasCreationDecision?,
+        usesSingleLayer: Bool = false,
+        simpleProfileToEnter: SimplePaintingProfile? = nil
     ) {
         guard !documentLifecycle.isTransitionPending,
               canBeginDocumentPersistence(action: "新建画布") else { return }
@@ -15114,7 +15179,9 @@ final class WorkspaceViewModel: ObservableObject {
         guard let decision = decisionOverride else {
             continueAfterUnsavedChanges(detail: "创建新画布前，要先保存当前内容吗？") { [weak self] allowed in
                 guard let self, allowed else { return }
-                self.createNewCanvas(name: name, canvasSize: canvasSize, resolutionDPI: resolutionDPI, pixelFormat: pixelFormat, colorSpace: colorSpace, decisionOverride: .discard)
+                self.createNewCanvas(name: name, canvasSize: canvasSize, resolutionDPI: resolutionDPI, pixelFormat: pixelFormat,
+                                     colorSpace: colorSpace, decisionOverride: .discard, usesSingleLayer: usesSingleLayer,
+                                     simpleProfileToEnter: simpleProfileToEnter)
             }
             return
         }
@@ -15124,7 +15191,9 @@ final class WorkspaceViewModel: ObservableObject {
         case .save:
             saveProject { [weak self] saved in
                 guard let self, saved else { return }
-                self.createNewCanvas(name: name, canvasSize: canvasSize, resolutionDPI: resolutionDPI, pixelFormat: pixelFormat, colorSpace: colorSpace, decisionOverride: .discard)
+                self.createNewCanvas(name: name, canvasSize: canvasSize, resolutionDPI: resolutionDPI, pixelFormat: pixelFormat,
+                                     colorSpace: colorSpace, decisionOverride: .discard, usesSingleLayer: usesSingleLayer,
+                                     simpleProfileToEnter: simpleProfileToEnter)
             }
             return
         case .discard:
@@ -15134,8 +15203,8 @@ final class WorkspaceViewModel: ObservableObject {
 
 
         let now = Date()
-        let layers = ArtDocument.stageOneDefaultLayers()
-        var resetToolSession = workspace.toolSession
+        let layers = usesSingleLayer ? [LayerRecord.stageOneDefault()] : ArtDocument.stageOneDefaultLayers()
+        var resetToolSession = workspaceForNewDocumentSession.toolSession
         resetToolSession.brush.size = ToolSessionState.stageOneDefault.brush.size
         resetToolSession.brush.opacity = BrushSettings.stageOneDefault.opacity
         resetToolSession.washOilPaintReservoir()
@@ -15172,6 +15241,7 @@ final class WorkspaceViewModel: ObservableObject {
             try preparedSurfaces.requireTextures(for: document, metal: bootstrap.metalContext)
             try Self.seedDefaultBackground(for: document, surfaces: preparedSurfaces, metal: bootstrap.metalContext)
         } catch { showStatus(.init(kind: .error, message: error.localizedDescription)); return }
+        if isSimplePainting { restoreRegularPaintingTools() }
         timelapseRecorder.stopRecording()
         resetTransientDocumentInteractionsForReplacement()
         resetSnapshotToolState(resumeTimelapseIfNeeded: false)
@@ -15184,11 +15254,12 @@ final class WorkspaceViewModel: ObservableObject {
 
         currentProjectURL = nil
         hasUnsavedChanges = true
-        isNewCanvasSheetPresented = false
+        dismissNewCanvasSheet()
         syncTimelapseDocumentContext()
         syncDrawingStatsDocumentContext()
         showStatus(.init(kind: .success, message: "已创建新画布：\(canvasSize.width)×\(canvasSize.height)"))
         refresh()
+        if let simpleProfileToEnter { _ = enterSimplePainting(simpleProfileToEnter) }
     }
 
     /// Publishes one rendering boundary after replacing the workspace and all layer
@@ -15617,6 +15688,12 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     private func activateBrushPresetShortcut(slotIndex: Int) -> Bool {
+        if simplePaintingProfile != nil {
+            if simplePaintingBrushes.indices.contains(slotIndex) {
+                selectSimplePaintingBrush(simplePaintingBrushes[slotIndex])
+            }
+            return true
+        }
         guard let preset = workspace.brushLibrary.preset(atSlot: slotIndex) else {
             return false
         }
@@ -17006,9 +17083,9 @@ final class WorkspaceViewModel: ObservableObject {
             selectionMaskAlphaBytes: selectionMaskRegion.alphaBytes,
             fillCenter: lassoFillCenter,
             color: resolvedFillToolColor(from: workspace.toolSession.selectedColor),
-            paintJitterAmount: displayedPaintJitterAmount,
-            paintContrastAmount: displayedPaintContrastAmount,
-            distortionAmount: workspace.toolSession.brush.jitterAmount,
+            paintJitterAmount: isSimplePainting ? 0 : displayedPaintJitterAmount,
+            paintContrastAmount: isSimplePainting ? 0 : displayedPaintContrastAmount,
+            distortionAmount: isSimplePainting ? 0 : workspace.toolSession.brush.jitterAmount,
             alphaLockTexture: alphaLockTexture
         ) else {
             showStatus(.init(kind: .error, message: "无法生成填充，画布未改变"))
@@ -18792,6 +18869,154 @@ final class WorkspaceViewModel: ObservableObject {
 
 }
 
+extension WorkspaceViewModel {
+    var isSimplePainting: Bool { simplePaintingProfile != nil }
+
+    func simplePaintingAllows(_ tool: ToolKind) -> Bool {
+        simplePaintingProfile?.allows(tool) ?? true
+    }
+
+    var canAddSimplePaintingLayer: Bool {
+        simplePaintingProfile?.layerAdditionIssue(currentCount: workspace.document.paintLayers.count, adding: 1) == nil
+    }
+
+    var workspaceForNewDocumentSession: WorkspaceState {
+        var state = workspace
+        if let regularPaintingTools {
+            var tools = regularPaintingTools.session
+            tools.selectedColor = state.toolSession.selectedColor
+            state.toolSession = tools
+        }
+        return state
+    }
+
+    func enterSimplePainting(_ profile: SimplePaintingProfile) -> Bool {
+        if let issue = profile.configurationIssue(in: workspace.brushLibrary) ?? profile.documentIssue(workspace.document) {
+            showStatus(.init(kind: .info, message: issue))
+            return false
+        }
+        guard prepareSimplePaintingTransition(), let firstBrushID = profile.brushIDs.first else { return false }
+        let brushes = profile.resolvedBrushes(in: workspace.brushLibrary)
+        let saved = simplePaintingProfile?.id == profile.id
+            ? (session: workspace.toolSession, brushID: simpleBrushPresetID)
+            : simplePaintingToolsByProfile[profile.id]
+        let presetID = saved?.brushID.flatMap { profile.brushIDs.contains($0) ? $0 : nil } ?? firstBrushID
+        guard let preset = brushes.first(where: { $0.id == presetID }) else { return false }
+        momentaryTools.restore()
+        if isSimplePainting { restoreRegularPaintingTools() }
+        regularPaintingTools = .init(session: workspace.toolSession, groups: toolGroupSurfaceTools,
+            canvasLocked: isCanvasViewportLocked, luminosityPreview: isLuminosityPreviewEnabled, proofProfile: colorProofProfile)
+        let previous = workspace.toolSession
+        cancelQuickColorPickerShortcut()
+        closeReferenceImageFloatingPanel()
+        isColorBlocksPanelFocused = false
+        isBrushTipCanvasFocused = false
+        isPanModeActive = false
+        isWorkspaceChromeHidden = false
+        setCanvasViewportLocked(false)
+        isLuminosityPreviewEnabled = false
+        colorProofProfile = nil
+        performToolSelection(.brush, updatesReferenceEditing: false)
+        bootstrap.workspaceStore.updateToolSession { session in
+            session.smudgeBrush = saved?.session.effectiveSmudgeBrush ?? previous.effectiveSmudgeBrush
+            session.smudgeBrushUsesIndependentSettings = true
+            session.eraserBrush = saved?.session.eraserBrush ?? previous.eraserBrush
+            session.brush = preset.brush
+            if saved?.brushID == presetID, let saved {
+                session.brush.size = saved.session.drawingBrush.size
+                session.brush.opacity = saved.session.drawingBrush.opacity
+            }
+            session.washOilPaintReservoir()
+        }
+        simplePaintingBrushes = brushes
+        simplePaintingProfile = profile
+        simpleBrushPresetID = presetID
+        refreshToolSessionOnly()
+        showStatus(.init(kind: .info, message: "已进入简易模式：\(profile.name)"))
+        return true
+    }
+
+    @discardableResult
+    func exitSimplePainting() -> Bool {
+        guard isSimplePainting else { return true }
+        guard prepareSimplePaintingTransition() else { return false }
+        restoreRegularPaintingTools()
+        showStatus(.init(kind: .info, message: "已退出简易模式"))
+        return true
+    }
+
+    private func prepareSimplePaintingTransition() -> Bool {
+        guard !momentaryTools.pointerIsDown,
+              !isWorkflowAdjustmentActive, editingSessions.persistenceActivity.isEmpty,
+              !isProjectSaving, !isProjectOpening, !isHistoryNavigating, visibleHistoryPreviewOriginCount == nil,
+              snapshotCompareSession == nil, ideationSession == nil,
+              patternPlacementPhase == .idle, straightLineState.phase == .idle, !hasPendingBrushTipDraft,
+              finishBrushWorkBeforePixelEdit(reason: "simplePainting.transition") else {
+            showStatus(.init(kind: .info, message: "请先完成或取消当前编辑，再切换绘画模式"))
+            return false
+        }
+        return true
+    }
+
+    private func restoreRegularPaintingTools() {
+        guard let profile = simplePaintingProfile, let regular = regularPaintingTools else { return }
+        momentaryTools.restore()
+        momentaryTools.discard()
+        simplePaintingToolsByProfile[profile.id] = (workspace.toolSession, simpleBrushPresetID)
+        cancelQuickColorPickerShortcut()
+        let selectedColor = workspace.toolSession.selectedColor
+        simplePaintingProfile = nil
+        simpleBrushPresetID = nil
+        simplePaintingBrushes = []
+        regularPaintingTools = nil
+        var restored = regular.session
+        if restored.selectedColor != selectedColor {
+            restored.selectedColor = selectedColor
+            restored.washOilPaintReservoir()
+        }
+        performToolSelection(restored.activeTool, updatesReferenceEditing: false)
+        bootstrap.workspaceStore.updateToolSession { $0 = restored }
+        toolGroupSurfaceTools = regular.groups
+        setCanvasViewportLocked(regular.canvasLocked)
+        isLuminosityPreviewEnabled = regular.luminosityPreview
+        colorProofProfile = regular.proofProfile
+        refreshToolSessionOnly()
+    }
+
+    func selectSimplePaintingBrush(_ preset: BrushPreset) {
+        guard simplePaintingProfile?.brushIDs.contains(preset.id) == true,
+              simplePaintingBrushes.contains(preset),
+              !momentaryTools.pointerIsDown, !isTransformingSelection, !isApplyingTransformCommit,
+              canvasCropState.bounds == nil,
+              finishBrushWorkBeforePixelEdit(reason: "simplePainting.selectBrush") else { return }
+        if workspace.toolSession.activeTool != .brush { selectTool(.brush) }
+        guard workspace.toolSession.activeTool == .brush else { return }
+        if simpleBrushPresetID != preset.id {
+            bootstrap.workspaceStore.updateToolSession {
+                $0.brush = preset.brush
+                $0.washOilPaintReservoir()
+            }
+            simpleBrushPresetID = preset.id
+            refreshToolSessionOnly()
+        }
+        showStatus(.init(kind: .info, message: "已选择\(preset.name)"))
+    }
+
+    private func permitsSimplePaintingHistoryStep(_ direction: VisibleHistoryNavigationDirection) -> Bool {
+        guard let profile = simplePaintingProfile,
+              let document = bootstrap.historyController.nextDocument(in: direction),
+              profile.documentIssue(document) != nil else { return true }
+        simpleHistoryExitRequest = direction
+        return false
+    }
+
+    func exitSimplePaintingAndApplyHistory(_ direction: VisibleHistoryNavigationDirection) {
+        simpleHistoryExitRequest = nil
+        guard exitSimplePainting() else { return }
+        if direction == .undo { undo() } else { redo() }
+    }
+}
+
 private struct EditablePixel {
     var blue: UInt8
     var green: UInt8
@@ -19541,6 +19766,7 @@ extension WorkspaceViewModel {
     }
 
     func beginSelectionRefinementPreview(_ kind: SelectionRefinementKind) {
+        guard !isSimplePainting else { return }
         guard !isTransformingSelection, !isHistoryNavigating,
               let source = workspace.selection.committedShape else { return }
         _ = flushBrushEditingBoundary(reason: "selectionPreview")
@@ -19953,6 +20179,10 @@ extension WorkspaceViewModel {
     }
 
     func importBranchLayers(_ payload: ProjectArchivePayload, selected: Set<LayerID>, name: String, expectedVersion: DocumentVersion) -> Bool {
+        guard !isSimplePainting else {
+            showStatus(.init(kind: .info, message: "请先退出简易模式，再接收其他文档的图层"))
+            return false
+        }
         guard documentLifecycle.version == expectedVersion else {
             showStatus(.init(kind: .error, message: "主稿已改变，请重新选择需要合入的图层")); return false
         }

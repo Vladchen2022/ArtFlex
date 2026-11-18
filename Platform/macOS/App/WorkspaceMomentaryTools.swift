@@ -6,7 +6,7 @@ final class WorkspaceMomentaryTools {
     private weak var owner: WorkspaceViewModel?
     private(set) var state: MomentaryToolState?
     private(set) var isSelecting = false
-    private var pointerIsDown = false
+    private(set) var pointerIsDown = false
     nonisolated(unsafe) private var keyUpMonitor: Any?
 
     init(owner: WorkspaceViewModel) { self.owner = owner }

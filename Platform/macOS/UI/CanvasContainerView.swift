@@ -273,7 +273,7 @@ struct CanvasContainerView: View {
                                 viewModel.clearSelection()
                             }
                         },
-                        onRequestSelectionRefinement: { kind in
+                        onRequestSelectionRefinement: viewModel.isSimplePainting ? nil : { kind in
                             switch kind {
                             case .invert:
                                 viewModel.invertSelection()
@@ -303,7 +303,7 @@ struct CanvasContainerView: View {
                         onPointerGestureChanged: { viewModel.momentaryTools.pointerChanged(isDown: $0) },
                         hasMomentaryTool: { viewModel.momentaryTools.state != nil },
                         onCanvasFocusLost: { viewModel.momentaryTools.focusLost() },
-                        makeLayerPicker: { point in
+                        makeLayerPicker: viewModel.isSimplePainting ? nil : { point in
                             onCanvasInteraction?()
                             return CanvasLayerPickerModel(viewModel: viewModel, point: point)
                         }
@@ -672,13 +672,14 @@ struct CanvasContainerView: View {
                     )
                 }
 
-                if viewModel.workspace.toolSession.activeTool == .brush,
+                if !viewModel.isSimplePainting, viewModel.workspace.toolSession.activeTool == .brush,
                    viewModel.workspace.document.blockReferenceScene?.display.isFrozen == true {
                     BlockReferencePaintingBar(viewModel: viewModel)
                         .position(x: geometry.size.width / 2, y: 30)
                 }
 
-                if viewModel.workspace.toolSession.activeTool == .canvasRotate || abs(viewModel.workspace.viewport.rotationDegrees) > 0.05 {
+                if !viewModel.isSimplePainting,
+                   viewModel.workspace.toolSession.activeTool == .canvasRotate || abs(viewModel.workspace.viewport.rotationDegrees) > 0.05 {
                     CanvasRotationHUD(
                         angleDegrees: viewModel.workspace.viewport.rotationDegrees,
                         isLocked: viewModel.isCanvasViewportLocked,
@@ -1190,7 +1191,8 @@ private struct QuickColorPickerOverlayHost: View {
             },
             onSetRecentBrushOpacityEditing: { isEditing in
                 viewModel.setQuickColorPickerRecentBrushOpacityEditing(isEditing)
-            }
+            },
+            showsAuxiliaryControls: !viewModel.isSimplePainting
         )
         .opacity(isPresented ? 1 : 0)
         .allowsHitTesting(isPresented)

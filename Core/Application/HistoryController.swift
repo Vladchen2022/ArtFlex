@@ -358,6 +358,10 @@ final class HistoryController {
         return false
     }
 
+    func nextDocument(in direction: VisibleHistoryNavigationDirection) -> ArtDocument? {
+        (direction == .undo ? undoStack.last : redoStack.last)?.workspace.document
+    }
+
     var latestUndoWorkspaceForAudit: WorkspaceState? {
         undoStack.last?.workspace
     }

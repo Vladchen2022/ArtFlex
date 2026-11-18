@@ -49,8 +49,19 @@ struct MainWindowView: View {
         .sheet(isPresented: Binding(get: { activeKeyboardTarget.isCommandSearchPresented }, set: { activeKeyboardTarget.isCommandSearchPresented = $0 })) {
             CommandSearchSheet(viewModel: activeKeyboardTarget)
         }
-        .sheet(isPresented: $viewModel.isNewCanvasSheetPresented) {
+        .sheet(isPresented: $viewModel.isNewCanvasSheetPresented, onDismiss: viewModel.dismissNewCanvasSheet) {
             NewCanvasSheetView(viewModel: viewModel)
+        }
+        .alert("这一步会恢复超出配置限制的图层状态", isPresented: Binding(
+            get: { viewModel.simpleHistoryExitRequest != nil },
+            set: { if !$0 { viewModel.simpleHistoryExitRequest = nil } }
+        ), presenting: viewModel.simpleHistoryExitRequest) { direction in
+            Button(direction == .undo ? "退出并撤销" : "退出并重做") {
+                viewModel.exitSimplePaintingAndApplyHistory(direction)
+            }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("退出简易模式后可以继续这一步历史操作。")
         }
         .sheet(item: Binding(get: { activeKeyboardTarget.editableLayerDraft }, set: { activeKeyboardTarget.editableLayerDraft = $0 })) { draft in
             EditableLayerSheet(draft: draft) { activeKeyboardTarget.editableLayerDraft = nil }
@@ -91,7 +102,7 @@ struct MainWindowView: View {
     private func handleKeyDown(_ event: NSEvent) -> Bool {
         let normalizedModifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if normalizedModifiers.isEmpty, event.keyCode == 48 {
-            viewModel.toggleWorkspaceChromeVisibility()
+            if !viewModel.isSimplePainting { viewModel.toggleWorkspaceChromeVisibility() }
             return true
         }
         return activeKeyboardTarget.handleKeyDown(event)
@@ -174,9 +185,10 @@ private struct StandardWorkspaceShell: View {
         let chromeHidden = viewModel.isWorkspaceChromeHidden
 
         GeometryReader { proxy in
+            let inspectorWidth = viewModel.isSimplePainting ? SimplePaintingInspector.width : RightInspectorView.standardWidth
             let dockedInspectorThreshold = ToolSidebarView.standardWidth
-                + RightInspectorView.standardWidth
-                + Self.minimumCanvasWidthWithDockedInspector
+                + inspectorWidth
+                + (viewModel.isSimplePainting ? 360 : Self.minimumCanvasWidthWithDockedInspector)
             let showsInspector = !chromeHidden && proxy.size.width >= dockedInspectorThreshold
             VStack(spacing: 0) {
                 if !chromeHidden {
@@ -200,14 +212,14 @@ private struct StandardWorkspaceShell: View {
                         CanvasContainerView(viewModel: viewModel, onReady: onCanvasReady)
                             .frame(minWidth: 240, maxWidth: .infinity, maxHeight: .infinity)
                             .clipped().contentShape(Rectangle())
-                        if viewModel.showsDualCanvas {
+                        if viewModel.showsDualCanvas && !viewModel.isSimplePainting {
                             SecondaryCanvasView(viewModel: viewModel)
                                 .frame(minWidth: 230, idealWidth: 360, maxWidth: .infinity)
                         }
                     }
 
                     if showsInspector {
-                        RightInspectorView(viewModel: viewModel)
+                        inspector
                             .disabled(viewModel.selectionRefinementDraft != nil || viewModel.textureAdjustmentSettings != nil)
                             .frame(maxHeight: .infinity, alignment: .top)
                             .overlay(alignment: .leading) {
@@ -235,10 +247,10 @@ private struct StandardWorkspaceShell: View {
                     .padding(.top, 50)
                     .padding(.trailing, 12)
                     .popover(isPresented: $showsCompactInspector, arrowEdge: .top) {
-                        RightInspectorView(viewModel: viewModel)
+                        inspector
                             .disabled(viewModel.selectionRefinementDraft != nil || viewModel.textureAdjustmentSettings != nil)
                             .frame(
-                                width: RightInspectorView.standardWidth,
+                                width: inspectorWidth,
                                 height: max(560, proxy.size.height - 90)
                             )
                     }
@@ -251,6 +263,12 @@ private struct StandardWorkspaceShell: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var inspector: some View {
+        if viewModel.isSimplePainting { SimplePaintingInspector(viewModel: viewModel) }
+        else { RightInspectorView(viewModel: viewModel) }
     }
 }
 

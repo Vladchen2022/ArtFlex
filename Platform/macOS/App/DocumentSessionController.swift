@@ -38,8 +38,8 @@ final class DocumentSessionController: ObservableObject {
 
     private func attach(_ session: Session) {
         sessions.append(session)
-        session.model.createDocumentInNewSession = { [weak self] name, size, dpi, format, colorSpace in
-            self?.create(name: name, size: size, dpi: dpi, format: format, colorSpace: colorSpace)
+        session.model.createDocumentInNewSession = { [weak self] name, size, dpi, format, colorSpace, profile in
+            self?.create(name: name, size: size, dpi: dpi, format: format, colorSpace: colorSpace, simpleProfile: profile)
         }
         session.model.importExchangeInNewSession = { [weak self] opened, url in self?.importExchange(opened, from: url) }
         session.model.openDocumentInNewSession = { [weak self] url in self?.open(url) }
@@ -68,7 +68,7 @@ final class DocumentSessionController: ObservableObject {
 
     private func makeSession(recoveryRoot: URL? = nil) throws -> Session {
         let id = UUID()
-        var state = active.workspace
+        var state = active.workspaceForNewDocumentSession
         state.document = .stageOneDefault()
         state.document.canvasSize = .init(width: 16, height: 16)
         state.selection = .empty; state.viewport = .stageOneDefault
@@ -87,7 +87,8 @@ final class DocumentSessionController: ObservableObject {
         return .init(id: id, model: model, bootstrap: bootstrap)
     }
 
-    func create(name: String, size: CanvasSize, dpi: Int, format: ArtPixelFormat, colorSpace: ArtColorSpace = .sRGB) {
+    func create(name: String, size: CanvasSize, dpi: Int, format: ArtPixelFormat, colorSpace: ArtColorSpace = .sRGB,
+                simpleProfile: SimplePaintingProfile? = nil) {
         guard active.prepareForDocumentTabSwitch(), !isClosing else { return }
         do {
             active.refreshProcessResourceUsage()
@@ -96,11 +97,12 @@ final class DocumentSessionController: ObservableObject {
                 residentBytes: services.metalContext.device.currentAllocatedSize)
             defer { withExtendedLifetime(reservation) {} }
             let session = try makeSession()
-            session.model.createNewCanvasDiscardingUnsavedChanges(name: name, canvasSize: size, resolutionDPI: dpi, pixelFormat: format, colorSpace: colorSpace)
+            session.model.createNewCanvasDiscardingUnsavedChanges(name: name, canvasSize: size, resolutionDPI: dpi,
+                                                                 pixelFormat: format, colorSpace: colorSpace, usesSingleLayer: simpleProfile != nil)
             guard session.model.workspace.document.canvasSize == size else { return }
             active.dismissNewCanvasSheet()
             attach(session)
-            _ = activate(session.id)
+            if activate(session.id), let simpleProfile { _ = session.model.enterSimplePainting(simpleProfile) }
         } catch { active.presentWorkspaceStatus(kind: .error, message: error.localizedDescription) }
     }
 

@@ -48,15 +48,17 @@ struct QuickColorPickerHUD: View {
     let onSetRecentBrushSaturation: (Float) -> Void
     let onSetRecentBrushSelectionEditing: (Bool) -> Void
     let onSetRecentBrushOpacityEditing: (Bool) -> Void
+    var showsAuxiliaryControls = true
 
     @State private var previewPanel: ColorPanelState?
 
     private var hudSize: CGSize {
-        let baseHeight = (hudPadding * 2) + 18 + 8 + pickerDiameter
-        let selectionSliderHeight: CGFloat = state.recentBrushSelectionLimit > 0 ? 28 : 0
-        let adjustmentSliderCount: CGFloat = state.recentBrushSelectionLimit > 0 ? 3 : 0
+        let baseHeight = (hudPadding * 2) + (showsAuxiliaryControls ? 26 : 0) + pickerDiameter
+        let hasAdjustments = showsAuxiliaryControls && state.recentBrushSelectionLimit > 0
+        let selectionSliderHeight: CGFloat = hasAdjustments ? 28 : 0
+        let adjustmentSliderCount: CGFloat = hasAdjustments ? 3 : 0
         let adjustmentSliderHeight: CGFloat = adjustmentSliderCount * 28
-        let sliderBackdropPaddingHeight: CGFloat = state.recentBrushSelectionLimit > 0
+        let sliderBackdropPaddingHeight: CGFloat = hasAdjustments
             ? sliderBackdropVerticalPadding * 2
             : 0
         return CGSize(
@@ -78,20 +80,20 @@ struct QuickColorPickerHUD: View {
         let displayedPanel = previewPanel ?? state.panel
 
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                ForEach(0..<4, id: \.self) { slotIndex in
-                    let slotPreset = brushSlots[safe: slotIndex] ?? nil
-                    QuickColorPickerBrushSlotDot(
-                        slotIndex: slotIndex,
-                        preset: slotPreset,
-                        isSelected: selectedBrushPresetID == slotPreset?.id,
-                        onSelect: {
-                            onSelectBrushSlot(slotIndex)
-                        }
-                    )
+            if showsAuxiliaryControls {
+                HStack(spacing: 8) {
+                    ForEach(0..<4, id: \.self) { slotIndex in
+                        let slotPreset = brushSlots[safe: slotIndex] ?? nil
+                        QuickColorPickerBrushSlotDot(
+                            slotIndex: slotIndex,
+                            preset: slotPreset,
+                            isSelected: selectedBrushPresetID == slotPreset?.id,
+                            onSelect: { onSelectBrushSlot(slotIndex) }
+                        )
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
 
             let ringWidth = QuickColorPickerLayout.ringWidth
             let squareSide = QuickColorPickerLayout.svDisplaySide
@@ -114,71 +116,73 @@ struct QuickColorPickerHUD: View {
             .frame(maxWidth: .infinity)
             .frame(height: pickerDiameter)
 
-            let hasRecentBrushes = state.recentBrushSelectionLimit > 0
-            VStack(alignment: .leading, spacing: 6) {
-                QuickColorPickerMiniSliderRow(
-                    title: "最近",
-                    valueLabel: "\(state.recentBrushSelectionCount)",
-                    value: Double(max(state.recentBrushSelectionCount, 1)),
-                    range: 1...Double(max(2, state.recentBrushSelectionLimit)),
-                    step: 1,
-                    isReversed: true,
-                    isEnabled: state.recentBrushSelectionLimit > 1,
-                    onEditingChanged: onSetRecentBrushSelectionEditing
-                ) { value in
-                    onSetRecentBrushSelectionCount(Int(value.rounded()))
-                }
+            let hasRecentBrushes = showsAuxiliaryControls && state.recentBrushSelectionLimit > 0
+            if showsAuxiliaryControls {
+                VStack(alignment: .leading, spacing: 6) {
+                    QuickColorPickerMiniSliderRow(
+                        title: "最近",
+                        valueLabel: "\(state.recentBrushSelectionCount)",
+                        value: Double(max(state.recentBrushSelectionCount, 1)),
+                        range: 1...Double(max(2, state.recentBrushSelectionLimit)),
+                        step: 1,
+                        isReversed: true,
+                        isEnabled: state.recentBrushSelectionLimit > 1,
+                        onEditingChanged: onSetRecentBrushSelectionEditing
+                    ) { value in
+                        onSetRecentBrushSelectionCount(Int(value.rounded()))
+                    }
 
-                QuickColorPickerMiniSliderRow(
-                    title: "透明度",
-                    valueLabel: "\(Int((state.recentBrushOpacity * 100).rounded()))%",
-                    value: Double(state.recentBrushOpacity),
-                    range: 0...1,
-                    step: 0.01,
-                    onEditingChanged: onSetRecentBrushOpacityEditing
-                ) { value in
-                    onSetRecentBrushOpacity(Float(value))
-                }
+                    QuickColorPickerMiniSliderRow(
+                        title: "透明度",
+                        valueLabel: "\(Int((state.recentBrushOpacity * 100).rounded()))%",
+                        value: Double(state.recentBrushOpacity),
+                        range: 0...1,
+                        step: 0.01,
+                        onEditingChanged: onSetRecentBrushOpacityEditing
+                    ) { value in
+                        onSetRecentBrushOpacity(Float(value))
+                    }
 
-                QuickColorPickerMiniSliderRow(
-                    title: "明度",
-                    valueLabel: signedPercentLabel(for: state.recentBrushBrightness),
-                    value: Double(state.recentBrushBrightness),
-                    range: -1...1,
-                    step: 0.01,
-                    onEditingChanged: onSetRecentBrushOpacityEditing
-                ) { value in
-                    onSetRecentBrushBrightness(Float(value))
-                }
+                    QuickColorPickerMiniSliderRow(
+                        title: "明度",
+                        valueLabel: signedPercentLabel(for: state.recentBrushBrightness),
+                        value: Double(state.recentBrushBrightness),
+                        range: -1...1,
+                        step: 0.01,
+                        onEditingChanged: onSetRecentBrushOpacityEditing
+                    ) { value in
+                        onSetRecentBrushBrightness(Float(value))
+                    }
 
-                QuickColorPickerMiniSliderRow(
-                    title: "饱和",
-                    valueLabel: signedPercentLabel(for: state.recentBrushSaturation),
-                    value: Double(state.recentBrushSaturation),
-                    range: -1...1,
-                    step: 0.01,
-                    onEditingChanged: onSetRecentBrushOpacityEditing
-                ) { value in
-                    onSetRecentBrushSaturation(Float(value))
+                    QuickColorPickerMiniSliderRow(
+                        title: "饱和",
+                        valueLabel: signedPercentLabel(for: state.recentBrushSaturation),
+                        value: Double(state.recentBrushSaturation),
+                        range: -1...1,
+                        step: 0.01,
+                        onEditingChanged: onSetRecentBrushOpacityEditing
+                    ) { value in
+                        onSetRecentBrushSaturation(Float(value))
+                    }
                 }
+                .padding(.horizontal, 6)
+                .padding(.vertical, sliderBackdropVerticalPadding)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.black.opacity(0.72))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                        .allowsHitTesting(false)
+                )
+                .shadow(color: Color.black.opacity(0.28), radius: 2, x: 0, y: 1)
+                .frame(height: hasRecentBrushes ? nil : 0)
+                .opacity(hasRecentBrushes ? 1 : 0)
+                .clipped()
+                .allowsHitTesting(hasRecentBrushes)
+                .accessibilityHidden(!hasRecentBrushes)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, sliderBackdropVerticalPadding)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Color.black.opacity(0.72))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Color.white.opacity(0.16), lineWidth: 1)
-                    .allowsHitTesting(false)
-            )
-            .shadow(color: Color.black.opacity(0.28), radius: 2, x: 0, y: 1)
-            .frame(height: hasRecentBrushes ? nil : 0)
-            .opacity(hasRecentBrushes ? 1 : 0)
-            .clipped()
-            .allowsHitTesting(hasRecentBrushes)
-            .accessibilityHidden(!hasRecentBrushes)
         }
         .padding(hudPadding)
         .background(Color.clear)

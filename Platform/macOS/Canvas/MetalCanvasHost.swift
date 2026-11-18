@@ -229,7 +229,7 @@ struct MetalCanvasHost: NSViewRepresentable {
     let onCancelCanvasTool: () -> Void
     let onApplyGradientSession: () -> Void
     let onClearSelection: () -> Void
-    let onRequestSelectionRefinement: (SelectionRefinementKind) -> Void
+    let onRequestSelectionRefinement: ((SelectionRefinementKind) -> Void)?
     let onApplyTransform: () -> Void
     let onCancelTransform: () -> Void
     let isLuminosityPreviewEnabled: Bool
@@ -1040,7 +1040,7 @@ final class StrokeCaptureMTKView: MTKView {
             item.target = self
             menu.addItem(item)
         }
-        guard shouldOfferSelectionRefinementContextMenu(
+        guard selectionRefinementRequestHandler != nil, shouldOfferSelectionRefinementContextMenu(
             selectionShape: contextMenuSelectionShape,
             at: point
         ) else {

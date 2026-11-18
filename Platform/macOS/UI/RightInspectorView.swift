@@ -6343,7 +6343,7 @@ struct RightInspectorView: View {
 
 // 色彩面板独立 View，只订阅 ColorPanelProxy
 // 拖动色盘时只有这个 View 重绘，图层列表/画笔库等不受影响
-private struct ColorSectionView: View {
+struct ColorSectionView: View {
     @ObservedObject var proxy: WorkspaceViewModel.ColorPanelProxy
     let viewModel: WorkspaceViewModel
     @State private var isColorPaletteDropTarget = false
@@ -6754,7 +6754,7 @@ private struct ColorSectionView: View {
     }
 }
 
-private struct InspectorPanel<Content: View>: View {
+struct InspectorPanel<Content: View>: View {
     let title: String
     let fillsAvailableHeight: Bool
     let content: Content
