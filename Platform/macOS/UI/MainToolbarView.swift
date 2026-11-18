@@ -9,16 +9,22 @@ struct MainToolbarView: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            if editingViewModel.isSimplePainting {
-                simpleToolbar
-            } else {
-                regularToolbar
+            Group {
+                if editingViewModel.isSimplePainting {
+                    simpleToolbar
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        regularToolbar(compact: false)
+                        regularToolbar(compact: true)
+                    }
+                }
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
             documentTitle
             divider
             SimplePaintingProfilePicker(viewModel: editingViewModel)
                 .fixedSize()
+                .layoutPriority(1)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -30,8 +36,8 @@ struct MainToolbarView: View {
         }
     }
 
-    private var regularToolbar: some View {
-        HStack(spacing: 14) {
+    private func regularToolbar(compact: Bool) -> some View {
+        HStack(spacing: compact ? 8 : 14) {
             toolbarTextButton("新建") { hostViewModel.performCommand("new") }
             .disabled(hostViewModel.command("new")?.unavailableReason != nil)
 
@@ -91,7 +97,7 @@ struct MainToolbarView: View {
                     set: { editingViewModel.setBrushSize(Float($0)) }
                 ),
                 range: 1...1000,
-                width: 110,
+                width: compact ? 64 : 110,
                 valueText: { "\(Int($0.rounded()))" }
             )
 
@@ -102,14 +108,15 @@ struct MainToolbarView: View {
                     set: { editingViewModel.setBrushOpacity(Float($0)) }
                 ),
                 range: 0...1,
-                width: 110,
+                width: compact ? 64 : 110,
                 valueText: { "\(Int(($0 * 100).rounded()))%" }
             )
 
             toolbarToggleButton(
                 title: "锁定画布",
                 systemImage: editingViewModel.isCanvasViewportLocked ? "lock.fill" : "lock.open",
-                isOn: editingViewModel.isCanvasViewportLocked
+                isOn: editingViewModel.isCanvasViewportLocked,
+                showsLabel: !compact
             ) {
                 editingViewModel.setCanvasViewportLocked(!editingViewModel.isCanvasViewportLocked)
             }
@@ -118,7 +125,8 @@ struct MainToolbarView: View {
                 title: "黑白模式",
                 systemImage: "circle.lefthalf.filled",
                 isOn: editingViewModel.isLuminosityPreviewEnabled,
-                helpText: "切换主画布和参考图的黑白预览"
+                helpText: "切换主画布和参考图的黑白预览",
+                showsLabel: !compact
             ) {
                 editingViewModel.toggleLuminosityPreview()
             }
@@ -129,7 +137,8 @@ struct MainToolbarView: View {
                 isOn: editingViewModel.workspace.viewport.isHorizontallyFlipped,
                 helpText: editingViewModel.workspace.viewport.isHorizontallyFlipped
                     ? "恢复画布正常方向"
-                    : "左右翻转画布，仅改变观察方向"
+                    : "左右翻转画布，仅改变观察方向",
+                showsLabel: !compact
             ) {
                 editingViewModel.toggleCanvasHorizontalFlip()
             }
@@ -242,14 +251,17 @@ struct MainToolbarView: View {
         systemImage: String,
         isOn: Bool,
         helpText: String? = nil,
+        showsLabel: Bool,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: systemImage)
                     .font(.system(size: 11, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 11, weight: .semibold))
+                if showsLabel {
+                    Text(title)
+                        .font(.system(size: 11, weight: .semibold))
+                }
             }
             .foregroundStyle(Color.white.opacity(isOn ? 0.98 : 0.86))
             .padding(.horizontal, 10)
