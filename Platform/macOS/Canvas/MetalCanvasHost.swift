@@ -1899,6 +1899,7 @@ final class StrokeCaptureMTKView: MTKView {
         }
 
         if event.keyCode == 49 {
+            if keyDownEventHandler?(event) == true { return }
             if !isPanModeActive {
                 isPanModeActive = true
                 strokeDelegate?.strokeCaptureView(self, didChangePanMode: true)
@@ -2017,15 +2018,12 @@ final class StrokeCaptureMTKView: MTKView {
     override func keyUp(with event: NSEvent) {
         activeModifierFlags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         updateCursorAppearance()
+        if keyUpEventHandler?(event) == true { return }
         if event.keyCode == 49 {
             if isPanModeActive {
                 isPanModeActive = false
                 strokeDelegate?.strokeCaptureView(self, didChangePanMode: false)
             }
-            return
-        }
-
-        if keyUpEventHandler?(event) == true {
             return
         }
 

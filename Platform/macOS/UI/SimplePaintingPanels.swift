@@ -1,66 +1,14 @@
 import SwiftUI
 
-struct SimplePaintingInspector: View {
-    static let width: CGFloat = 264
+struct SimplePaintingToolParameters: View {
     @ObservedObject var viewModel: WorkspaceViewModel
 
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 10) {
-                InspectorPanel(title: "颜色") {
-                    ColorSectionView(proxy: viewModel.colorPanelProxy, viewModel: viewModel)
-                }
-                InspectorPanel(title: "工具参数") {
-                    toolParameters
-                }
-                if viewModel.workspace.toolSession.activeTool == .brush {
-                    InspectorPanel(title: "画笔") { brushes }
-                }
-                if let profile = viewModel.simplePaintingProfile {
-                    InspectorPanel(title: "图层 \(viewModel.workspace.document.paintLayers.count) / \(profile.layerLimit)") {
-                        layers
-                    }
-                }
-            }
-            .padding(10)
-        }
-        .frame(width: Self.width)
-        .background(Color(red: 0.12, green: 0.12, blue: 0.13))
-        .environment(\.colorScheme, .dark)
-    }
-
-    private var brushes: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 5), spacing: 6) {
-            ForEach(Array(viewModel.simplePaintingBrushes.enumerated()), id: \.element.id) { index, preset in
-                let selected = viewModel.simpleBrushPresetID == preset.id
-                Button { viewModel.selectSimplePaintingBrush(preset) } label: {
-                    VStack(spacing: 0) {
-                        BrushLibraryStrokeThumbnail(brush: preset.brush)
-                            .frame(width: 34, height: 23)
-                        Text("\(index == 9 ? 0 : index + 1)")
-                            .font(.caption2.monospacedDigit())
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 3)
-                    .background(
-                        selected ? Color.accentColor.opacity(0.55) : .white.opacity(0.08),
-                        in: RoundedRectangle(cornerRadius: 5)
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(preset.name)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .help(preset.name)
-            }
-        }
-    }
-
     @ViewBuilder
-    private var toolParameters: some View {
+    var body: some View {
         switch viewModel.workspace.toolSession.activeTool {
         case .brush, .eraser, .smudge:
             VStack(spacing: 6) {
-                parameter("大小", value: Binding(
+                simplePaintingParameter("大小", value: Binding(
                     get: { Double(viewModel.workspace.toolSession.brush.size) },
                     set: { viewModel.setBrushSize(Float($0)) }
                 ), range: 1...1000)
@@ -68,9 +16,12 @@ struct SimplePaintingInspector: View {
             }
         case .lassoFill:
             VStack(alignment: .leading, spacing: 6) {
-                Text("纯色填充 · 使用当前颜色").font(.caption).foregroundStyle(.secondary)
-                Text("按住 Option 圈选可擦除").font(.caption).foregroundStyle(.secondary)
-                toolOpacity
+                if viewModel.simpleLassoErases {
+                    Text("圈出要擦除的部分。").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    toolOpacity
+                    Text("也可以按住 Option 圈选擦除。").font(.caption).foregroundStyle(.secondary)
+                }
             }
         case .lassoSelection:
             Button("取消选区") { viewModel.clearSelection() }
@@ -85,13 +36,17 @@ struct SimplePaintingInspector: View {
     }
 
     private var toolOpacity: some View {
-        parameter("不透明度", value: Binding(
+        simplePaintingParameter("不透明度", value: Binding(
             get: { Double(viewModel.workspace.toolSession.brush.opacity) * 100 },
             set: { viewModel.setBrushOpacity(Float($0 / 100)) }
         ), range: 0...100, suffix: "%")
     }
+}
 
-    private var layers: some View {
+struct SimplePaintingLayersPanel: View {
+    @ObservedObject var viewModel: WorkspaceViewModel
+
+    var body: some View {
         let document = viewModel.workspace.document
         let entries = document.paintLayers.reversed()
         return VStack(alignment: .leading, spacing: 7) {
@@ -134,7 +89,7 @@ struct SimplePaintingInspector: View {
                     .disabled(document.paintLayers.count < 2)
             }
             if let layer = document.layer(document.activeLayerID) {
-                parameter("层不透明度", value: Binding(
+                simplePaintingParameter("层不透明度", value: Binding(
                     get: { Double(viewModel.workspace.document.layer(layer.id)?.opacity ?? 1) * 100 },
                     set: { viewModel.setActiveLayerOpacity(Float($0 / 100)) }
                 ), range: 0...100, suffix: "%", onEditingChanged: { editing in
@@ -146,21 +101,21 @@ struct SimplePaintingInspector: View {
         }
     }
 
-    private func parameter(_ title: String, value: Binding<Double>, range: ClosedRange<Double>,
-                           suffix: String = "", onEditingChanged: @escaping (Bool) -> Void = { _ in }) -> some View {
-        HStack(spacing: 7) {
-            Text(title).font(.caption).frame(width: 56, alignment: .leading)
-            Slider(value: value, in: range, onEditingChanged: onEditingChanged)
-                .accessibilityLabel(title)
-            Text("\(Int(value.wrappedValue.rounded()))\(suffix)")
-                .font(.caption.monospacedDigit())
-                .frame(width: 37, alignment: .trailing)
-        }
-    }
-
     private func iconButton(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: icon).frame(minWidth: 18) }
             .buttonStyle(.borderless)
             .buttonTooltip(title)
+    }
+}
+
+private func simplePaintingParameter(_ title: String, value: Binding<Double>, range: ClosedRange<Double>,
+                       suffix: String = "", onEditingChanged: @escaping (Bool) -> Void = { _ in }) -> some View {
+    HStack(spacing: 7) {
+        Text(title).font(.caption).frame(width: 56, alignment: .leading)
+        Slider(value: value, in: range, onEditingChanged: onEditingChanged)
+            .accessibilityLabel(title)
+        Text("\(Int(value.wrappedValue.rounded()))\(suffix)")
+            .font(.caption.monospacedDigit())
+            .frame(width: 37, alignment: .trailing)
     }
 }

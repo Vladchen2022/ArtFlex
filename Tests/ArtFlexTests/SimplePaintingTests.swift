@@ -147,6 +147,29 @@ struct SimplePaintingTests {
         #expect(vm.exitSimplePainting())
     }
 
+    @Test func clickedPanStaysActiveAcrossSpaceReleaseAndToolClickReturnsToPainting() throws {
+        let h = try makeHarness(); defer { h.cleanUp() }
+        let vm = h.vm
+        let document = vm.workspace.document
+        let profile = SimplePaintingProfile(name: "画布操作", brushIDs: ["p1"])
+        vm.setSimpleCanvasPanEnabled(true)
+        #expect(!vm.isPanModeActive)
+        #expect(vm.enterSimplePainting(profile))
+        vm.setSimpleCanvasPanEnabled(true)
+        #expect(vm.isPanModeActive)
+        #expect(vm.handleKeyDown(keyEvent(" ", 49, at: 1)))
+        #expect(vm.handleKeyUp(keyEvent(" ", 49, at: 2, up: true)))
+        #expect(vm.isPanModeActive)
+        vm.panViewport(deltaX: 60, deltaY: -24)
+        #expect(vm.workspace.viewport.contentOffset == .init(x: 60, y: -24))
+        #expect(vm.workspace.document == document)
+        vm.selectToolFromUI(.brush)
+        #expect(!vm.isPanModeActive)
+        vm.setSimpleCanvasPanEnabled(true)
+        #expect(vm.exitSimplePainting())
+        #expect(!vm.isPanModeActive)
+    }
+
     @Test func lassoFillUsesFlatColorAndOptionErasesOnlyTheEnclosedPixels() throws {
         let h = try makeHarness(); defer { h.cleanUp() }
         let vm = h.vm
@@ -184,6 +207,11 @@ struct SimplePaintingTests {
         vm.undo()
         #expect(try h.snapshot(h.layerID) == filled)
         vm.redo()
+        #expect(try h.snapshot(h.layerID) == erased)
+        vm.undo()
+        vm.simpleLassoErases = true
+        drawLasso(from: 20, to: 36, modifiers: [])
+        #expect(vm.status?.message == "已删除套索区域像素")
         #expect(try h.snapshot(h.layerID) == erased)
     }
 

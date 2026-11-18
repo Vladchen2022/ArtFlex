@@ -38,16 +38,13 @@ struct ToolSidebarView: View {
                                 .frame(width: 104, height: 1)
                                 .padding(.vertical, 8)
                         case .group(let groupID):
-                            if let group = visibleToolGroup(groupID) {
+                            if let group = ToolSidebarGroup.orderedGroups.first(where: { $0.id == groupID }) {
                                 ToolSidebarGroupButton(
                                     group: group,
                                     shortcutSettings: hostViewModel.shortcutSettings,
-                                    displayedTool: viewModel.isSimplePainting ? group.defaultTool : viewModel.sidebarDisplayedTool(for: group),
+                                    displayedTool: viewModel.sidebarDisplayedTool(for: group),
                                     isSelected: viewModel.isSelected(group: group),
-                                    activateGroup: {
-                                        if viewModel.isSimplePainting { viewModel.selectToolFromUI(group.defaultTool) }
-                                        else { viewModel.activateSidebarGroup(group) }
-                                    },
+                                    activateGroup: { viewModel.activateSidebarGroup(group) },
                                     activateTool: { tool in viewModel.selectToolFromUI(tool) }
                                 )
                             }
@@ -55,16 +52,13 @@ struct ToolSidebarView: View {
                     }
                 }
                 .disabled(hostViewModel.snapshotCompareSession != nil)
-                .disabled(viewModel.isWorkflowAdjustmentActive)
             }
 
             VStack(spacing: sidebarUtilityButtonSpacing) {
-                if !viewModel.isSimplePainting {
-                    generatorButton
-                    snapshotButton
-                    ideationButton
-                    drawingStatsButton
-                }
+                generatorButton
+                snapshotButton
+                ideationButton
+                drawingStatsButton
                 recorderButton
             }
             .padding(.vertical, 8)
@@ -74,15 +68,7 @@ struct ToolSidebarView: View {
         .frame(width: Self.standardWidth)
         .frame(maxHeight: .infinity)
         .background(Color(red: 0.13, green: 0.13, blue: 0.14))
-        .disabled(!viewModel.isSimplePainting && viewModel.isWorkflowAdjustmentActive)
-    }
-
-    private func visibleToolGroup(_ id: String) -> ToolSidebarGroup? {
-        guard let group = ToolSidebarGroup.orderedGroups.first(where: { $0.id == id }) else { return nil }
-        guard viewModel.isSimplePainting else { return group }
-        let tools = group.tools.filter(viewModel.simplePaintingAllows)
-        guard !tools.isEmpty else { return nil }
-        return .init(id: group.id, tools: tools, shortcutKey: group.shortcutKey)
+        .disabled(viewModel.isWorkflowAdjustmentActive)
     }
 
     private var generatorButton: some View {

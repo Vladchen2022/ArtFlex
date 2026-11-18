@@ -17,7 +17,9 @@ struct MainToolbarView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Color(red: 0.13, green: 0.13, blue: 0.14))
+        .background(editingViewModel.isSimplePainting
+                    ? Color(red: 0.13, green: 0.15, blue: 0.16)
+                    : Color(red: 0.13, green: 0.13, blue: 0.14))
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(Color.white.opacity(0.07))
@@ -157,10 +159,16 @@ struct MainToolbarView: View {
                     .disabled(command.unavailableReason != nil)
                 }
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 10)
+            SimplePaintingCanvasControls(viewModel: editingViewModel)
+            Spacer(minLength: 10)
+            SimplePaintingRecorderButton(viewModel: hostViewModel, recorder: hostViewModel.timelapseRecorder)
+                .font(.system(size: 12, weight: .medium))
+                .fixedSize()
             documentTitle
             divider
             SimplePaintingProfilePicker(viewModel: editingViewModel)
+                .frame(maxWidth: 158)
             Button("退出简易模式") { editingViewModel.exitSimplePainting() }
                 .controlSize(.small)
         }

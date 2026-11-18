@@ -98,7 +98,12 @@ final class WorkspaceViewModel: ObservableObject {
     var openDocumentInNewSession: ((URL) -> Void)?
     var recoverDocumentInNewSession: ((URL) -> Void)?
     var isSessionActive = true {
-        didSet { if !isSessionActive { momentaryTools.focusLost() } }
+        didSet {
+            if !isSessionActive {
+                momentaryTools.focusLost()
+                setPanModeActive(false)
+            }
+        }
     }
     lazy var momentaryTools = WorkspaceMomentaryTools(owner: self)
     private let canvasLayerPicker = CanvasLayerPicker()
@@ -270,6 +275,9 @@ final class WorkspaceViewModel: ObservableObject {
     @Published private(set) var sceneSnapshot: CanvasSceneSnapshot
     @Published private(set) var status: WorkspaceStatus?
     @Published private(set) var isPanModeActive = false
+    @Published private(set) var isSimpleCanvasPanEnabled = false
+    @Published var simpleLassoErases = false
+    private var isTemporaryPanActive = false
     @Published private(set) var isCanvasViewportLocked = false
     private(set) var canvasCropState: CanvasCropInteractionState {
         get { editingSessions.canvasCropState }
@@ -1012,6 +1020,7 @@ final class WorkspaceViewModel: ObservableObject {
         guard simplePaintingAllows(tool) else { return }
         if !momentaryTools.isSelecting { momentaryTools.discard() }
         guard editableLayerDraft == nil else { return }
+        if isSimpleCanvasPanEnabled { setSimpleCanvasPanEnabled(false) }
         if isPreparingDocumentEdit { cancelDocumentPreparation() }
         cancelSelectionRefinementPreview()
         finishRecentTextureAdjustment(apply: false)
@@ -6240,7 +6249,7 @@ final class WorkspaceViewModel: ObservableObject {
         guard isCanvasViewportLocked != isLocked else { return }
         isCanvasViewportLocked = isLocked
         if isLocked {
-            isPanModeActive = false
+            resetCanvasPan()
         }
     }
 
@@ -6573,12 +6582,28 @@ final class WorkspaceViewModel: ObservableObject {
 
     func setPanModeActive(_ isActive: Bool) {
         guard !isCanvasViewportLocked || !isActive else { return }
+        isTemporaryPanActive = isActive
+        updateEffectivePanMode()
+    }
+
+    func setSimpleCanvasPanEnabled(_ enabled: Bool) {
+        guard !enabled || (isSimplePainting && !isCanvasViewportLocked && !momentaryTools.pointerIsDown),
+              isSimpleCanvasPanEnabled != enabled else { return }
+        isSimpleCanvasPanEnabled = enabled
+        updateEffectivePanMode()
+    }
+
+    private func resetCanvasPan() {
+        isTemporaryPanActive = false
+        if isSimpleCanvasPanEnabled { isSimpleCanvasPanEnabled = false }
+        if isPanModeActive { isPanModeActive = false }
+    }
+
+    private func updateEffectivePanMode() {
+        let isActive = isTemporaryPanActive || isSimpleCanvasPanEnabled
+        guard isPanModeActive != isActive else { return }
         isPanModeActive = isActive
-        if isActive {
-            showStatus(.init(kind: .info, message: "已开启平移模式"))
-        } else {
-            showStatus(.init(kind: .info, message: "已关闭平移模式"))
-        }
+        showStatus(.init(kind: .info, message: isActive ? "拖动画布以平移" : "已退出平移"))
     }
 
     func beginCanvasCrop(at point: CanvasPoint, handleRadius: Double) {
@@ -12483,9 +12508,7 @@ final class WorkspaceViewModel: ObservableObject {
         }
 
         if event.keyCode == 49 {
-            if !isPanModeActive {
-                setPanModeActive(true)
-            }
+            setPanModeActive(true)
             return true
         }
 
@@ -12561,9 +12584,7 @@ final class WorkspaceViewModel: ObservableObject {
         }
 
         guard event.keyCode == 49 else { return false }
-        if isPanModeActive {
-            setPanModeActive(false)
-        }
+        setPanModeActive(false)
         return true
     }
 
@@ -17309,6 +17330,9 @@ final class WorkspaceViewModel: ObservableObject {
             return .replace
         }
         let normalized = modifiers.intersection(.deviceIndependentFlagsMask)
+        if isSimplePainting && workspace.toolSession.activeTool == .lassoFill {
+            return simpleLassoErases || normalized.contains(.option) ? .subtract : .replace
+        }
         if normalized.contains(.shift), normalized.contains(.option) {
             return .intersect
         }
@@ -18911,7 +18935,8 @@ extension WorkspaceViewModel {
         closeReferenceImageFloatingPanel()
         isColorBlocksPanelFocused = false
         isBrushTipCanvasFocused = false
-        isPanModeActive = false
+        resetCanvasPan()
+        simpleLassoErases = false
         isWorkspaceChromeHidden = false
         setCanvasViewportLocked(false)
         isLuminosityPreviewEnabled = false
@@ -18960,6 +18985,8 @@ extension WorkspaceViewModel {
 
     private func restoreRegularPaintingTools() {
         guard let profile = simplePaintingProfile, let regular = regularPaintingTools else { return }
+        resetCanvasPan()
+        simpleLassoErases = false
         momentaryTools.restore()
         momentaryTools.discard()
         simplePaintingToolsByProfile[profile.id] = (workspace.toolSession, simpleBrushPresetID)
@@ -18989,6 +19016,7 @@ extension WorkspaceViewModel {
               !momentaryTools.pointerIsDown, !isTransformingSelection, !isApplyingTransformCommit,
               canvasCropState.bounds == nil,
               finishBrushWorkBeforePixelEdit(reason: "simplePainting.selectBrush") else { return }
+        if isSimpleCanvasPanEnabled { setSimpleCanvasPanEnabled(false) }
         if workspace.toolSession.activeTool != .brush { selectTool(.brush) }
         guard workspace.toolSession.activeTool == .brush else { return }
         if simpleBrushPresetID != preset.id {

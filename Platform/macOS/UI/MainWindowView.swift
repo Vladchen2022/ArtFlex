@@ -183,13 +183,14 @@ private struct StandardWorkspaceShell: View {
 
     var body: some View {
         let chromeHidden = viewModel.isWorkspaceChromeHidden
+        let simple = viewModel.isSimplePainting
 
         GeometryReader { proxy in
-            let inspectorWidth = viewModel.isSimplePainting ? SimplePaintingInspector.width : RightInspectorView.standardWidth
+            let inspectorWidth = RightInspectorView.standardWidth
             let dockedInspectorThreshold = ToolSidebarView.standardWidth
                 + inspectorWidth
-                + (viewModel.isSimplePainting ? 360 : Self.minimumCanvasWidthWithDockedInspector)
-            let showsInspector = !chromeHidden && proxy.size.width >= dockedInspectorThreshold
+                + Self.minimumCanvasWidthWithDockedInspector
+            let showsInspector = !simple && !chromeHidden && proxy.size.width >= dockedInspectorThreshold
             VStack(spacing: 0) {
                 if !chromeHidden {
                     MainToolbarView(
@@ -200,7 +201,7 @@ private struct StandardWorkspaceShell: View {
                 }
 
                 HStack(spacing: 0) {
-                    if !chromeHidden {
+                    if !simple && !chromeHidden {
                         ToolSidebarView(viewModel: viewModel, hostViewModel: viewModel)
                             .frame(maxHeight: .infinity, alignment: .top)
                             .overlay(alignment: .trailing) {
@@ -212,14 +213,14 @@ private struct StandardWorkspaceShell: View {
                         CanvasContainerView(viewModel: viewModel, onReady: onCanvasReady)
                             .frame(minWidth: 240, maxWidth: .infinity, maxHeight: .infinity)
                             .clipped().contentShape(Rectangle())
-                        if viewModel.showsDualCanvas && !viewModel.isSimplePainting {
+                        if viewModel.showsDualCanvas && !simple {
                             SecondaryCanvasView(viewModel: viewModel)
                                 .frame(minWidth: 230, idealWidth: 360, maxWidth: .infinity)
                         }
                     }
 
                     if showsInspector {
-                        inspector
+                        RightInspectorView(viewModel: viewModel)
                             .disabled(viewModel.selectionRefinementDraft != nil || viewModel.textureAdjustmentSettings != nil)
                             .frame(maxHeight: .infinity, alignment: .top)
                             .overlay(alignment: .leading) {
@@ -228,12 +229,15 @@ private struct StandardWorkspaceShell: View {
                     }
                 }
 
+                if simple {
+                    SimplePaintingToolBar(viewModel: viewModel)
+                }
                 if !chromeHidden {
                     WorkspaceStatusBarChrome(status: viewModel.status)
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if !chromeHidden && !showsInspector {
+                if !simple && !chromeHidden && !showsInspector {
                     Button {
                         showsCompactInspector.toggle()
                     } label: {
@@ -247,7 +251,7 @@ private struct StandardWorkspaceShell: View {
                     .padding(.top, 50)
                     .padding(.trailing, 12)
                     .popover(isPresented: $showsCompactInspector, arrowEdge: .top) {
-                        inspector
+                        RightInspectorView(viewModel: viewModel)
                             .disabled(viewModel.selectionRefinementDraft != nil || viewModel.textureAdjustmentSettings != nil)
                             .frame(
                                 width: inspectorWidth,
@@ -257,18 +261,10 @@ private struct StandardWorkspaceShell: View {
                     .help("在窄窗口中打开右侧检查器")
                 }
             }
-            .onChange(of: showsInspector) { _, isVisible in
-                if isVisible {
-                    showsCompactInspector = false
-                }
+            .onChange(of: showsInspector || simple) { _, isVisible in
+                if isVisible { showsCompactInspector = false }
             }
         }
-    }
-
-    @ViewBuilder
-    private var inspector: some View {
-        if viewModel.isSimplePainting { SimplePaintingInspector(viewModel: viewModel) }
-        else { RightInspectorView(viewModel: viewModel) }
     }
 }
 
