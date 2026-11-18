@@ -26,6 +26,7 @@ struct MainToolbarView: View {
                 .fixedSize()
                 .layoutPriority(1)
         }
+        .frame(height: 24)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(Color(red: 0.13, green: 0.13, blue: 0.14))
@@ -37,7 +38,7 @@ struct MainToolbarView: View {
     }
 
     private func regularToolbar(compact: Bool) -> some View {
-        HStack(spacing: compact ? 8 : 14) {
+        HStack(spacing: compact ? 6 : 14) {
             toolbarTextButton("新建") { hostViewModel.performCommand("new") }
             .disabled(hostViewModel.command("new")?.unavailableReason != nil)
 
@@ -97,7 +98,7 @@ struct MainToolbarView: View {
                     set: { editingViewModel.setBrushSize(Float($0)) }
                 ),
                 range: 1...1000,
-                width: compact ? 64 : 110,
+                width: compact ? 50 : 110,
                 valueText: { "\(Int($0.rounded()))" }
             )
 
@@ -108,7 +109,7 @@ struct MainToolbarView: View {
                     set: { editingViewModel.setBrushOpacity(Float($0)) }
                 ),
                 range: 0...1,
-                width: compact ? 64 : 110,
+                width: compact ? 50 : 110,
                 valueText: { "\(Int(($0 * 100).rounded()))%" }
             )
 
@@ -264,7 +265,7 @@ struct MainToolbarView: View {
                 }
             }
             .foregroundStyle(Color.white.opacity(isOn ? 0.98 : 0.86))
-            .padding(.horizontal, 10)
+            .padding(.horizontal, showsLabel ? 10 : 8)
             .frame(height: 24)
             .background(
                 RoundedRectangle(cornerRadius: 8)
@@ -315,6 +316,7 @@ private struct ToolbarCommitSlider: View {
             Text(title)
                 .font(.system(size: 11))
                 .foregroundStyle(Color.white.opacity(0.68))
+                .fixedSize(horizontal: true, vertical: false)
 
             Slider(
                 value: $localValue,
