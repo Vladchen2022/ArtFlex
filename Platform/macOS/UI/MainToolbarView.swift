@@ -164,6 +164,7 @@ struct MainToolbarView: View {
             Button("退出简易模式") { editingViewModel.exitSimplePainting() }
                 .controlSize(.small)
         }
+        .environment(\.colorScheme, .dark)
     }
 
     private var documentTitle: some View {

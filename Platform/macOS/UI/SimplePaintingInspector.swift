@@ -26,6 +26,7 @@ struct SimplePaintingInspector: View {
         }
         .frame(width: Self.width)
         .background(Color(red: 0.12, green: 0.12, blue: 0.13))
+        .environment(\.colorScheme, .dark)
     }
 
     private var brushes: some View {

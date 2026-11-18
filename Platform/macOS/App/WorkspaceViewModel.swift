@@ -17305,6 +17305,7 @@ final class WorkspaceViewModel: ObservableObject {
         for kind: SelectionShapeKind,
         modifiers: NSEvent.ModifierFlags
     ) -> SelectionCombineMode {
+        if isSimplePainting && workspace.toolSession.activeTool == .lassoFill { return .replace }
         guard kind == .lasso || kind == .rectangle || kind == .ellipse else {
             return .replace
         }

@@ -147,6 +147,34 @@ struct SimplePaintingTests {
         #expect(vm.exitSimplePainting())
     }
 
+    @Test func lassoFillUsesFlatColorEvenWithBrushJitterAndSubtractModifier() throws {
+        let h = try makeHarness(); defer { h.cleanUp() }
+        let vm = h.vm
+        let profile = SimplePaintingProfile(name: "纯色", brushIDs: ["p1"])
+        #expect(vm.enterSimplePainting(profile))
+        vm.setBrushJitterAmount(1)
+        vm.setPaintJitterAmount(1)
+        vm.setSelectedColor(.init(red: 1, green: 0, blue: 0, alpha: 1))
+        vm.selectTool(.lassoFill)
+        vm.setLassoFillMode(.texture)
+        #expect(vm.workspace.toolSession.activeTool == .lassoFill)
+        let points: [CanvasPoint] = [.init(x: 6, y: 6), .init(x: 56, y: 6),
+                                     .init(x: 56, y: 56), .init(x: 6, y: 56), .init(x: 6, y: 6)]
+        let first = try #require(points.first)
+        vm.beginSelection(kind: .lasso, at: first, modifiers: [.option])
+        for point in points.dropFirst().dropLast() { vm.updateSelection(to: point, modifiers: [.option]) }
+        vm.commitSelection(at: first, modifiers: [.option])
+        #expect(vm.status?.message == "已填充套索区域")
+        let image = try h.snapshot(h.layerID)
+        func pixel(_ x: Int, _ y: Int) -> [UInt8] {
+            let offset = y * image.bytesPerRow + x * 4
+            return Array(image.pixelData[offset..<(offset + 4)])
+        }
+        #expect(pixel(28, 28) == [0, 0, 255, 255])
+        #expect(pixel(34, 34) == pixel(28, 28))
+        #expect(pixel(0, 0) == [0, 0, 0, 0])
+    }
+
     private var testBrushLibrary: BrushLibraryState {
         let brushes = (1...3).map { index in
             var brush = BrushSettings.stageOneDefault
