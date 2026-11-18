@@ -18917,15 +18917,21 @@ extension WorkspaceViewModel {
         isLuminosityPreviewEnabled = false
         colorProofProfile = nil
         performToolSelection(.brush, updatesReferenceEditing: false)
+        var brush = preset.brush
+        if let saved, saved.brushID == presetID {
+            let previousBrush = saved.session.drawingBrush
+            brush.size = previousBrush.size
+            brush.opacity = previousBrush.opacity
+            brush.paintJitterAmount = previousBrush.paintJitterAmount
+            brush.compoundBrush.globalPaintJitterAmount = previousBrush.compoundBrush.globalPaintJitterAmount
+            brush.oilPaint = previousBrush.oilPaint
+        }
         bootstrap.workspaceStore.updateToolSession { session in
             session.smudgeBrush = saved?.session.effectiveSmudgeBrush ?? previous.effectiveSmudgeBrush
             session.smudgeBrushUsesIndependentSettings = true
             session.eraserBrush = saved?.session.eraserBrush ?? previous.eraserBrush
-            session.brush = preset.brush
-            if saved?.brushID == presetID, let saved {
-                session.brush.size = saved.session.drawingBrush.size
-                session.brush.opacity = saved.session.drawingBrush.opacity
-            }
+            session.brush = brush
+            session.oilPaintOutputMode = saved?.session.oilPaintOutputMode ?? .reservoir
             session.washOilPaintReservoir()
         }
         simplePaintingBrushes = brushes

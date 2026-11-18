@@ -69,6 +69,7 @@ private struct BrushParameterSliderRow: View {
                 in: sliderRange,
                 onEditingChanged: handleDraggingChanged
             )
+            .accessibilityLabel(title)
             .onChange(of: sliderPosition) { _, newPosition in
                 guard isDragging else { return }
                 let newValue = resolvedValue(for: newPosition)
@@ -81,6 +82,7 @@ private struct BrushParameterSliderRow: View {
 
             TextField("", text: $valueText)
                 .textFieldStyle(.plain)
+                .accessibilityLabel("\(title)数值")
                 .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                 .foregroundStyle(Color.white.opacity(0.96))
                 .multilineTextAlignment(.trailing)
@@ -565,6 +567,190 @@ private func squareFilledPatternThumbnailImage(
     return context.makeImage()
 }
 
+struct BrushPaintControls: View {
+    @ObservedObject var viewModel: WorkspaceViewModel
+    @State private var activeOilPaintBoundaryIndex: Int?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            BrushParameterSliderRow(
+                title: "杂色",
+                value: Double(viewModel.displayedPaintJitterAmount * 100),
+                range: 0...100,
+                formatter: { "\(Int($0.rounded()))%" },
+                onPreview: { viewModel.setPaintJitterAmount(Float($0 / 100)) },
+                onCommit: { viewModel.setPaintJitterAmount(Float($0 / 100)) }
+            )
+
+            if viewModel.workspace.toolSession.activeTool == .brush {
+                oilPaintControls(brush: viewModel.workspace.toolSession.brush)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func oilPaintControls(brush: BrushSettings) -> some View {
+        let isAvailable = viewModel.displayedPaintJitterAmount > 0.001
+        let isEnabled = brush.oilPaint.isEnabled && isAvailable
+
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 7) {
+                Toggle(
+                    "仿真油画笔",
+                    isOn: Binding(
+                        get: { isEnabled },
+                        set: { viewModel.setOilPaintEnabled($0) }
+                    )
+                )
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(isAvailable ? 0.86 : 0.42))
+                .disabled(!isAvailable)
+                .buttonTooltip("仿真油画笔", help: "保留笔头中的旧颜色，让后来选择的颜色逐步混入")
+            }
+
+            if !isAvailable {
+                Text("需先提高“杂色”")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.42))
+            } else if isEnabled {
+                BrushParameterSliderRow(
+                    title: "新色装载",
+                    value: Double(brush.oilPaint.newColorLoad * 100),
+                    range: 0...100,
+                    formatter: { "\(Int($0.rounded()))%" },
+                    onPreview: { viewModel.setOilPaintNewColorLoad(Float($0 / 100)) },
+                    onCommit: { viewModel.setOilPaintNewColorLoad(Float($0 / 100)) }
+                )
+
+                BrushParameterSliderRow(
+                    title: "明度跟随",
+                    value: Double(brush.oilPaint.lightnessFollow * 100),
+                    range: 0...100,
+                    formatter: { "\(Int($0.rounded()))%" },
+                    onPreview: { viewModel.setOilPaintLightnessFollow(Float($0 / 100)) },
+                    onCommit: { viewModel.setOilPaintLightnessFollow(Float($0 / 100)) }
+                )
+
+                Picker(
+                    "出笔颜色",
+                    selection: Binding(
+                        get: { viewModel.workspace.toolSession.oilPaintOutputMode },
+                        set: { viewModel.setOilPaintOutputMode($0) }
+                    )
+                ) {
+                    Text("笔头含色").tag(OilPaintOutputMode.reservoir)
+                    Text("当前色直绘").tag(OilPaintOutputMode.currentColor)
+                }
+                .pickerStyle(.segmented)
+                .controlSize(.mini)
+                .buttonTooltip("当前色直绘不会清除笔头中已经装载的颜色")
+
+                HStack(spacing: 6) {
+                    Spacer(minLength: 0)
+
+                    Button("沾色 \(viewModel.shortcutSettings.oilPaintLoadShortcut.displayString)") {
+                        viewModel.loadSelectedColorIntoOilPaintBrush()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+                    .buttonTooltip("按新色装载比例，把当前选中的颜色加入笔头")
+
+                    Button("洗笔 \(viewModel.shortcutSettings.oilPaintWashShortcut.displayString)") {
+                        viewModel.washOilPaintBrush()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .buttonTooltip("清除旧颜色，只保留当前颜色")
+                }
+
+                HStack(spacing: 7) {
+                    Text("笔头含色")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.58))
+                        .frame(width: 58, alignment: .leading)
+                    oilPaintPigmentPreview
+                }
+
+                Text("模拟笔头残留；不读取画布上的湿色")
+                    .font(.system(size: 8.5, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.42))
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private var oilPaintPigmentPreview: some View {
+        let components = viewModel.oilPaintPigmentPreviewComponents
+
+        return GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                HStack(spacing: 0) {
+                    ForEach(Array(components.enumerated()), id: \.offset) { _, component in
+                        Rectangle()
+                            .fill(
+                                Color(
+                                    red: Double(component.color.red),
+                                    green: Double(component.color.green),
+                                    blue: Double(component.color.blue),
+                                    opacity: Double(component.color.alpha)
+                                )
+                            )
+                            .frame(width: max(geometry.size.width * CGFloat(component.weight), 1))
+                            .help("\(Int((component.weight * 100).rounded()))%")
+                    }
+                }
+                .clipShape(Capsule())
+
+                ForEach(Array(components.indices.dropLast()), id: \.self) { index in
+                    let cumulativeWeight = components[...index].reduce(Float.zero) { $0 + $1.weight }
+                    Capsule()
+                        .fill(Color.white.opacity(0.96))
+                        .shadow(color: Color.black.opacity(0.55), radius: 1, x: 0, y: 0.5)
+                        .frame(width: 3, height: 14)
+                        .position(
+                            x: geometry.size.width * CGFloat(cumulativeWeight),
+                            y: geometry.size.height * 0.5
+                        )
+                        .allowsHitTesting(false)
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard geometry.size.width > 0, components.count > 1 else { return }
+                        let location = min(max(value.location.x, 0), geometry.size.width)
+                        if activeOilPaintBoundaryIndex == nil {
+                            let boundaries = components.indices.dropLast().map { index in
+                                components[...index].reduce(Float.zero) { $0 + $1.weight }
+                            }
+                            activeOilPaintBoundaryIndex = boundaries.enumerated().min { lhs, rhs in
+                                abs(CGFloat(lhs.element) * geometry.size.width - location)
+                                    < abs(CGFloat(rhs.element) * geometry.size.width - location)
+                            }?.offset
+                        }
+                        guard let activeOilPaintBoundaryIndex else { return }
+                        viewModel.setOilPaintPigmentBoundary(
+                            after: activeOilPaintBoundaryIndex,
+                            cumulativeWeight: Float(location / geometry.size.width)
+                        )
+                    }
+                    .onEnded { _ in
+                        activeOilPaintBoundaryIndex = nil
+                    }
+            )
+        }
+        .frame(height: 16)
+        .overlay(
+            Capsule()
+                .stroke(Color.white.opacity(0.2), lineWidth: 1)
+        )
+        .accessibilityLabel("笔头残留颜色")
+    }
+}
+
 struct RightInspectorView: View {
     static let standardWidth: CGFloat = 560
     private struct LayerPanelEntry {
@@ -675,7 +861,6 @@ struct RightInspectorView: View {
     @State private var textureFillPreviewCoverage: Float?
     @State private var textureFillPreviewVariation: Float?
     @State private var textureFillPreviewPaintJitterAmount: Float?
-    @State private var activeOilPaintBoundaryIndex: Int?
     @State private var layerPropertiesHeight: CGFloat = 96
     @State private var parameterContentHeight: CGFloat = 320
     var body: some View {
@@ -2437,18 +2622,7 @@ struct RightInspectorView: View {
                 onCommit: { viewModel.setPressureOpacityAmount(Float($0 / 100)) }
             )
 
-            BrushParameterSliderRow(
-                title: "杂色",
-                value: Double(viewModel.displayedPaintJitterAmount * 100),
-                range: 0...100,
-                formatter: { "\(Int($0.rounded()))%" },
-                onPreview: { viewModel.setPaintJitterAmount(Float($0 / 100)) },
-                onCommit: { viewModel.setPaintJitterAmount(Float($0 / 100)) }
-            )
-
-            if viewModel.workspace.toolSession.activeTool == .brush {
-                oilPaintControls(brush: brush)
-            }
+            BrushPaintControls(viewModel: viewModel)
         }
         .padding(8)
         .background(
@@ -2459,168 +2633,6 @@ struct RightInspectorView: View {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(Color.white.opacity(0.07), lineWidth: 1)
         )
-    }
-
-    @ViewBuilder
-    private func oilPaintControls(brush: BrushSettings) -> some View {
-        let isAvailable = viewModel.displayedPaintJitterAmount > 0.001
-        let isEnabled = brush.oilPaint.isEnabled && isAvailable
-
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 7) {
-                Toggle(
-                    "仿真油画笔",
-                    isOn: Binding(
-                        get: { isEnabled },
-                        set: { viewModel.setOilPaintEnabled($0) }
-                    )
-                )
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(isAvailable ? 0.86 : 0.42))
-                .disabled(!isAvailable)
-                .buttonTooltip("保留笔头中的旧颜色，让后来选择的颜色逐步混入")
-            }
-
-            if !isAvailable {
-                Text("需先提高“杂色”")
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.42))
-            } else if isEnabled {
-                BrushParameterSliderRow(
-                    title: "新色装载",
-                    value: Double(brush.oilPaint.newColorLoad * 100),
-                    range: 0...100,
-                    formatter: { "\(Int($0.rounded()))%" },
-                    onPreview: { viewModel.setOilPaintNewColorLoad(Float($0 / 100)) },
-                    onCommit: { viewModel.setOilPaintNewColorLoad(Float($0 / 100)) }
-                )
-
-                BrushParameterSliderRow(
-                    title: "明度跟随",
-                    value: Double(brush.oilPaint.lightnessFollow * 100),
-                    range: 0...100,
-                    formatter: { "\(Int($0.rounded()))%" },
-                    onPreview: { viewModel.setOilPaintLightnessFollow(Float($0 / 100)) },
-                    onCommit: { viewModel.setOilPaintLightnessFollow(Float($0 / 100)) }
-                )
-
-                Picker(
-                    "出笔颜色",
-                    selection: Binding(
-                        get: { viewModel.workspace.toolSession.oilPaintOutputMode },
-                        set: { viewModel.setOilPaintOutputMode($0) }
-                    )
-                ) {
-                    Text("笔头含色").tag(OilPaintOutputMode.reservoir)
-                    Text("当前色直绘").tag(OilPaintOutputMode.currentColor)
-                }
-                .pickerStyle(.segmented)
-                .controlSize(.mini)
-                .buttonTooltip("当前色直绘不会清除笔头中已经装载的颜色")
-
-                HStack(spacing: 6) {
-                    Spacer(minLength: 0)
-
-                    Button("沾色 \(viewModel.shortcutSettings.oilPaintLoadShortcut.displayString)") {
-                        viewModel.loadSelectedColorIntoOilPaintBrush()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.mini)
-                    .buttonTooltip("按新色装载比例，把当前选中的颜色加入笔头")
-
-                    Button("洗笔 \(viewModel.shortcutSettings.oilPaintWashShortcut.displayString)") {
-                        viewModel.washOilPaintBrush()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .buttonTooltip("清除旧颜色，只保留当前颜色")
-                }
-
-                HStack(spacing: 7) {
-                    Text("笔头含色")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.58))
-                        .frame(width: 58, alignment: .leading)
-                    oilPaintPigmentPreview
-                }
-
-                Text("模拟笔头残留；不读取画布上的湿色")
-                    .font(.system(size: 8.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.42))
-            }
-        }
-        .padding(.top, 2)
-    }
-
-    private var oilPaintPigmentPreview: some View {
-        let components = viewModel.oilPaintPigmentPreviewComponents
-
-        return GeometryReader { geometry in
-            ZStack(alignment: .leading) {
-                HStack(spacing: 0) {
-                    ForEach(Array(components.enumerated()), id: \.offset) { _, component in
-                        Rectangle()
-                            .fill(
-                                Color(
-                                    red: Double(component.color.red),
-                                    green: Double(component.color.green),
-                                    blue: Double(component.color.blue),
-                                    opacity: Double(component.color.alpha)
-                                )
-                            )
-                            .frame(width: max(geometry.size.width * CGFloat(component.weight), 1))
-                            .help("\(Int((component.weight * 100).rounded()))%")
-                    }
-                }
-                .clipShape(Capsule())
-
-                ForEach(Array(components.indices.dropLast()), id: \.self) { index in
-                    let cumulativeWeight = components[...index].reduce(Float.zero) { $0 + $1.weight }
-                    Capsule()
-                        .fill(Color.white.opacity(0.96))
-                        .shadow(color: Color.black.opacity(0.55), radius: 1, x: 0, y: 0.5)
-                        .frame(width: 3, height: 14)
-                        .position(
-                            x: geometry.size.width * CGFloat(cumulativeWeight),
-                            y: geometry.size.height * 0.5
-                        )
-                        .allowsHitTesting(false)
-                }
-            }
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        guard geometry.size.width > 0, components.count > 1 else { return }
-                        let location = min(max(value.location.x, 0), geometry.size.width)
-                        if activeOilPaintBoundaryIndex == nil {
-                            let boundaries = components.indices.dropLast().map { index in
-                                components[...index].reduce(Float.zero) { $0 + $1.weight }
-                            }
-                            activeOilPaintBoundaryIndex = boundaries.enumerated().min { lhs, rhs in
-                                abs(CGFloat(lhs.element) * geometry.size.width - location)
-                                    < abs(CGFloat(rhs.element) * geometry.size.width - location)
-                            }?.offset
-                        }
-                        guard let activeOilPaintBoundaryIndex else { return }
-                        viewModel.setOilPaintPigmentBoundary(
-                            after: activeOilPaintBoundaryIndex,
-                            cumulativeWeight: Float(location / geometry.size.width)
-                        )
-                    }
-                    .onEnded { _ in
-                        activeOilPaintBoundaryIndex = nil
-                    }
-            )
-        }
-        .frame(height: 16)
-        .overlay(
-            Capsule()
-                .stroke(Color.white.opacity(0.2), lineWidth: 1)
-        )
-        .accessibilityLabel("笔头残留颜色")
     }
 
     private var fullBrushParameterControls: some View {

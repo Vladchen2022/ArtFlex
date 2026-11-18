@@ -65,6 +65,9 @@ struct SimplePaintingInspector: View {
                     set: { viewModel.setBrushSize(Float($0)) }
                 ), range: 1...1000)
                 toolOpacity
+                if viewModel.workspace.toolSession.activeTool == .brush {
+                    BrushPaintControls(viewModel: viewModel)
+                }
             }
         case .lassoFill:
             VStack(alignment: .leading, spacing: 6) {

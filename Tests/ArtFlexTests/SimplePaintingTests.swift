@@ -117,6 +117,44 @@ struct SimplePaintingTests {
         #expect(vm.workspace.document.paintLayers.count == 4)
     }
 
+    @Test func simplePaintControlsReachTheStrokeAndRestoreTheProfilesSettings() throws {
+        let h = try makeHarness(); defer { h.cleanUp() }
+        let vm = h.vm
+        vm.setPaintJitterAmount(0.2)
+        vm.setOilPaintOutputMode(.currentColor)
+        let regularBrush = vm.workspace.toolSession.brush
+        let profile = SimplePaintingProfile(name: "油画速涂", brushIDs: ["p1"])
+        #expect(vm.enterSimplePainting(profile))
+        #expect(vm.workspace.toolSession.oilPaintOutputMode == .reservoir)
+        vm.setOilPaintEnabled(true)
+        #expect(!vm.workspace.toolSession.brush.oilPaint.isEnabled)
+
+        vm.setPaintJitterAmount(0.65)
+        vm.setOilPaintEnabled(true)
+        vm.setOilPaintNewColorLoad(0.4)
+        vm.setOilPaintLightnessFollow(0.6)
+        vm.setSelectedColor(.init(red: 0.9, green: 0.2, blue: 0.1, alpha: 1))
+        vm.loadSelectedColorIntoOilPaintBrush()
+        let samples = [CanvasStrokeSample(location: .init(x: 12, y: 12))]
+        let stroke = try #require(h.bootstrap.interactionController.makeStrokeDescriptor(samples: samples)?.stroke)
+        #expect(stroke.brush.effectivePaintJitterAmount == 0.65)
+        #expect(stroke.pigmentPalette.components.count == 2)
+
+        vm.setOilPaintOutputMode(.currentColor)
+        let directStroke = try #require(h.bootstrap.interactionController.makeStrokeDescriptor(samples: samples)?.stroke)
+        #expect(directStroke.pigmentPalette.components.isEmpty)
+        #expect(vm.exitSimplePainting())
+        #expect(vm.workspace.toolSession.brush == regularBrush)
+        #expect(vm.workspace.toolSession.oilPaintOutputMode == .currentColor)
+
+        #expect(vm.enterSimplePainting(profile))
+        #expect(vm.displayedPaintJitterAmount == 0.65)
+        #expect(vm.workspace.toolSession.brush.oilPaint == stroke.brush.oilPaint)
+        #expect(vm.workspace.toolSession.oilPaintOutputMode == .currentColor)
+        vm.setPaintJitterAmount(0)
+        #expect(!vm.workspace.toolSession.brush.oilPaint.isEnabled)
+    }
+
     @Test func newSingleLayerSessionLeavesOriginalDocumentAndModeIntact() throws {
         let h = try makeHarness(); defer { h.cleanUp() }
         let documents = DocumentSessionController(bootstrap: h.bootstrap, model: h.vm, recoveryCatalogRoot: h.root)

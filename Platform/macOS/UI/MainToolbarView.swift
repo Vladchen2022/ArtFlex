@@ -8,12 +8,17 @@ struct MainToolbarView: View {
     @State private var isRecoveryPresented = false
 
     var body: some View {
-        Group {
+        HStack(spacing: 14) {
             if editingViewModel.isSimplePainting {
                 simpleToolbar
             } else {
                 regularToolbar
             }
+            Spacer(minLength: 0)
+            documentTitle
+            divider
+            SimplePaintingProfilePicker(viewModel: editingViewModel)
+                .fixedSize()
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -77,7 +82,6 @@ struct MainToolbarView: View {
 
             Button { editingViewModel.isCommandSearchPresented = true } label: { Image(systemName: "magnifyingglass") }
                 .buttonStyle(.plain).accessibilityLabel("搜索命令").help("搜索命令 (Shift+Cmd+P)")
-            SimplePaintingProfilePicker(viewModel: editingViewModel)
             divider
 
             compactSlider(
@@ -129,10 +133,6 @@ struct MainToolbarView: View {
             ) {
                 editingViewModel.toggleCanvasHorizontalFlip()
             }
-
-            Spacer(minLength: 0)
-
-            documentTitle
         }
     }
 
@@ -157,12 +157,6 @@ struct MainToolbarView: View {
                     .disabled(command.unavailableReason != nil)
                 }
             }
-            Spacer(minLength: 0)
-            documentTitle
-            divider
-            SimplePaintingProfilePicker(viewModel: editingViewModel)
-            Button("退出简易模式") { editingViewModel.exitSimplePainting() }
-                .controlSize(.small)
         }
         .environment(\.colorScheme, .dark)
     }

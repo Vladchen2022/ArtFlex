@@ -15,17 +15,35 @@ struct SimplePaintingProfilePicker: View {
     }
 
     var body: some View {
-        Button {
-            draft = nil
-            blockedProfile = nil
-            isPresented.toggle()
-        } label: {
-            Label(viewModel.simplePaintingProfile?.name ?? "简易模式", systemImage: "pencil.tip")
-                .lineLimit(1)
+        HStack(spacing: 6) {
+            if let profile = viewModel.simplePaintingProfile {
+                Button(action: toggleProfiles) {
+                    HStack(spacing: 5) {
+                        Text(profile.name)
+                            .lineLimit(1)
+                            .frame(maxWidth: 100)
+                        Image(systemName: "chevron.down")
+                    }
+                }
+                .accessibilityLabel("切换简易配置")
+                .help("切换简易配置")
+            }
+
+            Button {
+                if viewModel.isSimplePainting {
+                    if viewModel.exitSimplePainting() { isPresented = false }
+                } else {
+                    toggleProfiles()
+                }
+            } label: {
+                Label(viewModel.isSimplePainting ? "退出简易模式" : "简易模式", systemImage: "pencil.tip")
+                    .lineLimit(1)
+                    .frame(width: 108)
+            }
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
-        .accessibilityLabel(viewModel.isSimplePainting ? "切换简易配置" : "简易模式")
+        .environment(\.colorScheme, .dark)
         .disabled(viewModel.ideationSession != nil || viewModel.snapshotCompareSession != nil)
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             Group {
@@ -67,6 +85,12 @@ struct SimplePaintingProfilePicker: View {
                 }
             }
         }
+    }
+
+    private func toggleProfiles() {
+        draft = nil
+        blockedProfile = nil
+        isPresented.toggle()
     }
 
     private var profileList: some View {
