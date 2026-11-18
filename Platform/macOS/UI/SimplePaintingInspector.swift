@@ -69,6 +69,7 @@ struct SimplePaintingInspector: View {
         case .lassoFill:
             VStack(alignment: .leading, spacing: 6) {
                 Text("纯色填充 · 使用当前颜色").font(.caption).foregroundStyle(.secondary)
+                Text("按住 Option 圈选可擦除").font(.caption).foregroundStyle(.secondary)
                 toolOpacity
             }
         case .lassoSelection:

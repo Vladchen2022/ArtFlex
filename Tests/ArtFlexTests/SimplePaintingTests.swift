@@ -147,7 +147,7 @@ struct SimplePaintingTests {
         #expect(vm.exitSimplePainting())
     }
 
-    @Test func lassoFillUsesFlatColorEvenWithBrushJitterAndSubtractModifier() throws {
+    @Test func lassoFillUsesFlatColorAndOptionErasesOnlyTheEnclosedPixels() throws {
         let h = try makeHarness(); defer { h.cleanUp() }
         let vm = h.vm
         let profile = SimplePaintingProfile(name: "纯色", brushIDs: ["p1"])
@@ -158,21 +158,33 @@ struct SimplePaintingTests {
         vm.selectTool(.lassoFill)
         vm.setLassoFillMode(.texture)
         #expect(vm.workspace.toolSession.activeTool == .lassoFill)
-        let points: [CanvasPoint] = [.init(x: 6, y: 6), .init(x: 56, y: 6),
-                                     .init(x: 56, y: 56), .init(x: 6, y: 56), .init(x: 6, y: 6)]
-        let first = try #require(points.first)
-        vm.beginSelection(kind: .lasso, at: first, modifiers: [.option])
-        for point in points.dropFirst().dropLast() { vm.updateSelection(to: point, modifiers: [.option]) }
-        vm.commitSelection(at: first, modifiers: [.option])
+        func drawLasso(from low: Double, to high: Double, modifiers: NSEvent.ModifierFlags) {
+            let first = CanvasPoint(x: low, y: low)
+            let points: [CanvasPoint] = [.init(x: high, y: low), .init(x: high, y: high), .init(x: low, y: high)]
+            _ = vm.handleSelectionMouseDown(at: first, modifiers: modifiers)
+            for point in points { vm.updateSelection(to: point, modifiers: modifiers) }
+            vm.commitSelection(at: first, modifiers: modifiers)
+        }
+        drawLasso(from: 6, to: 56, modifiers: [])
         #expect(vm.status?.message == "已填充套索区域")
-        let image = try h.snapshot(h.layerID)
-        func pixel(_ x: Int, _ y: Int) -> [UInt8] {
+        let filled = try h.snapshot(h.layerID)
+        func pixel(_ image: LayerTextureSnapshot, _ x: Int, _ y: Int) -> [UInt8] {
             let offset = y * image.bytesPerRow + x * 4
             return Array(image.pixelData[offset..<(offset + 4)])
         }
-        #expect(pixel(28, 28) == [0, 0, 255, 255])
-        #expect(pixel(34, 34) == pixel(28, 28))
-        #expect(pixel(0, 0) == [0, 0, 0, 0])
+        #expect(pixel(filled, 28, 28) == [0, 0, 255, 255])
+        #expect(pixel(filled, 46, 46) == pixel(filled, 28, 28))
+        #expect(pixel(filled, 0, 0) == [0, 0, 0, 0])
+
+        drawLasso(from: 20, to: 36, modifiers: [.option])
+        #expect(vm.status?.message == "已删除套索区域像素")
+        let erased = try h.snapshot(h.layerID)
+        #expect(pixel(erased, 28, 28) == [0, 0, 0, 0])
+        #expect(pixel(erased, 46, 46) == pixel(filled, 46, 46))
+        vm.undo()
+        #expect(try h.snapshot(h.layerID) == filled)
+        vm.redo()
+        #expect(try h.snapshot(h.layerID) == erased)
     }
 
     private var testBrushLibrary: BrushLibraryState {

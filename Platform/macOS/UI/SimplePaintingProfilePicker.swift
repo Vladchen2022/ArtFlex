@@ -7,6 +7,8 @@ struct SimplePaintingProfilePicker: View {
     @State private var draft: SimplePaintingProfile?
     @State private var blockedProfile: SimplePaintingProfile?
     @State private var deleteCandidate: SimplePaintingProfile?
+    @State private var opensBrushLibrary = false
+    @State private var isBrushLibraryPresented = false
 
     private var profiles: [SimplePaintingProfile] {
         (try? JSONDecoder().decode([SimplePaintingProfile].self, from: storedProfiles)) ?? []
@@ -30,7 +32,7 @@ struct SimplePaintingProfilePicker: View {
                 if let draft {
                     SimplePaintingProfileEditor(
                         draft: draft, library: viewModel.workspace.brushLibrary,
-                        onCancel: { self.draft = nil }, onSave: save
+                        onCancel: { self.draft = nil }, onChooseBrushes: chooseBrushes, onSave: save
                     )
                 } else {
                     profileList
@@ -45,6 +47,23 @@ struct SimplePaintingProfilePicker: View {
             ), presenting: deleteCandidate) { profile in
                 Button("删除 \(profile.name)", role: .destructive) {
                     write(profiles.filter { $0.id != profile.id })
+                }
+            }
+            .onDisappear {
+                guard opensBrushLibrary else { return }
+                opensBrushLibrary = false
+                isBrushLibraryPresented = true
+            }
+        }
+        .sheet(isPresented: $isBrushLibraryPresented, onDismiss: {
+            if draft != nil { isPresented = true }
+        }) {
+            if let draft {
+                SimplePaintingBrushLibraryPicker(
+                    library: viewModel.workspace.brushLibrary, selectedIDs: draft.brushIDs
+                ) { selection in
+                    if let selection { self.draft?.brushIDs = selection }
+                    isBrushLibraryPresented = false
                 }
             }
         }
@@ -126,6 +145,12 @@ struct SimplePaintingProfilePicker: View {
         }
     }
 
+    private func chooseBrushes(for profile: SimplePaintingProfile) {
+        draft = profile
+        opensBrushLibrary = true
+        isPresented = false
+    }
+
     private func save(_ profile: SimplePaintingProfile) {
         var updated = profiles
         if let index = updated.firstIndex(where: { $0.id == profile.id }) {
@@ -146,8 +171,8 @@ private struct SimplePaintingProfileEditor: View {
     @State var draft: SimplePaintingProfile
     let library: BrushLibraryState
     let onCancel: () -> Void
+    let onChooseBrushes: (SimplePaintingProfile) -> Void
     let onSave: (SimplePaintingProfile) -> Void
-    private var brushChoices: [BrushPreset] { SimplePaintingProfile.brushChoices(in: library) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -175,20 +200,20 @@ private struct SimplePaintingProfileEditor: View {
                 }
             }
 
-            Text("画笔 \(draft.brushIDs.count) / \(SimplePaintingProfile.maximumBrushCount)")
-                .font(.subheadline.weight(.semibold))
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 5) {
-                    ForEach(brushChoices) { preset in
-                        brushRow(preset)
-                    }
-                    ForEach(draft.brushIDs.filter { id in !brushChoices.contains { $0.id == id } }, id: \.self) { id in
-                        Button("移除缺失画笔") { draft.brushIDs.removeAll { $0 == id } }
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("画笔 \(draft.brushIDs.count) / \(SimplePaintingProfile.maximumBrushCount)")
+                        .font(.subheadline.weight(.semibold))
+                    let names = draft.resolvedBrushes(in: library).map(\.name)
+                    if !names.isEmpty {
+                        Text(names.joined(separator: "、")).font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
                     }
                 }
+                Spacer(minLength: 6)
+                Button("从画笔库选择…") { onChooseBrushes(draft) }
             }
-            .frame(height: 190)
-            .accessibilityLabel("选择配置画笔")
             if let issue = draft.configurationIssue(in: library) {
                 Text(issue).font(.caption).foregroundStyle(.secondary)
             }
@@ -205,25 +230,4 @@ private struct SimplePaintingProfileEditor: View {
         }
     }
 
-    private func brushRow(_ preset: BrushPreset) -> some View {
-        let index = draft.brushIDs.firstIndex(of: preset.id)
-        return HStack {
-            Toggle(preset.name, isOn: Binding(
-                get: { draft.brushIDs.contains(preset.id) },
-                set: { enabled in
-                    draft.brushIDs.removeAll { $0 == preset.id }
-                    if enabled, draft.brushIDs.count < SimplePaintingProfile.maximumBrushCount {
-                        draft.brushIDs.append(preset.id)
-                    }
-                }
-            ))
-            .toggleStyle(.checkbox)
-            .disabled(index == nil && draft.brushIDs.count >= SimplePaintingProfile.maximumBrushCount)
-            Spacer()
-            BrushLibraryStrokeThumbnail(brush: preset.brush).frame(width: 46, height: 19)
-            if let index {
-                Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
-            }
-        }
-    }
 }

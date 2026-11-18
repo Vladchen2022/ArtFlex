@@ -53,3 +53,136 @@ struct BrushLibraryStrokeThumbnail: View {
         }
     }
 }
+
+/// Shared by the drawing library and the profile picker so saved brushes look
+/// the same in both places.
+struct BrushLibraryPresetArtwork: View {
+    let preset: BrushPreset
+
+    var body: some View {
+        GeometryReader { geometry in
+            let cellSide = min(geometry.size.width, geometry.size.height)
+            let previewSide = cellSide * 0.80
+            let glyphSide = max(14, cellSide * 0.18)
+
+            ZStack(alignment: .bottomTrailing) {
+                BrushLibraryStrokeThumbnail(brush: preset.brush)
+                    .frame(width: previewSide, height: previewSide)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(.leading, cellSide * 0.02)
+                    .padding(.top, cellSide * 0.02)
+
+                brushPreviewGlyph(for: preset.brush, maxExtent: glyphSide)
+                    .frame(width: glyphSide, height: glyphSide)
+                    .padding(.trailing, cellSide * 0.09)
+                    .padding(.bottom, cellSide * 0.07)
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .clipped()
+        }
+        .overlay {
+            if let tag = preset.colorTag { brushColorTagCorner(tag) }
+        }
+        .overlay(alignment: .topTrailing) {
+            if preset.isFavorite {
+                Image(systemName: "star.fill")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(Color.yellow)
+                    .padding(5)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+func brushColorTagCorner(_ tag: BrushColorTag) -> some View {
+    GeometryReader { geometry in
+        let side = min(geometry.size.width, geometry.size.height)
+        let dotSize = max(6, side * 0.14)
+        Circle()
+            .fill(colorForBrushTag(tag))
+            .frame(width: dotSize, height: dotSize)
+            .position(x: dotSize * 0.5 + side * 0.12, y: side - dotSize * 0.5 - side * 0.10)
+    }
+}
+
+func colorForBrushTag(_ tag: BrushColorTag) -> Color {
+    switch tag {
+    case .red: return Color(red: 0.90, green: 0.22, blue: 0.21)
+    case .orange: return Color(red: 0.95, green: 0.55, blue: 0.15)
+    case .yellow: return Color(red: 0.95, green: 0.85, blue: 0.20)
+    case .green: return Color(red: 0.30, green: 0.78, blue: 0.30)
+    case .cyan: return Color(red: 0.20, green: 0.78, blue: 0.82)
+    case .blue: return Color(red: 0.25, green: 0.45, blue: 0.90)
+    case .purple: return Color(red: 0.65, green: 0.30, blue: 0.85)
+    }
+}
+
+private func brushPreviewGlyph(
+    for brush: BrushSettings,
+    maxExtent: Double = 52
+) -> some View {
+    let normalizedSize = min(max(Double(brush.size) / 64.0, 0.22), 1.0)
+    let baseExtent = min(maxExtent, 34.0 + (18.0 * normalizedSize))
+    let stampResolution = previewRasterResolution(
+        for: baseExtent,
+        minimum: 40,
+        maximum: 96,
+        scale: 1.8
+    )
+    let previewImage = bestEffortStampPreviewImage(
+        for: brush,
+        resolution: stampResolution
+    )
+
+    return ZStack {
+        if let previewImage {
+            Image(decorative: previewImage, scale: 1)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: baseExtent, height: baseExtent)
+        } else {
+            RoundedRectangle(cornerRadius: max(8, baseExtent * 0.22))
+                .fill(Color.white.opacity(0.10))
+                .frame(width: baseExtent, height: baseExtent)
+        }
+    }
+}
+
+func previewRasterResolution(
+    for displayExtent: Double,
+    minimum: Int,
+    maximum: Int,
+    scale: Double
+) -> Int {
+    let proposed = Int(ceil(max(displayExtent, 1) * scale))
+    return min(max(proposed, minimum), maximum)
+}
+
+func compactPreviewFallbackResolution(for resolution: Int) -> Int? {
+    let fallback = max(24, min(resolution / 2, 40))
+    return fallback < resolution ? fallback : nil
+}
+
+func bestEffortStampPreviewImage(
+    for brush: BrushSettings,
+    resolution: Int
+) -> CGImage? {
+    if let image = StageOneBrushPreviewRasterizer.stampImage(
+        for: brush,
+        resolution: resolution
+    ) {
+        return image
+    }
+
+    guard let fallbackResolution = compactPreviewFallbackResolution(for: resolution) else {
+        return nil
+    }
+
+    return StageOneBrushPreviewRasterizer.stampImage(
+        for: brush,
+        resolution: fallbackResolution
+    )
+}
