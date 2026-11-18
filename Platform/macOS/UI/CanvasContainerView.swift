@@ -38,16 +38,8 @@ struct CanvasContainerView: View {
             let samplingMode: CanvasDisplaySamplingMode =
                 presentation.actualDisplayScale >= 4 ? .nearest : .linear
             ZStack(alignment: .topLeading) {
-                if viewModel.isSimplePainting {
-                    LinearGradient(
-                        colors: [Color(red: 0.29, green: 0.30, blue: 0.30),
-                                 Color(red: 0.23, green: 0.24, blue: 0.25)],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                    .allowsHitTesting(false)
-                } else {
-                    CanvasWorkspaceBackdrop().clipped()
-                }
+                CanvasWorkspaceBackdrop()
+                    .clipped()
 
                 ZStack(alignment: .topLeading) {
                     CanvasDocumentShadow(presentation: documentPresentation)
@@ -310,10 +302,7 @@ struct CanvasContainerView: View {
                         onProofFailure: { Task { @MainActor in viewModel.colorProofProfile = nil } },
                         onPointerGestureChanged: { viewModel.momentaryTools.pointerChanged(isDown: $0) },
                         hasMomentaryTool: { viewModel.momentaryTools.state != nil },
-                        onCanvasFocusLost: {
-                            viewModel.momentaryTools.focusLost()
-                            viewModel.setPanModeActive(false)
-                        },
+                        onCanvasFocusLost: { viewModel.momentaryTools.focusLost() },
                         makeLayerPicker: viewModel.isSimplePainting ? nil : { point in
                             onCanvasInteraction?()
                             return CanvasLayerPickerModel(viewModel: viewModel, point: point)
@@ -914,9 +903,6 @@ struct CanvasContainerView: View {
             } // CanvasViewportHost
         }
         .background(CanvasZoomPointerReader(viewModel: viewModel).allowsHitTesting(false))
-        .onChange(of: viewModel.isPanModeActive) { _, isActive in
-            if !isActive { panStartOffset = nil }
-        }
         .clipped()
         .overlay(alignment: .top) { CanvasWorkflowBar(viewModel: viewModel) }
         .overlay(alignment: .bottomLeading) { PaintingTargetFeedback(viewModel: viewModel) }
