@@ -143,6 +143,15 @@ struct PersistenceOptimizationTests {
             try f.controller.writeCapturedProject(corrupt, to: destination, recordsVersionBackup: false)
         }
         #expect(try Data(contentsOf: destination) == before)
+
+        let directory = f.root.appendingPathComponent("directory-package", isDirectory: true)
+        let writer = ProjectArchiveV2Writer()
+        try writer.write(payload, to: directory)
+        let manifestURL = directory.appendingPathComponent(ProjectArchiveV2Manifest.manifestFilename)
+        let manifestBefore = try Data(contentsOf: manifestURL)
+        #expect(throws: (any Error).self) { try writer.write(corrupt, to: directory) }
+        #expect(try Data(contentsOf: manifestURL) == manifestBefore)
+        try ProjectArchiveV2Reader().validateArchive(at: directory)
     }
 
     @Test func replacementWithSameLayerIDsDoesNotReusePriorDocumentPixels() throws {

@@ -484,6 +484,26 @@ final class ProjectArchiveV2Writer {
         savedAt: Date = Date(),
         context: ProjectReadContext? = nil
     ) throws -> ProjectArchiveV2Manifest {
+        try writePackage(payload, to: destinationURL, savedAt: savedAt, context: context, verifyBeforePublishing: true)
+    }
+
+    /// This fresh directory is intermediate input to the flat container.
+    /// Its caller validates the extracted final archive before replacing a project.
+    func writeFlatArchiveStagingPackage(
+        _ payload: ProjectArchivePayload,
+        to stagingURL: URL,
+        context: ProjectReadContext?
+    ) throws {
+        _ = try writePackage(payload, to: stagingURL, savedAt: Date(), context: context, verifyBeforePublishing: false)
+    }
+
+    private func writePackage(
+        _ payload: ProjectArchivePayload,
+        to destinationURL: URL,
+        savedAt: Date,
+        context: ProjectReadContext?,
+        verifyBeforePublishing: Bool
+    ) throws -> ProjectArchiveV2Manifest {
         try context?.check()
         context?.report(.writing)
         var projectState = payload.package
@@ -681,15 +701,14 @@ final class ProjectArchiveV2Writer {
             let manifestURL = stagingURL.appendingPathComponent(ProjectArchiveV2Manifest.manifestFilename)
             try manifestData.write(to: manifestURL, options: .atomic)
 
-            // Verify the exact bytes on disk before the atomic replacement. Validation streams
-            // one asset at a time, avoiding a second full-project resident copy.
-            try ProjectArchiveV2Reader(
-                fileManager: fileManager,
-                limits: limits, context: context
-            ).validateArchive(at: stagingURL)
+            if verifyBeforePublishing {
+                // A directory package is the published artifact. Check its on-disk bytes.
+                try ProjectArchiveV2Reader(fileManager: fileManager, limits: limits, context: context)
+                    .validateArchive(at: stagingURL)
+            }
 
             try context?.check()
-            if fileManager.fileExists(atPath: destinationURL.path) {
+            if verifyBeforePublishing && fileManager.fileExists(atPath: destinationURL.path) {
                 _ = try fileManager.replaceItemAt(
                     destinationURL,
                     withItemAt: stagingURL,

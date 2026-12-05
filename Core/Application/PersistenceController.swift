@@ -522,8 +522,10 @@ final class PersistenceController {
             try? fileManager.removeItem(at: stagingArchiveURL)
         }
 
-        try archiveWriter.write(payload, to: stagingPackageURL, context: context)
+        try archiveWriter.writeFlatArchiveStagingPackage(payload, to: stagingPackageURL, context: context)
         try flatContainer.encodePackage(at: stagingPackageURL, to: stagingArchiveURL, context: context)
+        // Validate the packaged file itself, including each asset's decoded checksum,
+        // before the atomic replacement. The intermediate package is never published.
         try flatContainer.withExtractedPackage(from: stagingArchiveURL, limits: archiveReadLimits, context: context) {
             try ProjectArchiveV2Reader(limits: archiveReadLimits, context: context).validateArchive(at: $0)
         }
