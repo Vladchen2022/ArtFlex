@@ -351,10 +351,12 @@ final class StageOneLayerSurfaceStore {
 
     func surfaceRecords(for document: ArtDocument) -> [LayerSurfaceRecord] {
         contentPixelFormat = document.colorStandard.pixelFormat.encoding.metalPixelFormat
+        let states = document.effectiveLayerStates()
         return document.layers.compactMap { layer in
             guard layer.isPaintLayer else { return nil }
-            let effectiveVisibility = document.isLayerEffectivelyVisible(layer.id)
-            let effectiveOpacity = document.effectiveLayerOpacity(layer.id)
+            let state = states[layer.id] ?? .unavailable
+            let effectiveVisibility = state.isVisible
+            let effectiveOpacity = state.opacity
             if let existing = surfacesByLayerID[layer.id] {
                 if existing.layerName == layer.name,
                    existing.isVisible == effectiveVisibility,

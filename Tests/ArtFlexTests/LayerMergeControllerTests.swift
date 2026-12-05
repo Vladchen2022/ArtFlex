@@ -4,6 +4,28 @@ import Testing
 @testable import ArtFlex
 
 struct LayerMergeControllerTests {
+    @Test @MainActor
+    func lockedGroupBlocksBothMergeCommandsBeforeEditing() throws {
+        let harness = try ConvenienceHarness()
+        defer { harness.cleanUp() }
+        let vm = harness.vm
+        vm.addLayerGroup(containing: Set(vm.workspace.document.paintLayers.map(\.id)))
+        let group = try #require(vm.workspace.document.layers.first { $0.isGroup })
+        vm.toggleLayerLock(group.id)
+        let lockedDocument = vm.workspace.document
+        let historyID = harness.bootstrap.historyController.currentStateID
+        #expect(lockedDocument.activeMergeDownContext != nil)
+        #expect(lockedDocument.mergeVisibleContext != nil)
+
+        vm.mergeActiveLayerDown()
+        #expect(vm.status?.message == "锁定图层无法合并")
+        #expect(vm.workspace.document == lockedDocument)
+        vm.mergeVisibleLayers()
+        #expect(vm.status?.message == "锁定图层无法合并")
+        #expect(vm.workspace.document == lockedDocument)
+        #expect(harness.bootstrap.historyController.currentStateID == historyID)
+    }
+
     @Test
     func compositeAllocationFailureDoesNotFallBackOrOverwriteDestination() throws {
         let metal = try #require(MetalDeviceContext())

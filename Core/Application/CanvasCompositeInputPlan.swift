@@ -22,9 +22,8 @@ struct CanvasCompositeInputPlan {
         textureForLayer: (LayerID) -> MTLTexture?,
         enabledMaskTextureForLayer: (LayerID) -> MTLTexture?
     ) throws -> CanvasCompositeInputPlan {
-        let visiblePaintLayers = document.layers.filter {
-            $0.isPaintLayer && document.isLayerEffectivelyVisible($0.id)
-        }
+        let states = document.effectiveLayerStates()
+        let visiblePaintLayers = document.layers.filter { $0.isPaintLayer && states[$0.id]?.isVisible == true }
         var visibleTextures: [LayerID: MTLTexture] = [:]
         var enabledMasks: [LayerID: MTLTexture] = [:]
         for layer in visiblePaintLayers {
@@ -37,10 +36,8 @@ struct CanvasCompositeInputPlan {
             }
         }
 
-        let requestedLayers = orderedLayers ?? visiblePaintLayers
-        let renderableLayers = requestedLayers.filter {
-            $0.isPaintLayer && document.isLayerEffectivelyVisible($0.id)
-        }
+        let renderableLayers = orderedLayers?.filter { $0.isPaintLayer && states[$0.id]?.isVisible == true }
+            ?? visiblePaintLayers
         let entries = try renderableLayers.compactMap { layer -> Entry? in
             guard let texture = visibleTextures[layer.id] else {
                 if allowsMissingTextures {
@@ -56,7 +53,7 @@ struct CanvasCompositeInputPlan {
                 layerID: layer.id,
                 input: CanvasLayerCompositeInput(
                     texture: texture,
-                    opacity: document.effectiveLayerOpacity(layer.id),
+                    opacity: states[layer.id]?.opacity ?? 0,
                     blendMode: layer.blendMode,
                     clipMaskTexture: layer.clipTargetLayerID.flatMap { visibleTextures[$0] },
                     clipLayerMaskTexture: layer.clipTargetLayerID.flatMap { enabledMasks[$0] },

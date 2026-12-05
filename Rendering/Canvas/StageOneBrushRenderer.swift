@@ -253,9 +253,7 @@ final class StageOneBrushRenderer {
     private let tipSamplerState: MTLSamplerState
     private let defaultTipTexture: MTLTexture
     private let fallbackAlphaLockTexture: MTLTexture
-    private var cachedSelectionMaskShape: SelectionShape?
-    private var cachedSelectionMaskCanvasSize: CanvasSize?
-    private var cachedSelectionMaskTexture: MTLTexture?
+    private let selectionMaskCache = SelectionMaskTextureCache()
     private var cachedPrimaryCustomTipSourceData: Data?
     private var cachedPrimaryCustomTipTexture: MTLTexture?
     private var cachedPrimaryEnvelopeCustomTipSourceData: Data?
@@ -4107,93 +4105,13 @@ final class StageOneBrushRenderer {
         return max(Double((stroke.brush.size * sizeFactor) / 2), 0.5)
     }
 
-    private func makeSelectionMaskTexture(
-        for selectionShape: SelectionShape?,
-        canvasSize: CanvasSize
-    ) -> MTLTexture? {
-        guard let selectionShape, selectionShape.kind == .lasso || selectionShape.kind == .mask || selectionShape.kind == .composite else {
-            cachedSelectionMaskShape = nil
-            cachedSelectionMaskCanvasSize = nil
-            cachedSelectionMaskTexture = nil
-            return nil
+    private func makeSelectionMaskTexture(for shape: SelectionShape?, canvasSize: CanvasSize) -> MTLTexture? {
+        let maskShape = shape.flatMap {
+            $0.kind == .lasso || $0.kind == .mask || $0.kind == .composite ? $0 : nil
         }
-
-        if
-            cachedSelectionMaskShape == selectionShape,
-            cachedSelectionMaskCanvasSize == canvasSize,
-            let cachedSelectionMaskTexture
-        {
-            return cachedSelectionMaskTexture
+        return selectionMaskCache.texture(for: maskShape, canvasSize: canvasSize) {
+            checkedResource(device.makeTexture(descriptor: $0))
         }
-
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .r8Unorm,
-            width: canvasSize.width,
-            height: canvasSize.height,
-            mipmapped: false
-        )
-        descriptor.usage = .shaderRead
-        descriptor.storageMode = .shared
-
-        guard let texture = checkedResource(device.makeTexture(descriptor: descriptor)) else {
-            return nil
-        }
-
-        if let maskData = selectionShape.maskData,
-           maskData.canvasWidth == canvasSize.width,
-           maskData.canvasHeight == canvasSize.height {
-            // Preserve global shader coordinates, but do not materialize a
-            // second full-canvas CPU mask just to initialize its GPU texture.
-            let stripeHeight = min(canvasSize.height, 64)
-            let zeros = Data(count: canvasSize.width * stripeHeight)
-            zeros.withUnsafeBytes { buffer in
-                guard let base = buffer.baseAddress else { return }
-                for y in stride(from: 0, to: canvasSize.height, by: stripeHeight) {
-                    texture.replace(region: MTLRegionMake2D(0, y, canvasSize.width,
-                        min(stripeHeight, canvasSize.height - y)), mipmapLevel: 0,
-                        withBytes: base, bytesPerRow: canvasSize.width)
-                }
-            }
-            let patch = maskData.patch
-            if patch.width > 0, patch.height > 0 {
-                patch.alphaBytes.withUnsafeBytes { buffer in
-                    texture.replace(region: MTLRegionMake2D(patch.originX, patch.originY, patch.width, patch.height),
-                        mipmapLevel: 0, withBytes: buffer.baseAddress!, bytesPerRow: patch.width)
-                }
-            }
-        } else {
-            var generated = [UInt8](repeating: 0, count: canvasSize.width * canvasSize.height)
-            let minX = max(Int(selectionShape.bounds.minX.rounded(.down)), 0)
-            let minY = max(Int(selectionShape.bounds.minY.rounded(.down)), 0)
-            let maxX = min(Int(selectionShape.bounds.maxX.rounded(.up)), canvasSize.width)
-            let maxY = min(Int(selectionShape.bounds.maxY.rounded(.up)), canvasSize.height)
-
-            if minX < maxX && minY < maxY {
-                for y in minY..<maxY {
-                    for x in minX..<maxX {
-                        if selectionShape.contains(
-                            CanvasPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)
-                        ) {
-                            generated[(y * canvasSize.width) + x] = 255
-                        }
-                    }
-                }
-            }
-            generated.withUnsafeBytes { rawBuffer in
-                guard let baseAddress = rawBuffer.baseAddress else { return }
-                texture.replace(
-                    region: MTLRegionMake2D(0, 0, canvasSize.width, canvasSize.height),
-                    mipmapLevel: 0,
-                    withBytes: baseAddress,
-                    bytesPerRow: canvasSize.width
-                )
-            }
-        }
-
-        cachedSelectionMaskShape = selectionShape
-        cachedSelectionMaskCanvasSize = canvasSize
-        cachedSelectionMaskTexture = texture
-        return texture
     }
 
     @discardableResult

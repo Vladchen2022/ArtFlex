@@ -1,4 +1,52 @@
 enum MetalColorFunctions {
+    static let paintVariationSource = """
+        float3 rgbToHsv(float3 c) {
+            float4 K = float4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+            float4 p = mix(float4(c.bg, K.wz), float4(c.gb, K.xy), step(c.b, c.g));
+            float4 q = mix(float4(p.xyw, c.r), float4(c.r, p.yzx), step(p.x, c.r));
+            float d = q.x - min(q.w, q.y);
+            float e = 1.0e-10;
+            return float3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+        }
+
+        float3 hsvToRgb(float3 c) {
+            float4 K = float4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+            float3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+            return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+        }
+
+        float hash11(float value) {
+            return fract(sin(value * 127.1) * 43758.5453123);
+        }
+
+        float2 hash22(float2 p) {
+            float3 a = fract(p.xyx * float3(0.1031, 0.1030, 0.0973));
+            a += dot(a, a.yzx + 33.33);
+            return fract((a.xx + a.yz) * a.zy);
+        }
+
+        float valueNoise(float2 p) {
+            float2 i = floor(p);
+            float2 f = fract(p);
+            float2 u = f * f * (3.0 - 2.0 * f);
+            float a = hash22(i).x;
+            float b = hash22(i + float2(1.0, 0.0)).x;
+            float c = hash22(i + float2(0.0, 1.0)).x;
+            float d = hash22(i + float2(1.0, 1.0)).x;
+            return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+        }
+
+        float2 noiseDistort(float2 pos, float amount) {
+            if (amount <= 0.001) return pos;
+            float frequency = 0.015;
+            float strength = amount * 80.0;
+            float2 p = pos * frequency;
+            float dx = (valueNoise(p + float2(0.0, 137.0)) - 0.5) * 2.0 * strength;
+            float dy = (valueNoise(p + float2(237.0, 0.0)) - 0.5) * 2.0 * strength;
+            return pos + float2(dx, dy);
+        }
+        """
+
     /// Matches LinearPremultipliedColor and the brush shader. Render targets expect linear RGB.
     static let source = """
     float3 artflexSrgbToLinear(float3 color) {

@@ -225,13 +225,15 @@ struct SmartSelectionTests {
 
     @Test
     func sharedMaskCombinerPreservesFractionalCoverageForAllFourModes() {
-        let base: [UInt8] = [0, 64, 128, 255]
-        let incoming: [UInt8] = [255, 128, 64, 0]
-
-        #expect(SelectionMaskCombiner.combine(base: base, incoming: incoming, mode: .replace) == incoming)
-        #expect(SelectionMaskCombiner.combine(base: base, incoming: incoming, mode: .add) == [255, 128, 128, 255])
-        #expect(SelectionMaskCombiner.combine(base: base, incoming: incoming, mode: .subtract) == [0, 32, 96, 255])
-        #expect(SelectionMaskCombiner.combine(base: base, incoming: incoming, mode: .intersect) == [0, 32, 32, 0])
+        let base = SelectionMaskData(canvasWidth: 4, canvasHeight: 1, alphaBytes: Data([0, 64, 128, 255]))
+        let incoming = SelectionMaskData(canvasWidth: 4, canvasHeight: 1, alphaBytes: Data([255, 128, 64, 0]))
+        func combine(_ mode: SelectionCombineMode) -> Data? {
+            SelectionMaskCombiner.combineBounded(base: base, incoming: incoming, mode: mode).maskData?.alphaBytes
+        }
+        #expect(combine(.replace) == Data([255, 128, 64, 0]))
+        #expect(combine(.add) == Data([255, 128, 128, 255]))
+        #expect(combine(.subtract) == Data([0, 32, 96, 255]))
+        #expect(combine(.intersect) == Data([0, 32, 32, 0]))
     }
 
     @Test
@@ -254,44 +256,25 @@ struct SmartSelectionTests {
             height: 3,
             alphaBytes: Data(repeating: 255, count: 6)
         )
-        let baseBounds = CanvasRect(
-            origin: .init(x: 1, y: 1),
-            size: .init(x: 3, y: 2)
-        )
+        let baseMask = SelectionMaskData(canvasWidth: width, canvasHeight: height, alphaBytes: base)
+        func combine(_ mode: SelectionCombineMode) throws -> (alphaBytes: Data, bounds: CanvasRect) {
+            let shape = SelectionMaskCombiner.combineBounded(base: baseMask, incoming: patch,
+                canvasWidth: width, canvasHeight: height, mode: mode)
+            return (try #require(shape.maskData).alphaBytes, shape.bounds)
+        }
 
-        let added = SelectionMaskCombiner.combineCanvas(
-            base: base,
-            baseBounds: baseBounds,
-            incoming: patch,
-            canvasWidth: width,
-            canvasHeight: height,
-            mode: .add
-        )
+        let added = try combine(.add)
         #expect(added.alphaBytes[(0 * width) + 3] == 255)
         #expect(added.alphaBytes[(2 * width) + 4] == 255)
         #expect(added.alphaBytes[(3 * width) + 4] == 0)
         #expect(added.bounds == .init(origin: .init(x: 1, y: 0), size: .init(x: 4, y: 3)))
 
-        let subtracted = SelectionMaskCombiner.combineCanvas(
-            base: base,
-            baseBounds: baseBounds,
-            incoming: patch,
-            canvasWidth: width,
-            canvasHeight: height,
-            mode: .subtract
-        )
+        let subtracted = try combine(.subtract)
         #expect(subtracted.alphaBytes[(1 * width) + 2] == 255)
         #expect(subtracted.alphaBytes[(1 * width) + 3] == 0)
         #expect(subtracted.bounds == .init(origin: .init(x: 1, y: 1), size: .init(x: 2, y: 2)))
 
-        let intersected = SelectionMaskCombiner.combineCanvas(
-            base: base,
-            baseBounds: baseBounds,
-            incoming: patch,
-            canvasWidth: width,
-            canvasHeight: height,
-            mode: .intersect
-        )
+        let intersected = try combine(.intersect)
         #expect(intersected.alphaBytes[(1 * width) + 3] == 255)
         #expect(intersected.alphaBytes[(1 * width) + 2] == 0)
         #expect(intersected.bounds == .init(origin: .init(x: 3, y: 1), size: .init(x: 1, y: 2)))

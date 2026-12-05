@@ -6936,7 +6936,8 @@ final class WorkspaceViewModel: ObservableObject {
             return
         }
 
-        guard !context.source.isLocked, !context.destination.isLocked else {
+        guard !workspace.document.isLayerEffectivelyLocked(context.source.id),
+              !workspace.document.isLayerEffectivelyLocked(context.destination.id) else {
             showStatus(.init(kind: .info, message: "锁定图层无法合并"))
             return
         }
@@ -7021,7 +7022,8 @@ final class WorkspaceViewModel: ObservableObject {
             return
         }
 
-        guard context.visibleLayers.allSatisfy({ !$0.isLocked }) else {
+        let layerStates = workspace.document.effectiveLayerStates()
+        guard context.visibleLayers.allSatisfy({ layerStates[$0.id]?.isLocked == false }) else {
             showStatus(.init(kind: .info, message: "锁定图层无法合并"))
             return
         }
@@ -7047,7 +7049,7 @@ final class WorkspaceViewModel: ObservableObject {
 
             return CanvasLayerCompositeInput(
                 texture: texture,
-                opacity: workspace.document.effectiveLayerOpacity(layer.id),
+                opacity: layerStates[layer.id]?.opacity ?? 0,
                 blendMode: layer.blendMode,
                 clipMaskTexture: layer.clipTargetLayerID.flatMap { textureByLayerID[$0] },
                 clipLayerMaskTexture: layer.clipTargetLayerID.flatMap { enabledMaskTextureByLayerID[$0] },

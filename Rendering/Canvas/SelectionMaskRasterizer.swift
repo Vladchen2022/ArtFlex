@@ -47,27 +47,7 @@ enum SelectionMaskRasterizer {
         canvasSize: CanvasSize,
         preferredDisplayShape: SelectionShape?
     ) -> SelectionShape {
-        let components = polygonShapes.flatMap { polygonShape -> [SelectionShapeComponent] in
-            polygonShape.compactMap { path in
-                let clamped = path.map {
-                    CanvasPoint(
-                        x: min(max(Double($0.x), 0), Double(canvasSize.width)),
-                        y: min(max(Double($0.y), 0), Double(canvasSize.height))
-                    )
-                }
-                guard clamped.count >= 3 else { return nil }
-                return SelectionShapeComponent(
-                    operation: .add,
-                    shape: SelectionShape(
-                        kind: .lasso,
-                        bounds: CanvasRect.bounding(points: clamped),
-                        pathPoints: clamped
-                    )
-                )
-            }
-        }
-
-        if components.isEmpty {
+        guard polygonShapes.contains(where: { $0.contains { $0.count >= 3 } }) else {
             return emptySelectionMaskShape(canvasSize: canvasSize)
         }
 
@@ -165,7 +145,7 @@ enum SelectionMaskRasterizer {
         width: Int,
         height: Int
     ) -> SelectionMaskRegion {
-        guard width > 0, height > 0 else {
+        guard width > 0, height > 0, !width.multipliedReportingOverflow(by: height).overflow else {
             return SelectionMaskRegion(originX: originX, originY: originY, width: 0, height: 0, alphaBytes: Data())
         }
 
@@ -321,149 +301,12 @@ enum SelectionMaskRasterizer {
         )
     }
 
-    static func maskRegionBytes(
-        from alphaBytes: Data,
-        canvasWidth: Int,
-        originX: Int,
-        originY: Int,
-        width: Int,
-        height: Int
-    ) -> Data {
-        var result = Data(count: width * height)
-        guard !result.isEmpty else { return result }
-
-        result.withUnsafeMutableBytes { destinationRawBuffer in
-            alphaBytes.withUnsafeBytes { sourceRawBuffer in
-                guard
-                    let destinationBase = destinationRawBuffer.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                    let sourceBase = sourceRawBuffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
-                else {
-                    return
-                }
-
-                for row in 0..<height {
-                    let sourceOffset = ((originY + row) * canvasWidth) + originX
-                    let destinationOffset = row * width
-                    UnsafeMutableRawPointer(destinationBase.advanced(by: destinationOffset))
-                        .copyMemory(
-                            from: UnsafeRawPointer(sourceBase.advanced(by: sourceOffset)),
-                            byteCount: width
-                        )
-                }
-            }
-        }
-
-        return result
-    }
-
-    static func maskRegionBytes(
-        from alphaBytes: [UInt8],
-        canvasWidth: Int,
-        originX: Int,
-        originY: Int,
-        width: Int,
-        height: Int
-    ) -> Data {
-        var result = Data(count: width * height)
-        guard !result.isEmpty else { return result }
-
-        result.withUnsafeMutableBytes { destinationRawBuffer in
-            alphaBytes.withUnsafeBufferPointer { sourceBuffer in
-                guard
-                    let destinationBase = destinationRawBuffer.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                    let sourceBase = sourceBuffer.baseAddress
-                else {
-                    return
-                }
-
-                for row in 0..<height {
-                    let sourceOffset = ((originY + row) * canvasWidth) + originX
-                    let destinationOffset = row * width
-                    UnsafeMutableRawPointer(destinationBase.advanced(by: destinationOffset))
-                        .copyMemory(
-                            from: UnsafeRawPointer(sourceBase.advanced(by: sourceOffset)),
-                            byteCount: width
-                        )
-                }
-            }
-        }
-
-        return result
-    }
-
-    static func applyIncomingMask(
-        to result: inout [UInt8],
-        incomingMaskData: SelectionMaskData,
-        incomingBounds: CanvasRect,
-        canvasSize: CanvasSize,
-        mode: SelectionCombineMode
-    ) {
-        let minX = max(Int(floor(incomingBounds.minX)), 0)
-        let minY = max(Int(floor(incomingBounds.minY)), 0)
-        let maxX = min(Int(ceil(incomingBounds.maxX)), canvasSize.width)
-        let maxY = min(Int(ceil(incomingBounds.maxY)), canvasSize.height)
-        guard minX < maxX, minY < maxY else { return }
-
-        incomingMaskData.withAlphaBytes { incomingBytes in
-            for y in minY..<maxY {
-                let rowOffset = y * canvasSize.width
-                for x in minX..<maxX {
-                    let index = rowOffset + x
-                    guard index < incomingBytes.count else { continue }
-                    let incoming = incomingBytes[index]
-                    guard incoming > 0 else { continue }
-
-                    switch mode {
-                    case .replace:
-                        result[index] = incoming
-                    case .add:
-                        result[index] = max(result[index], incoming)
-                    case .subtract:
-                        let kept = (Int(result[index]) * (255 - Int(incoming))) / 255
-                        result[index] = UInt8(clamping: kept)
-                    case .intersect:
-                        result[index] = UInt8(clamping: (Int(result[index]) * Int(incoming)) / 255)
-                    }
-                }
-            }
-        }
-    }
-
     static func compositedSelectionMaskBytes(
         for shape: SelectionShape,
         canvasSize: CanvasSize
     ) -> [UInt8] {
-        var result = [UInt8](repeating: 0, count: canvasSize.width * canvasSize.height)
-        guard canvasSize.width > 0, canvasSize.height > 0 else { return result }
-
-        for component in shape.flattenedComponents() {
-            guard let regionBounds = selectionMaskIntersectionRegion(
-                for: component.shape,
-                canvasSize: canvasSize,
-                originX: 0,
-                originY: 0,
-                width: canvasSize.width,
-                height: canvasSize.height
-            ) else {
-                continue
-            }
-            let incomingRegion = selectionMaskRegion(
-                for: component.shape,
-                canvasSize: canvasSize,
-                originX: regionBounds.originX,
-                originY: regionBounds.originY,
-                width: regionBounds.width,
-                height: regionBounds.height
-            )
-            applySelectionMaskRegion(
-                to: &result,
-                canvasWidth: canvasSize.width,
-                incomingRegion: incomingRegion,
-                operation: component.operation
-            )
-        }
-
-        return result
+        Array(compositedSelectionMaskRegion(for: shape, canvasSize: canvasSize, originX: 0, originY: 0,
+                                            width: canvasSize.width, height: canvasSize.height).alphaBytes)
     }
 
     static func compositedSelectionMaskRegion(
@@ -474,10 +317,10 @@ enum SelectionMaskRasterizer {
         width: Int,
         height: Int
     ) -> SelectionMaskRegion {
-        var result = Data(count: width * height)
-        guard width > 0, height > 0 else {
+        guard width > 0, height > 0, !width.multipliedReportingOverflow(by: height).overflow else {
             return SelectionMaskRegion(originX: originX, originY: originY, width: 0, height: 0, alphaBytes: Data())
         }
+        var result = Data(count: width * height)
 
         for component in shape.flattenedComponents() {
             guard let regionBounds = selectionMaskIntersectionRegion(
@@ -537,33 +380,6 @@ enum SelectionMaskRasterizer {
 
         guard minX < maxX, minY < maxY else { return nil }
         return (originX: minX, originY: minY, width: maxX - minX, height: maxY - minY)
-    }
-
-    static func applySelectionMaskRegion(
-        to result: inout [UInt8],
-        canvasWidth: Int,
-        incomingRegion: SelectionMaskRegion,
-        operation: SelectionComponentOperation
-    ) {
-        guard incomingRegion.width > 0, incomingRegion.height > 0 else { return }
-        incomingRegion.withAlphaBytes { incomingBytes in
-            for localY in 0..<incomingRegion.height {
-                let resultRowOffset = (incomingRegion.originY + localY) * canvasWidth
-                let incomingRowOffset = localY * incomingRegion.width
-                for localX in 0..<incomingRegion.width {
-                    let incoming = incomingBytes[incomingRowOffset + localX]
-                    guard incoming > 0 else { continue }
-                    let resultIndex = resultRowOffset + incomingRegion.originX + localX
-                    switch operation {
-                    case .add:
-                        result[resultIndex] = max(result[resultIndex], incoming)
-                    case .subtract:
-                        let kept = (Int(result[resultIndex]) * (255 - Int(incoming))) / 255
-                        result[resultIndex] = UInt8(clamping: kept)
-                    }
-                }
-            }
-        }
     }
 
     static func applySelectionMaskRegion(

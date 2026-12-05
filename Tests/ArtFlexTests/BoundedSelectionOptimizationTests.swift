@@ -49,20 +49,82 @@ struct BoundedSelectionOptimizationTests {
         #expect(try JSONDecoder().decode(SelectionMaskData.self, from: JSONEncoder().encode(legacy)) == mask)
     }
 
+    @Test func maskClipsExtremeCoordinatesAndRejectsInvalidStorage() {
+        let clipped = SelectionShape.mask(canvasWidth: 4, canvasHeight: 3,
+            patch: .init(originX: -1, originY: 1, width: 3, height: 2, alphaBytes: Data([9, 0, 128, 255, 64, 0])))
+        #expect(clipped.bounds == .init(origin: .init(x: 0, y: 1), size: .init(x: 2, y: 2)))
+        #expect(clipped.maskData?.patch.alphaBytes == Data([0, 128, 64, 0]))
+        let offCanvas = SelectionShape.mask(canvasWidth: 4, canvasHeight: 3,
+            patch: .init(originX: Int.max, originY: Int.min, width: 2, height: 1, alphaBytes: Data([255, 255])))
+        #expect(offCanvas.isEmpty)
+        #expect(SelectionShape.mask(canvasWidth: 4, canvasHeight: 4, alphaBytes: Data([255])).isEmpty)
+        #expect(SelectionShape.mask(canvasWidth: Int.max, canvasHeight: 2, alphaBytes: Data([255])).isEmpty)
+    }
+
+    @Test func disjointSubtractPreservesBoundsAndPixelData() throws {
+        let mask = SelectionMaskData(canvasWidth: 4096, canvasHeight: 4096,
+            patch: .init(originX: 100, originY: 100, width: 256, height: 256,
+                         alphaBytes: Data(repeating: 128, count: 256 * 256)))
+        let incoming = SelectionMaskCombiner.Patch(originX: 3500, originY: 2500, width: 2, height: 2,
+                                                    alphaBytes: Data(repeating: 255, count: 4))
+        let subtracted = SelectionMaskCombiner.combineBounded(base: mask, incoming: incoming,
+                                                              canvasWidth: 4096, canvasHeight: 4096, mode: .subtract)
+        #expect(subtracted.maskData == mask)
+        #expect(subtracted.bounds == .init(origin: .init(x: 100, y: 100), size: .init(x: 256, y: 256)))
+        let intersection = SelectionMaskCombiner.combineBounded(base: mask, incoming: incoming,
+                                                                canvasWidth: 4096, canvasHeight: 4096, mode: .intersect)
+        #expect(intersection.isEmpty)
+    }
+
+    @Test func sharedTextureCachePreservesFractionalMaskAndDoesNotOverwriteAnEarlierTexture() throws {
+        let metal = try #require(MetalDeviceContext())
+        let cache = SelectionMaskTextureCache()
+        let size = CanvasSize(width: 8, height: 130)
+        let mask = SelectionShape.mask(canvasWidth: size.width, canvasHeight: size.height,
+            patch: .init(originX: 2, originY: 126, width: 2, height: 2, alphaBytes: Data([255, 128, 64, 0])))
+        let first = try #require(cache.texture(for: mask, canvasSize: size, allocate: metal.device.makeTexture(descriptor:)))
+        #expect(cache.texture(for: mask, canvasSize: size, allocate: { _ in nil }) === first)
+        let rect = SelectionShape(kind: .rectangle,
+            bounds: .init(origin: .init(x: 1.5, y: 1.5), size: .init(x: 3, y: 3)), pathPoints: [])
+        let second = try #require(cache.texture(for: rect, canvasSize: size, allocate: metal.device.makeTexture(descriptor:)))
+        #expect(second !== first)
+        func pixels(_ texture: MTLTexture) -> Data {
+            var data = Data(count: size.width * size.height)
+            data.withUnsafeMutableBytes { raw in
+                texture.getBytes(raw.baseAddress!, bytesPerRow: size.width,
+                                 from: MTLRegionMake2D(0, 0, size.width, size.height), mipmapLevel: 0)
+            }
+            return data
+        }
+        #expect(pixels(first) == mask.maskData?.alphaBytes)
+        #expect(pixels(second) == Data((0..<(size.width * size.height)).map { index in
+            rect.contains(.init(x: Double(index % size.width) + 0.5, y: Double(index / size.width) + 0.5)) ? 255 : 0
+        }))
+    }
+
     @Test(arguments: SelectionCombineMode.allCases)
-    func boundedBooleanAlgebraMatchesExistingFullCanvas(mode: SelectionCombineMode) throws {
+    func boundedBooleanAlgebraMatchesPerPixelReference(mode: SelectionCombineMode) throws {
         let size = CanvasSize(width: 32, height: 24)
         let baseShape = SelectionShape.mask(canvasWidth: size.width, canvasHeight: size.height,
             patch: .init(originX: 5, originY: 6, width: 3, height: 2, alphaBytes: Data([0, 64, 128, 255, 128, 64])))
         let incoming = SelectionMaskCombiner.Patch(originX: 6, originY: 5, width: 3, height: 3,
             alphaBytes: Data([0, 255, 128, 64, 128, 255, 255, 0, 64]))
         let baseMask = try #require(baseShape.maskData)
-        let legacy = SelectionMaskCombiner.combineCanvas(base: baseMask.alphaBytes, baseBounds: baseShape.bounds,
-            incoming: incoming, canvasWidth: size.width, canvasHeight: size.height, mode: mode)
+        let basePixels = baseMask.alphaBytes
+        let incomingPixels = SelectionMaskData(canvasWidth: size.width, canvasHeight: size.height, patch: incoming).alphaBytes
+        let expected = Data(zip(basePixels, incomingPixels).map { old, new -> UInt8 in
+            switch mode {
+            case .replace: new
+            case .add: max(old, new)
+            case .subtract: UInt8((Double(old) * Double(255 - new) / 255).rounded())
+            case .intersect: UInt8((Double(old) * Double(new) / 255).rounded())
+            }
+        })
         let bounded = SelectionMaskCombiner.combineBounded(base: baseMask, incoming: incoming,
             canvasWidth: size.width, canvasHeight: size.height, mode: mode)
-        #expect(bounded.maskData?.alphaBytes == legacy.alphaBytes)
-        #expect(bounded.bounds == legacy.bounds)
+        #expect(bounded.maskData?.alphaBytes == expected)
+        #expect(bounded.bounds == SelectionShape.mask(canvasWidth: size.width, canvasHeight: size.height,
+                                                     alphaBytes: expected).bounds)
         #expect((bounded.maskData?.storedByteCount ?? 0) <= 12)
     }
 

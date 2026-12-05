@@ -1098,7 +1098,7 @@ final class PersistenceController {
         guard canvasSize.width > 0, canvasSize.height > 0 else {
             throw PersistenceError.invalidProject("画布尺寸必须大于 0")
         }
-        let capacity = canvasCapacityPolicy.assess(canvasSize)
+        let capacity = canvasCapacityPolicy.assess(canvasSize, pixelFormat: document.colorStandard.pixelFormat)
         guard capacity.isSupported else {
             throw PersistenceError.invalidProject(
                 capacity.rejectionReason ?? "画布尺寸超出支持范围"

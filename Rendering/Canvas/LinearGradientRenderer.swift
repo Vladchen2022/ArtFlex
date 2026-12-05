@@ -34,9 +34,7 @@ final class LinearGradientRenderer {
     private let alphaLockPipelineState: MTLRenderPipelineState
     private let fallbackSelectionMaskTexture: MTLTexture
     private let fallbackAlphaLockTexture: MTLTexture
-    private var cachedSelectionMaskShape: SelectionShape?
-    private var cachedSelectionMaskCanvasSize: CanvasSize?
-    private var cachedSelectionMaskTexture: MTLTexture?
+    private let selectionMaskCache = SelectionMaskTextureCache()
 
     init(device: MTLDevice) {
         let pipelineVariants = ColorRenderPipelineVariants(device: device)
@@ -93,51 +91,7 @@ final class LinearGradientRenderer {
             return out;
         }
 
-        float3 rgbToHsv(float3 c) {
-            float4 K = float4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
-            float4 p = mix(float4(c.bg, K.wz), float4(c.gb, K.xy), step(c.b, c.g));
-            float4 q = mix(float4(p.xyw, c.r), float4(c.r, p.yzx), step(p.x, c.r));
-            float d = q.x - min(q.w, q.y);
-            float e = 1.0e-10;
-            return float3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
-        }
-
-        float3 hsvToRgb(float3 c) {
-            float4 K = float4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
-            float3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
-            return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
-        }
-
-        float hash11(float value) {
-            return fract(sin(value * 127.1) * 43758.5453123);
-        }
-
-        float2 hash22(float2 p) {
-            float3 a = fract(p.xyx * float3(0.1031, 0.1030, 0.0973));
-            a += dot(a, a.yzx + 33.33);
-            return fract((a.xx + a.yz) * a.zy);
-        }
-
-        float valueNoise(float2 p) {
-            float2 i = floor(p);
-            float2 f = fract(p);
-            float2 u = f * f * (3.0 - 2.0 * f);
-            float a = hash22(i).x;
-            float b = hash22(i + float2(1.0, 0.0)).x;
-            float c = hash22(i + float2(0.0, 1.0)).x;
-            float d = hash22(i + float2(1.0, 1.0)).x;
-            return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-        }
-
-        float2 noiseDistort(float2 pos, float amount) {
-            if (amount <= 0.001) return pos;
-            float frequency = 0.015;
-            float strength = amount * 80.0;
-            float2 p = pos * frequency;
-            float dx = (valueNoise(p + float2(0.0, 137.0)) - 0.5) * 2.0 * strength;
-            float dy = (valueNoise(p + float2(237.0, 0.0)) - 0.5) * 2.0 * strength;
-            return pos + float2(dx, dy);
-        }
+        \(MetalColorFunctions.paintVariationSource)
 
         float3 linearPaintJitteredSrgbColorBounded(
             float3 srgbColor,
@@ -373,10 +327,7 @@ final class LinearGradientRenderer {
             .init(position: SIMD2(0, Float(canvasSize.height))),
             .init(position: SIMD2(Float(canvasSize.width), Float(canvasSize.height)))
         ]
-        let selectionMaskTexture = makeSelectionMaskTexture(
-            for: selectionShape,
-            canvasSize: canvasSize
-        )
+        let selectionMaskTexture = selectionMaskCache.texture(for: selectionShape, canvasSize: canvasSize, allocate: device.makeTexture(descriptor:))
         guard selectionShape == nil || selectionMaskTexture != nil else { return false }
         var uniforms = LinearGradientUniforms(
             canvasSize: SIMD2(Float(canvasSize.width), Float(canvasSize.height)),
@@ -464,84 +415,4 @@ final class LinearGradientRenderer {
         commandBuffer.commit()
     }
 
-    private func makeSelectionMaskTexture(
-        for selectionShape: SelectionShape?,
-        canvasSize: CanvasSize
-    ) -> MTLTexture? {
-        guard let selectionShape else {
-            cachedSelectionMaskShape = nil
-            cachedSelectionMaskCanvasSize = nil
-            cachedSelectionMaskTexture = nil
-            return nil
-        }
-
-        if
-            cachedSelectionMaskShape == selectionShape,
-            cachedSelectionMaskCanvasSize == canvasSize,
-            let cachedSelectionMaskTexture
-        {
-            return cachedSelectionMaskTexture
-        }
-
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .r8Unorm,
-            width: canvasSize.width,
-            height: canvasSize.height,
-            mipmapped: false
-        )
-        descriptor.usage = .shaderRead
-        descriptor.storageMode = .shared
-
-        guard let texture = device.makeTexture(descriptor: descriptor) else {
-            return nil
-        }
-
-        if let maskData = selectionShape.maskData,
-           maskData.canvasWidth == canvasSize.width,
-           maskData.canvasHeight == canvasSize.height {
-            let didUploadMask = maskData.withAlphaBytes { buffer in
-                guard let baseAddress = buffer.baseAddress else { return false }
-                texture.replace(
-                    region: MTLRegionMake2D(0, 0, canvasSize.width, canvasSize.height),
-                    mipmapLevel: 0,
-                    withBytes: baseAddress,
-                    bytesPerRow: canvasSize.width
-                )
-                return true
-            }
-            guard didUploadMask else { return nil }
-        } else {
-            var generated = [UInt8](repeating: 0, count: canvasSize.width * canvasSize.height)
-            let minX = max(Int(selectionShape.bounds.minX.rounded(.down)), 0)
-            let minY = max(Int(selectionShape.bounds.minY.rounded(.down)), 0)
-            let maxX = min(Int(selectionShape.bounds.maxX.rounded(.up)), canvasSize.width)
-            let maxY = min(Int(selectionShape.bounds.maxY.rounded(.up)), canvasSize.height)
-
-            if minX < maxX && minY < maxY {
-                for y in minY..<maxY {
-                    for x in minX..<maxX {
-                        if selectionShape.contains(
-                            CanvasPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)
-                        ) {
-                            generated[(y * canvasSize.width) + x] = 255
-                        }
-                    }
-                }
-            }
-            generated.withUnsafeBytes { rawBuffer in
-                guard let baseAddress = rawBuffer.baseAddress else { return }
-                texture.replace(
-                    region: MTLRegionMake2D(0, 0, canvasSize.width, canvasSize.height),
-                    mipmapLevel: 0,
-                    withBytes: baseAddress,
-                    bytesPerRow: canvasSize.width
-                )
-            }
-        }
-
-        cachedSelectionMaskShape = selectionShape
-        cachedSelectionMaskCanvasSize = canvasSize
-        cachedSelectionMaskTexture = texture
-        return texture
-    }
 }

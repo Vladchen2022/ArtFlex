@@ -26,8 +26,8 @@ struct SelectionShapeComponent: Codable, Sendable, Equatable {
 }
 
 struct SelectionMaskData: Codable, Sendable, Equatable {
-    var canvasWidth: Int
-    var canvasHeight: Int
+    let canvasWidth: Int
+    let canvasHeight: Int
     private(set) var storageRegion: PixelRegion?
     private var storage: Data
     var storedByteCount: Int { storage.count }
@@ -44,35 +44,9 @@ struct SelectionMaskData: Codable, Sendable, Equatable {
         return .init(originX: r.originX, originY: r.originY, width: r.width, height: r.height, alphaBytes: storage)
     }
 
-    init(canvasWidth: Int, canvasHeight: Int, alphaBytes: Data, knownBounds: CanvasRect? = nil) {
-        self.canvasWidth = canvasWidth
-        self.canvasHeight = canvasHeight
-        self.storageRegion = nil
-        self.storage = Data()
-        guard canvasWidth > 0, canvasHeight > 0,
-              !canvasWidth.multipliedReportingOverflow(by: canvasHeight).overflow,
-              alphaBytes.count == canvasWidth * canvasHeight else { return }
-        if let knownBounds {
-            let b = knownBounds.clamped(to: .init(width: canvasWidth, height: canvasHeight))
-            let x = max(0, Int(floor(b.minX))), y = max(0, Int(floor(b.minY)))
-            let w = min(canvasWidth, Int(ceil(b.maxX))) - x
-            let h = min(canvasHeight, Int(ceil(b.maxY))) - y
-            guard w > 0, h > 0 else { return }
-            var regionBytes = Data(count: w * h)
-            regionBytes.withUnsafeMutableBytes { dest in
-                alphaBytes.withUnsafeBytes { source in
-                    for row in 0..<h {
-                        dest.baseAddress!.advanced(by: row * w).copyMemory(
-                            from: source.baseAddress!.advanced(by: (y + row) * canvasWidth + x), byteCount: w)
-                    }
-                }
-            }
-            self = Self(canvasWidth: canvasWidth, canvasHeight: canvasHeight,
-                      patch: .init(originX: x, originY: y, width: w, height: h, alphaBytes: regionBytes))
-        } else {
-            self = Self(canvasWidth: canvasWidth, canvasHeight: canvasHeight,
-                      patch: .init(originX: 0, originY: 0, width: canvasWidth, height: canvasHeight, alphaBytes: alphaBytes))
-        }
+    init(canvasWidth: Int, canvasHeight: Int, alphaBytes: Data) {
+        self.init(canvasWidth: canvasWidth, canvasHeight: canvasHeight,
+                  patch: .init(originX: 0, originY: 0, width: canvasWidth, height: canvasHeight, alphaBytes: alphaBytes))
     }
 
     init(canvasWidth: Int, canvasHeight: Int, patch: SelectionMaskCombiner.Patch) {
@@ -80,20 +54,28 @@ struct SelectionMaskData: Codable, Sendable, Equatable {
         self.canvasHeight = canvasHeight
         self.storageRegion = nil
         self.storage = Data()
-        guard canvasWidth > 0, canvasHeight > 0, patch.width > 0, patch.height > 0,
-              !patch.width.multipliedReportingOverflow(by: patch.height).overflow,
-              patch.alphaBytes.count == patch.width * patch.height else { return }
-        let x0 = max(0, patch.originX), y0 = max(0, patch.originY)
-        let x1 = min(canvasWidth, patch.originX + patch.width), y1 = min(canvasHeight, patch.originY + patch.height)
-        guard x1 > x0, y1 > y0 else { return }
-        var minX = x1, minY = y1, maxX = -1, maxY = -1
+        let canvasSize = CanvasSize(width: canvasWidth, height: canvasHeight)
+        let coverage = PixelRegion(originX: patch.originX, originY: patch.originY, width: patch.width, height: patch.height)
+        let (patchCount, patchOverflow) = patch.width.multipliedReportingOverflow(by: patch.height)
+        guard let canvas = PixelRegion.canvasBounds(for: canvasSize),
+              !canvasWidth.multipliedReportingOverflow(by: canvasHeight).overflow,
+              !patchOverflow, patch.alphaBytes.count == patchCount,
+              let clipped = canvas.intersection(with: coverage) else { return }
+
+        // Only the first and last covered pixel of each row can extend the bounds.
+        var minX = clipped.maxX, minY = clipped.maxY, maxX = -1, maxY = -1
         patch.alphaBytes.withUnsafeBytes { raw in
             let bytes = raw.bindMemory(to: UInt8.self)
-            for y in y0..<y1 {
-                for x in x0..<x1 where bytes[(y - patch.originY) * patch.width + x - patch.originX] > 0 {
-                    minX = min(minX, x); minY = min(minY, y)
-                    maxX = max(maxX, x); maxY = max(maxY, y)
-                }
+            let sourceX = clipped.originX - patch.originX
+            for y in clipped.originY..<clipped.maxY {
+                let start = (y - patch.originY) * patch.width + sourceX
+                let row = bytes[start..<(start + clipped.width)]
+                guard let first = row.firstIndex(where: { $0 != 0 }) else { continue }
+                let last = row.lastIndex(where: { $0 != 0 }) ?? first
+                minX = min(minX, clipped.originX + (first - start))
+                maxX = max(maxX, clipped.originX + (last - start))
+                minY = min(minY, y)
+                maxY = y
             }
         }
         guard maxX >= minX, maxY >= minY else { return }
@@ -506,108 +488,23 @@ struct SelectionShape: Codable, Sendable, Equatable {
     }
 
     static func mask(canvasWidth: Int, canvasHeight: Int, alphaBytes: [UInt8]) -> SelectionShape {
-        let bounds = Self.maskBounds(
-            alphaBytes: alphaBytes,
-            canvasWidth: canvasWidth,
-            canvasHeight: canvasHeight
-        )
-        return SelectionShape(
-            kind: .mask,
-            bounds: bounds,
-            pathPoints: [],
-            maskData: SelectionMaskData(
-                canvasWidth: canvasWidth,
-                canvasHeight: canvasHeight,
-                alphaBytes: Data(alphaBytes), knownBounds: bounds
-            )
-        )
+        mask(canvasWidth: canvasWidth, canvasHeight: canvasHeight, alphaBytes: Data(alphaBytes))
     }
 
-    static func mask(
-        canvasWidth: Int,
-        canvasHeight: Int,
-        alphaBytes: Data,
-        knownBounds: CanvasRect? = nil
-    ) -> SelectionShape {
-        let bounds = knownBounds ?? Self.maskBounds(
-            alphaBytes: alphaBytes,
-            canvasWidth: canvasWidth,
-            canvasHeight: canvasHeight
-        )
-        return SelectionShape(
-            kind: .mask,
-            bounds: bounds,
-            pathPoints: [],
-            maskData: SelectionMaskData(
-                canvasWidth: canvasWidth,
-                canvasHeight: canvasHeight,
-                alphaBytes: alphaBytes, knownBounds: bounds
-            )
-        )
+    static func mask(canvasWidth: Int, canvasHeight: Int, alphaBytes: Data) -> SelectionShape {
+        mask(SelectionMaskData(canvasWidth: canvasWidth, canvasHeight: canvasHeight, alphaBytes: alphaBytes))
     }
 
     static func mask(canvasWidth: Int, canvasHeight: Int, patch: SelectionMaskCombiner.Patch) -> SelectionShape {
-        let mask = SelectionMaskData(canvasWidth: canvasWidth, canvasHeight: canvasHeight, patch: patch)
+        mask(SelectionMaskData(canvasWidth: canvasWidth, canvasHeight: canvasHeight, patch: patch))
+    }
+
+    static func mask(_ mask: SelectionMaskData) -> SelectionShape {
         let bounds = mask.storageRegion.map {
             CanvasRect(origin: .init(x: Double($0.originX), y: Double($0.originY)),
                        size: .init(x: Double($0.width), y: Double($0.height)))
         } ?? CanvasRect(origin: .init(x: 0, y: 0), size: .init(x: 0, y: 0))
         return SelectionShape(kind: .mask, bounds: bounds, pathPoints: [], maskData: mask)
-    }
-
-    private static func maskBounds(alphaBytes: [UInt8], canvasWidth: Int, canvasHeight: Int) -> CanvasRect {
-        var minX = canvasWidth
-        var minY = canvasHeight
-        var maxX = -1
-        var maxY = -1
-
-        for y in 0..<canvasHeight {
-            for x in 0..<canvasWidth {
-                guard alphaBytes[(y * canvasWidth) + x] > 0 else { continue }
-                minX = min(minX, x)
-                minY = min(minY, y)
-                maxX = max(maxX, x)
-                maxY = max(maxY, y)
-            }
-        }
-
-        guard maxX >= minX, maxY >= minY else {
-            return CanvasRect(origin: .init(x: 0, y: 0), size: .init(x: 0, y: 0))
-        }
-
-        return CanvasRect(
-            origin: .init(x: Double(minX), y: Double(minY)),
-            size: .init(x: Double(maxX - minX + 1), y: Double(maxY - minY + 1))
-        )
-    }
-
-
-    private static func maskBounds(alphaBytes: Data, canvasWidth: Int, canvasHeight: Int) -> CanvasRect {
-        var minX = canvasWidth
-        var minY = canvasHeight
-        var maxX = -1
-        var maxY = -1
-
-        alphaBytes.withUnsafeBytes { rawBuffer in
-            guard let bytes = rawBuffer.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
-            for y in 0..<canvasHeight {
-                let row = y * canvasWidth
-                for x in 0..<canvasWidth where bytes[row + x] > 0 {
-                    minX = min(minX, x)
-                    minY = min(minY, y)
-                    maxX = max(maxX, x)
-                    maxY = max(maxY, y)
-                }
-            }
-        }
-
-        guard maxX >= minX, maxY >= minY else {
-            return CanvasRect(origin: .init(x: 0, y: 0), size: .init(x: 0, y: 0))
-        }
-        return CanvasRect(
-            origin: .init(x: Double(minX), y: Double(minY)),
-            size: .init(x: Double(maxX - minX + 1), y: Double(maxY - minY + 1))
-        )
     }
 
     private func forEachFlattenedComponent(

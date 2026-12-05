@@ -18,6 +18,7 @@ final class CanvasInteractionController {
         paintVariationSeed: UInt32 = 0
     ) -> (layerID: LayerID, stroke: StrokeDescriptor)? {
         let document = workspaceStore.state.document
+        let layerState = document.effectiveLayerState(document.activeLayerID)
         guard
             !samples.isEmpty,
             let activeLayer = document.layers.first(where: {
@@ -25,8 +26,8 @@ final class CanvasInteractionController {
             }),
             !activeLayer.isAdjustmentLayer,
             activeLayer.editableContent == nil,
-            document.isLayerEffectivelyVisible(activeLayer.id),
-            !document.isLayerEffectivelyLocked(activeLayer.id)
+            layerState.isVisible,
+            !layerState.isLocked
         else {
             return nil
         }

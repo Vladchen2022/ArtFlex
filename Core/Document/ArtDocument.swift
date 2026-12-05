@@ -71,6 +71,14 @@ struct MergeVisibleContext: Sendable, Equatable {
     var visibleLayers: [LayerRecord]
 }
 
+struct EffectiveLayerState {
+    var isVisible: Bool
+    var isLocked: Bool
+    var opacity: Float
+
+    static let unavailable = Self(isVisible: false, isLocked: true, opacity: 0)
+}
+
 struct ArtDocument: Codable, Sendable, Equatable {
     var metadata: DocumentMetadata
     var canvasSize: CanvasSize
@@ -145,55 +153,39 @@ struct ArtDocument: Codable, Sendable, Equatable {
         layers.filter { $0.parentID == groupID }
     }
 
-    func isLayerEffectivelyVisible(_ layerID: LayerID) -> Bool {
-        guard let layer = layer(layerID), layer.isVisible else { return false }
-        var visited: Set<LayerID> = [layerID]
-        var parentID = layer.parentID
-        while let resolvedParentID = parentID {
-            guard !visited.contains(resolvedParentID),
-                  let parent = self.layer(resolvedParentID),
-                  parent.isGroup,
-                  parent.isVisible else {
-                return false
-            }
-            visited.insert(resolvedParentID)
-            parentID = parent.parentID
-        }
-        return true
+    func isLayerEffectivelyVisible(_ layerID: LayerID) -> Bool { effectiveLayerState(layerID).isVisible }
+    func isLayerEffectivelyLocked(_ layerID: LayerID) -> Bool { effectiveLayerState(layerID).isLocked }
+    func effectiveLayerOpacity(_ layerID: LayerID) -> Float { effectiveLayerState(layerID).opacity }
+
+    func effectiveLayerState(_ layerID: LayerID) -> EffectiveLayerState {
+        guard let record = layer(layerID) else { return .unavailable }
+        return Self.effectiveLayerState(for: record, lookup: layer)
     }
 
-    func isLayerEffectivelyLocked(_ layerID: LayerID) -> Bool {
-        guard let layer = layer(layerID) else { return true }
-        if layer.isLocked { return true }
-        var visited: Set<LayerID> = [layerID]
-        var parentID = layer.parentID
-        while let resolvedParentID = parentID {
-            guard !visited.contains(resolvedParentID),
-                  let parent = self.layer(resolvedParentID),
-                  parent.isGroup else {
-                return true
-            }
-            if parent.isLocked { return true }
-            visited.insert(resolvedParentID)
-            parentID = parent.parentID
+    func effectiveLayerStates() -> [LayerID: EffectiveLayerState] {
+        let byID = Dictionary(layers.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return byID.mapValues { record in
+            Self.effectiveLayerState(for: record) { byID[$0] }
         }
-        return false
     }
 
-    func effectiveLayerOpacity(_ layerID: LayerID) -> Float {
-        guard let layer = layer(layerID) else { return 0 }
-        var opacity = layer.opacity
-        var visited: Set<LayerID> = [layerID]
+    private static func effectiveLayerState(
+        for layer: LayerRecord,
+        lookup: (LayerID) -> LayerRecord?
+    ) -> EffectiveLayerState {
+        var state = EffectiveLayerState(isVisible: layer.isVisible, isLocked: layer.isLocked, opacity: layer.opacity)
+        var visited: Set<LayerID> = []
         var parentID = layer.parentID
-        while let resolvedParentID = parentID {
-            guard !visited.contains(resolvedParentID),
-                  let parent = self.layer(resolvedParentID),
-                  parent.isGroup else { return 0 }
-            opacity *= parent.opacity
-            visited.insert(resolvedParentID)
+        while let id = parentID {
+            guard id != layer.id, visited.insert(id).inserted,
+                  let parent = lookup(id), parent.isGroup else { return .unavailable }
+            state.isVisible = state.isVisible && parent.isVisible
+            state.isLocked = state.isLocked || parent.isLocked
+            state.opacity *= parent.opacity
             parentID = parent.parentID
         }
-        return min(max(opacity, 0), 1)
+        state.opacity = min(max(state.opacity, 0), 1)
+        return state
     }
 
     mutating func addLayer(named name: String? = nil) -> LayerRecord {
@@ -316,11 +308,11 @@ struct ArtDocument: Codable, Sendable, Equatable {
     }
 
     func descendantLayerIDs(of groupID: LayerID) -> Set<LayerID> {
+        let children = Dictionary(grouping: layers.filter { $0.parentID != nil }, by: \.parentID)
         var result: Set<LayerID> = []
         var frontier: [LayerID] = [groupID]
         while let parent = frontier.popLast() {
-            let children = layers.filter { $0.parentID == parent }
-            for child in children where result.insert(child.id).inserted {
+            for child in children[parent] ?? [] where child.id != groupID && result.insert(child.id).inserted {
                 if child.isGroup { frontier.append(child.id) }
             }
         }
@@ -340,6 +332,8 @@ struct ArtDocument: Codable, Sendable, Equatable {
             }
         }
 
+        let indices = Dictionary(layers.enumerated().lazy.map { ($0.element.id, $0.offset) },
+                                 uniquingKeysWith: { first, _ in first })
         for index in layers.indices where layers[index].parentID != nil {
             let layerID = layers[index].id
             var visited: Set<LayerID> = [layerID]
@@ -347,18 +341,18 @@ struct ArtDocument: Codable, Sendable, Equatable {
             var invalid = false
             while let resolvedParentID = parentID {
                 guard visited.insert(resolvedParentID).inserted,
-                      let parent = layer(resolvedParentID), parent.isGroup else {
+                      let parent = indices[resolvedParentID], layers[parent].isGroup else {
                     invalid = true
                     break
                 }
-                parentID = parent.parentID
+                parentID = layers[parent].parentID
             }
             if invalid { layers[index].parentID = nil }
         }
 
         for index in layers.indices where layers[index].clipTargetLayerID != nil {
             guard let targetID = layers[index].clipTargetLayerID,
-                  let targetIndex = layers.firstIndex(where: { $0.id == targetID }),
+                  let targetIndex = indices[targetID],
                   targetIndex < index,
                   layers[targetIndex].parentID == layers[index].parentID else {
                 layers[index].clipTargetLayerID = nil
@@ -565,18 +559,10 @@ struct ArtDocument: Codable, Sendable, Equatable {
     }
 
     var mergeVisibleContext: MergeVisibleContext? {
-        let visibleLayers = layers.enumerated().compactMap { index, layer -> (index: Int, layer: LayerRecord)? in
-            layer.isPaintLayer && isLayerEffectivelyVisible(layer.id) ? (index, layer) : nil
-        }
-
-        guard visibleLayers.count >= 2, let target = visibleLayers.last?.layer else {
-            return nil
-        }
-
-        return MergeVisibleContext(
-            target: target,
-            visibleLayers: visibleLayers.map(\.layer)
-        )
+        let states = effectiveLayerStates()
+        let visibleLayers = layers.filter { $0.isPaintLayer && states[$0.id]?.isVisible == true }
+        guard visibleLayers.count >= 2, let target = visibleLayers.last else { return nil }
+        return MergeVisibleContext(target: target, visibleLayers: visibleLayers)
     }
 
     mutating func completeMergeDown(
