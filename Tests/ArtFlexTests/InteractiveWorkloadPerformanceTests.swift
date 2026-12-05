@@ -76,6 +76,7 @@ struct InteractiveWorkloadPerformanceTests {
                     let undoStart = DispatchTime.now().uptimeNanoseconds
                     viewModel.undo()
                     let undoMs = ms(undoStart)
+                    let undoAudit = audit.snapshot()
                     let redoStart = DispatchTime.now().uptimeNanoseconds
                     viewModel.redo()
                     let redoMs = ms(redoStart)
@@ -97,6 +98,10 @@ struct InteractiveWorkloadPerformanceTests {
                     var usage = rusage(); getrusage(RUSAGE_SELF, &usage)
                     let row: [String: Any] = ["side": side, "format": standard.pixelFormat.encoding.metalPixelFormat.rawValue,
                         "sample": sample, "stroke_ms": strokeMs, "commit_ms": commitMs, "undo_ms": undoMs, "redo_ms": redoMs,
+                        "undo_inverse_ms": undoAudit.latestDuration("History.apply.inverse") ?? -1,
+                        "undo_restore_ms": undoAudit.latestDuration("History.apply.restore") ?? -1,
+                        "undo_staging_ms": undoAudit.latestDuration("History.restore.staging") ?? -1,
+                        "undo_dense_clone_bytes": undoAudit.latestInt("History.restore.denseCloneBytes") ?? -1,
                         "selection_ms": fillAudit.latestDuration("WorkspaceViewModel.applyPixelOperation.total") ?? -1,
                         "selection_history_ms": fillAudit.latestDuration("WorkspaceViewModel.applyPixelOperation.historyCheckpoint") ?? -1,
                         "selection_copy_ms": fillAudit.latestDuration("WorkspaceViewModel.applyPixelOperation.stagingCopy") ?? -1,

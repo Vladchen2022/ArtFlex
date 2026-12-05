@@ -520,15 +520,26 @@ final class HistoryController {
         guard prepared.direction != .none, currentStateID == prepared.expectedStateID,
               let stored, stored.pixels === prepared.source else { throw HistoryDiskError.unavailable }
         let target = prepared.entry
+        let audit = PerformanceAuditStore.shared
+        let measures = audit.isRecordingEnabled
+        let captureStart = measures ? DispatchTime.now().uptimeNanoseconds : 0
+        let currentRegions = try currentLayerSnapshots(matchingRegionsIn: target)
         var current = try makeEntryWithAudit(
             captureMode: currentEntryCaptureMode(for: target),
-            providedLayerSnapshots: try currentLayerSnapshots(matchingRegionsIn: target),
+            providedLayerSnapshots: currentRegions,
             auditContext: HistoryEligibilityAuditContext(
                 operationKind: prepared.direction == .undo ? "undo.currentEntryCapture" : "redo.currentEntryCapture",
                 candidateChangedLayerIDs: [], candidateChangedLayerIDsKnown: false,
                 comparisonWorkspace: target.workspace))
         current.visibleMetadata = target.visibleMetadata
-        try restore(entry: target)
+        let restoreStart = measures ? DispatchTime.now().uptimeNanoseconds : 0
+        if measures {
+            audit.recordDuration("History.apply.inverse", ms: Double(restoreStart - captureStart) / 1_000_000)
+        }
+        try restore(entry: target, matchingCurrentRegions: currentRegions)
+        if measures {
+            audit.recordDuration("History.apply.restore", ms: Double(DispatchTime.now().uptimeNanoseconds - restoreStart) / 1_000_000)
+        }
         if prepared.direction == .undo {
             undoStack.removeLast().pixels.discard()
             append(current, to: &redoStack)
@@ -785,7 +796,7 @@ final class HistoryController {
         return orderedSnapshots
     }
 
-    private func restore(entry: WorkspaceHistoryEntry) throws {
+    private func restore(entry: WorkspaceHistoryEntry, matchingCurrentRegions: [LayerHistorySnapshot]?) throws {
         let currentWorkspace = workspaceStore.state
         let mergedWorkspace = Self.mergedWorkspaceForHistoryNavigation(
             restored: entry.workspace,
@@ -803,7 +814,8 @@ final class HistoryController {
                 entry: entry,
                 workspace: mergedWorkspace,
                 expectedTopologySignature: topologySignature,
-                changedLayerIDs: changedLayerIDs
+                changedLayerIDs: changedLayerIDs,
+                matchingCurrentRegions: matchingCurrentRegions
             )
         case .workspaceOnly(let topologySignature):
             try restoreWorkspaceOnly(
@@ -915,7 +927,8 @@ final class HistoryController {
         entry: WorkspaceHistoryEntry,
         workspace: WorkspaceState,
         expectedTopologySignature: WorkspaceHistoryEntry.TopologySignature,
-        changedLayerIDs: [LayerID]
+        changedLayerIDs: [LayerID],
+        matchingCurrentRegions: [LayerHistorySnapshot]? = nil
     ) throws {
         guard topologySignature(for: workspaceStore.state) == expectedTopologySignature else {
             throw HistoryControllerError.dirtyRestoreTopologyMismatch
@@ -926,7 +939,19 @@ final class HistoryController {
             throw HistoryControllerError.dirtyRestoreTopologyMismatch
         }
 
-        try restoreSnapshots(entry.layerSnapshots)
+        // Regional inverse capture has already read the same rectangles. In
+        // particular, a paint stroke on a masked layer can leave the mask identical.
+        // Keep its texture and change cursor when there are no pixels to restore.
+        if let matchingCurrentRegions {
+            let currentByResource = Dictionary(uniqueKeysWithValues: matchingCurrentRegions.map {
+                (LayerResourceKey(layerID: $0.layerID, kind: $0.resourceKind), $0)
+            })
+            try restoreSnapshots(entry.layerSnapshots.filter {
+                currentByResource[LayerResourceKey(layerID: $0.layerID, kind: $0.resourceKind)] != $0
+            })
+        } else {
+            try restoreSnapshots(entry.layerSnapshots)
+        }
         workspaceStore.replaceState(workspace)
     }
 
@@ -1017,6 +1042,9 @@ final class HistoryController {
             targets.append((layerSnapshot, texture))
         }
 
+        let audit = PerformanceAuditStore.shared
+        let measures = audit.isRecordingEnabled
+        let stagingStart = measures ? DispatchTime.now().uptimeNanoseconds : 0
         var staged = [StageOneLayerSurfaceStore.StagedPixelEdit?](repeating: nil, count: targets.count)
         var textures = [MTLTexture?](repeating: nil, count: targets.count)
         var denseIndices: [Int] = []
@@ -1036,6 +1064,10 @@ final class HistoryController {
         let dense = try serializer.cloneBatchForDeferredSnapshot(textures: denseIndices.map { targets[$0].texture })
         for (index, texture) in zip(denseIndices, dense) { textures[index] = texture }
         let replacements = textures.map { $0! }
+        if measures {
+            audit.recordDuration("History.restore.staging", ms: Double(DispatchTime.now().uptimeNanoseconds - stagingStart) / 1_000_000)
+            audit.recordInt("History.restore.denseCloneBytes", value: denseIndices.reduce(0) { $0 + targets[$1].texture.allocatedSize })
+        }
         try serializer.restoreBatch(zip(targets, replacements).map { target, replacement in
             (snapshot: target.layerSnapshot.texture, texture: replacement,
              destinationX: target.layerSnapshot.originX, destinationY: target.layerSnapshot.originY)

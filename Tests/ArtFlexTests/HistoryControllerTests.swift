@@ -33,6 +33,15 @@ struct HistoryControllerTests {
         let h = try BrushHistoryHarness(canvasSize: .init(width: 4096, height: 4096), usesSparseStorage: true,
             colorStandard: highPrecision ? .highPrecision : .stageOneDefault)
         let layerID = h.workspaceStore.state.document.activeLayerID
+        h.workspaceStore.updateDocument { document in
+            if let index = document.layers.firstIndex(where: { $0.id == layerID }) {
+                document.layers[index].mask = LayerMaskDescriptor()
+            }
+        }
+        try h.layerSurfaceStore.requireTextures(for: h.workspaceStore.state.document, metal: h.metalContext)
+        let mask = try #require(h.layerSurfaceStore.readMaskTexture(for: layerID))
+        let maskKey = LayerResourceKey(layerID: layerID, kind: .mask)
+        let maskRevision = h.layerSurfaceStore.changeJournal(for: maskKey).cursor
         let surfaceID = try #require(h.layerSurfaceStore.surfaceID(for: layerID))
         let region = PixelRegion(originX: 50, originY: 60, width: 8, height: 8)
         let baseline = try h.history.snapshots(for: layerID, region: region)
@@ -46,9 +55,13 @@ struct HistoryControllerTests {
             #expect(try h.history.undo())
             let before = try #require(h.layerSurfaceStore.readTexture(for: surfaceID))
             #expect(try h.serializer.snapshot(texture: before, originX: 50, originY: 60, width: 8, height: 8) == baseline[0].texture)
+            #expect(h.layerSurfaceStore.readMaskTexture(for: layerID) === mask)
+            #expect(h.layerSurfaceStore.changeJournal(for: maskKey).cursor == maskRevision)
             #expect(try h.history.redo())
             let after = try #require(h.layerSurfaceStore.readTexture(for: surfaceID))
             #expect(try h.serializer.snapshot(texture: after, originX: 50, originY: 60, width: 8, height: 8) == pixels)
+            #expect(h.layerSurfaceStore.readMaskTexture(for: layerID) === mask)
+            #expect(h.layerSurfaceStore.changeJournal(for: maskKey).cursor == maskRevision)
             if SparseLayerTexture.isSupported(by: h.metalContext.device) { #expect(after.heap?.type == .sparse) }
         }
     }
