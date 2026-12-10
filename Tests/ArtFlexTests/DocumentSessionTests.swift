@@ -6,6 +6,32 @@ import Testing
 
 @MainActor
 struct DocumentSessionTests {
+    @Test func aClosedTabReleasesTheFileEvenWhileItsViewModelIsRetained() async throws {
+        let (documents, root) = try make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = documents.sessions[0]
+        let url = root.appendingPathComponent("reopen.artflex")
+        try original.bootstrap.persistenceController.saveProject(to: url)
+        documents.open(url)
+        for _ in 0..<300 where documents.active.isProjectOpening { try await Task.sleep(for: .milliseconds(10)) }
+        let closedID = documents.activeID
+        try #require(closedID != original.id)
+        let retainedModel = documents.active
+        try #require(original.bootstrap.documentFiles.owner(of: url) === retainedModel)
+
+        documents.close(closedID)
+        for _ in 0..<300 where documents.sessions.contains(where: { $0.id == closedID }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(original.bootstrap.documentFiles.owner(of: url) == nil)
+
+        documents.open(url)
+        for _ in 0..<300 where documents.active.isProjectOpening { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(documents.sessions.count == 2)
+        #expect(documents.active.documentFileURL == url)
+        #expect(documents.active !== retainedModel)
+    }
+
     @Test(arguments: [false, true])
     func recoveryFailureOrCancellationNeverOwnsOrRemovesSource(cancel: Bool) async throws {
         let (documents, root) = try make()

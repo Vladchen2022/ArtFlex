@@ -20148,6 +20148,7 @@ extension WorkspaceViewModel {
     }
     func finishDocumentSessionClose() {
         isSessionActive = false
+        bootstrap.documentFiles.unregister(self)
         editingSessions.disposeForReplacement()
         recoveryCoordinator.invalidate()
         cancelProjectOpen()

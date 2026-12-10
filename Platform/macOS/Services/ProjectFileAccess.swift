@@ -88,6 +88,12 @@ final class DocumentFileRegistry {
 
     func register(_ model: WorkspaceViewModel) { owners.removeAll { $0.model == nil }; owners.append(Owner(model)) }
 
+    func unregister(_ model: WorkspaceViewModel) {
+        let identity = ObjectIdentifier(model)
+        owners.removeAll { $0.model == nil || $0.model === model }
+        claims = claims.filter { $0.value.0 != identity }
+    }
+
     func owner(of url: URL) -> WorkspaceViewModel? {
         owners.compactMap(\.model).first { model in
             model.documentFileURL.map { ProjectFileAccess.sameFile($0, url) } == true
