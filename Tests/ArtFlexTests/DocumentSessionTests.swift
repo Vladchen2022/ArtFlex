@@ -73,10 +73,13 @@ struct DocumentSessionTests {
         _ = try persistence.writeCapturedProject(captured, to: older, recordsVersionBackup: false)
         try Data([255]).write(to: source.appendingPathComponent("Autosave.artflex"))
 
-        documents.refreshRecoverable()
+        documents.presentRecoveryBrowser()
+        #expect(documents.isRecoveryBrowserPresented)
+        #expect(documents.isScanningRecovery)
         for _ in 0..<300 where documents.recoverable.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         let entry = try #require(documents.recoverable.first)
         #expect(entry.name == "早期完整版本")
+        #expect(!documents.isScanningRecovery)
         documents.recover(entry)
         documents.recover(entry)
         #expect(documents.sessions.count == 2)

@@ -37,5 +37,8 @@ struct DocumentSessionWorkspace: View {
             MainWindowView(viewModel: documents.active, presentationState: presentationState,
                 onCanvasReady: { onCanvasReady(documents.active) }).id(documents.activeID)
         }
+        .sheet(isPresented: $documents.isRecoveryBrowserPresented) {
+            RecoverableDocumentsSheet(documents: documents)
+        }
     }
 }

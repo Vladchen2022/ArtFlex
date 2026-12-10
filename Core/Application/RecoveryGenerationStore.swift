@@ -33,7 +33,7 @@ struct RecoveryGenerationStore {
 
     func ownsStaging(_ url: URL) -> Bool {
         let path = url.standardizedFileURL
-        return path.deletingLastPathComponent() == root.standardizedFileURL
+        return path.deletingLastPathComponent().path == root.standardizedFileURL.path
             && Self.isStagingName(path.lastPathComponent)
     }
 

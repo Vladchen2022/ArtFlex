@@ -1,5 +1,46 @@
 import SwiftUI
 
+struct RecoverableDocumentsSheet: View {
+    @ObservedObject var documents: DocumentSessionController
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("恢复其他未完成文档").font(.headline)
+            if documents.isScanningRecovery {
+                ProgressView("正在查找恢复副本…")
+            } else if documents.recoverable.isEmpty {
+                Text("暂无其他恢复副本").foregroundStyle(.secondary)
+            }
+            if !documents.recoverable.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(documents.recoverable) { item in
+                            HStack {
+                                Text(item.name).lineLimit(2)
+                                Spacer()
+                                Button("恢复") {
+                                    dismiss()
+                                    documents.recover(item)
+                                }
+                                .accessibilityLabel("恢复 \(item.name)")
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 300)
+            }
+            HStack {
+                Button("重新查找") { documents.refreshRecoverable() }.disabled(documents.isScanningRecovery)
+                Spacer()
+                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+    }
+}
+
 struct RecentProjectsMenu: View {
     @ObservedObject var model: WorkspaceViewModel
     @ObservedObject private var access: ProjectAccessController

@@ -215,7 +215,7 @@ private struct ArtFlexWorkspaceMenuItems: View {
             }
             if let documents {
                 Button("关闭当前文档") { documents.close(documents.activeID) }.keyboardShortcut("w", modifiers: .command)
-                Menu("恢复其他未完成文档") { RecoverableDocumentsMenu(documents: documents) }
+                Button("恢复其他未完成文档…") { documents.presentRecoveryBrowser() }
                 if !host.isSimplePainting {
                     Menu("复制当前图层到文档") {
                         ForEach(documents.sessions.filter { $0.id != documents.activeID && !$0.model.isSimplePainting }) { session in
@@ -280,19 +280,5 @@ private struct ArtFlexWorkspaceMenuItems: View {
         ForEach(editor.searchableCommands.filter { $0.category == category }) { command in
             WorkspaceCommandButton(command: command)
         }
-    }
-}
-
-private struct RecoverableDocumentsMenu: View {
-    @ObservedObject var documents: DocumentSessionController
-
-    var body: some View {
-        ForEach(documents.recoverable) { item in
-            Button(item.name) { documents.recover(item) }
-        }
-        if documents.recoverable.isEmpty {
-            Text("暂无其他恢复副本")
-        }
-        Button("重新查找恢复副本") { documents.refreshRecoverable() }
     }
 }

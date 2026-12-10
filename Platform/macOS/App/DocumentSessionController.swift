@@ -19,9 +19,12 @@ final class DocumentSessionController: ObservableObject {
     @Published private(set) var activeID: UUID
     @Published private(set) var isTransferring = false
     @Published private(set) var recoverable: [Recoverable] = []
+    @Published private(set) var isScanningRecovery = false
+    @Published var isRecoveryBrowserPresented = false
     var onActiveChange: ((WorkspaceViewModel) -> Void)?
     var active: WorkspaceViewModel { sessions.first { $0.id == activeID }!.model }
     private let services: AppBootstrap
+    private let recoveryRoot: URL
     private let documentsRoot: URL
     private var relays: [UUID: AnyCancellable] = [:]
     private var isClosing = false
@@ -34,8 +37,10 @@ final class DocumentSessionController: ObservableObject {
 
     init(bootstrap: AppBootstrap, model: WorkspaceViewModel, recoveryCatalogRoot: URL? = nil) {
         services = bootstrap
-        documentsRoot = (recoveryCatalogRoot ?? bootstrap.persistenceController.recoveryProjectURL.deletingLastPathComponent())
-            .appendingPathComponent("Documents", isDirectory: true)
+        let root = recoveryCatalogRoot ?? bootstrap.persistenceController.recoveryProjectURL.deletingLastPathComponent()
+        let recoveryRoot = URL(fileURLWithPath: root.standardizedFileURL.path, isDirectory: true)
+        self.recoveryRoot = recoveryRoot
+        documentsRoot = recoveryRoot.appendingPathComponent("Documents", isDirectory: true)
         let id = UUID(); activeID = id
         attach(.init(id: id, model: model, bootstrap: bootstrap))
         refreshRecoverable()
@@ -353,9 +358,15 @@ final class DocumentSessionController: ObservableObject {
         } catch { source.presentWorkspaceStatus(kind: .error, message: error.localizedDescription) }
     }
 
+    func presentRecoveryBrowser() {
+        refreshRecoverable()
+        isRecoveryBrowserPresented = true
+    }
+
     func refreshRecoverable() {
         recoveryScan?.cancel()
-        let recoveryRoot = documentsRoot.deletingLastPathComponent()
+        isScanningRecovery = true
+        let recoveryRoot = self.recoveryRoot
         let excluded = recoveryExclusions
         let available = recoverable.filter { !excluded.contains(RecoveryCatalog.identity($0.id)) }
         if available != recoverable { recoverable = available }
@@ -383,6 +394,7 @@ final class DocumentSessionController: ObservableObject {
             let available = entries.filter { !excluded.contains(RecoveryCatalog.identity($0.id)) }
             if available != self.recoverable { self.recoverable = available }
             self.recoveryScan = nil
+            self.isScanningRecovery = false
         }
     }
 

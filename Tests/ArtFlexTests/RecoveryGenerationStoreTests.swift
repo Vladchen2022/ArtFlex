@@ -4,6 +4,28 @@ import Testing
 
 struct RecoveryGenerationStoreTests {
     @Test
+    func firstApplicationRecoveryPublishesWhenRootHasNoDirectoryHint() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let supportRoot = URL(fileURLWithPath: fixture.root.path, isDirectory: true).standardizedFileURL
+        let recoveryRoot = supportRoot.appendingPathComponent("Recovery")
+            .appendingPathComponent("Documents").appendingPathComponent(UUID().uuidString)
+        #expect(!recoveryRoot.hasDirectoryPath)
+        let store = RecoveryGenerationStore(root: recoveryRoot)
+        try FileManager.default.createDirectory(at: recoveryRoot, withIntermediateDirectories: true)
+        let staged = recoveryRoot.appendingPathComponent("Pending-\(UUID().uuidString).artflex", isDirectory: true)
+        try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: false)
+        try fixture.write(1, to: staged.appendingPathComponent("content"))
+
+        #expect(store.ownsStaging(staged))
+        #expect(!store.ownsStaging(fixture.root.appendingPathComponent(staged.lastPathComponent)))
+        try store.install(from: staged)
+        #expect(store.candidates.map(\.lastPathComponent) == [RecoveryGenerationStore.currentFilename])
+        #expect(try Data(contentsOf: store.currentURL.appendingPathComponent("content")) == Data([1]))
+        #expect(!FileManager.default.fileExists(atPath: staged.path))
+    }
+
+    @Test
     func failedPublishPreservesEveryAcceptedGenerationAcrossRestart() throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
