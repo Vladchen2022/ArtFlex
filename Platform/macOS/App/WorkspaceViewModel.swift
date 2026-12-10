@@ -17,16 +17,6 @@ private struct SelectionGeometryOptions {
     var drawsFromCenter: Bool
 }
 
-private struct SelectionInputShape {
-    var polygonShapes: [SelectionPolygonShape]
-    var preferredDisplayShape: SelectionShape?
-}
-
-private struct WholeLayerInteractionBoundsKey: Equatable {
-    let surfaceID: LayerSurfaceID
-    let canvasContentRevision: UInt64
-}
-
 private struct RecentBrushAdjustmentSyncState: Equatable {
     let layerID: LayerID?
     let selectionLimit: Int
@@ -41,11 +31,6 @@ private struct TimelapseDocumentContext: Equatable {
     let documentID: UUID
     let documentName: String
     let documentFileURL: URL?
-}
-
-private enum WholeLayerInteractionBoundsCacheEntry: Equatable {
-    case ready(CanvasRect)
-    case empty
 }
 
 enum BrightnessAdjustmentEditorMode: Equatable {
@@ -79,7 +64,15 @@ final class QuickColorPickerPresentationProxy: ObservableObject {
 }
 
 @MainActor
-final class WorkspaceViewModel: ObservableObject {
+final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
+    var brushToolSession: ToolSessionState { workspace.toolSession }
+
+    func editBrushParameters(resetPreview: Bool, _ change: (inout ToolSessionState) -> Void) {
+        bootstrap.workspaceStore.updateToolSession(change)
+        if resetPreview { StageOneBrushPreviewRasterizer.resetCache() }
+        refreshToolSessionOnly()
+    }
+
     var createDocumentInNewSession: ((String, CanvasSize, Int, ArtPixelFormat, ArtColorSpace, SimplePaintingProfile?) -> Void)?
     @Published private(set) var simplePaintingProfile: SimplePaintingProfile?
     @Published private(set) var simpleBrushPresetID: String?
@@ -173,8 +166,6 @@ final class WorkspaceViewModel: ObservableObject {
     }
     private var filePanelObservation: AnyCancellable?
     private var historyPreviewImageTask: Task<Void, Never>?
-    private var savedHistoryEntryID: UUID?
-    private var savedHistoryWasInitial = false
 
     var canvasCapacityPolicy: CanvasCapacityPolicy {
         bootstrap.canvasCapacityPolicy
@@ -227,12 +218,6 @@ final class WorkspaceViewModel: ObservableObject {
 
     private static let runSamePathCommitTest = false
     private static let runSamplingTruthTest = false
-    private static let brushTipMaskResolution = 256
-    private static let brushTipMaskThreshold: UInt8 = 16
-    private static let brushTipCanonicalPadding = 4
-    private static let brushTipGuideMassThresholdFraction = 0.08
-    private static let brushTipEnvelopeDilationPasses = 6
-    private static let brushTipEnvelopeErosionPasses = 3
     private static let maxSavedSnapshotCount = 6
     private static let savedSnapshotThumbnailDimension = 92
     private static let snapshotComparePreviewDimension = 960
@@ -286,46 +271,24 @@ final class WorkspaceViewModel: ObservableObject {
     var hasUnsavedChanges: Bool {
         get { documentLifecycle.isDirty }
         set {
-            if newValue, (isHistoryNavigating || visibleHistoryPreviewOriginStateID != nil), !isApplyingHistoryState { abandonHistoryPreviewForEditing() }
+            if newValue, (isHistoryNavigating || historyPreviewOrigin != nil), !isApplyingHistoryState { abandonHistoryPreviewForEditing() }
             documentLifecycle.setDirty(newValue)
             if !newValue { rememberSavedHistoryPoint() }
         }
-    }
-    private struct SavedHistoryPoint {
-        var generation: UInt64
-        var contentStateID: UUID
-        var document: ArtDocument
-        var externalRevision: UInt64
-        var entryID: UUID?
     }
     @Published private(set) var isHistoryNavigating = false
     private var historyNavigationTask: Task<Void, Never>?
     private var historyNavigationRequestID: UUID?
     private var isApplyingHistoryState = false
-    private var pendingSaveHistoryPoint: SavedHistoryPoint?
-    private var savedHistoryPoint: SavedHistoryPoint?
+    private var savedHistoryPoint: WorkspaceHistorySavepoint?
     private var externalProjectRevision: UInt64 = 0
 
-    private func documentForSavedPoint() -> ArtDocument {
-        var document = bootstrap.workspaceStore.state.document
-        document.metadata.name = ""
-        document.metadata.updatedAt = .distantPast
-        document.metadata.accumulatedPaintingTime = 0
-        // Choosing a layer and elapsed painting time do not constitute a pixel edit.
-        document.activeLayerID = document.layers.first?.id ?? document.activeLayerID
-        return document
-    }
+    private func rememberSavedHistoryPoint() { savedHistoryPoint = captureSavedHistoryPoint() }
 
-    private func rememberSavedHistoryPoint() {
-        savedHistoryPoint = captureSavedHistoryPoint()
-        savedHistoryEntryID = visibleHistoryTimeline.appliedEntries.last?.id
-        savedHistoryWasInitial = visibleHistoryTimeline.appliedEntries.isEmpty
-    }
-
-    private func captureSavedHistoryPoint() -> SavedHistoryPoint {
-        SavedHistoryPoint(generation: documentRenderGeneration,
-            contentStateID: bootstrap.historyController.currentContentStateID,
-            document: documentForSavedPoint(), externalRevision: externalProjectRevision, entryID: visibleHistoryTimeline.appliedEntries.last?.id)
+    private func captureSavedHistoryPoint() -> WorkspaceHistorySavepoint {
+        .init(generation: documentRenderGeneration, contentStateID: bootstrap.historyController.currentContentStateID,
+              entryID: visibleHistoryTimeline.appliedEntries.last?.id, document: bootstrap.workspaceStore.state.document,
+              externalRevision: externalProjectRevision)
     }
 
     private func noteHistoryNavigationChangedContent() {
@@ -336,18 +299,13 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     private func reconcileSavedHistoryPoint() {
-        if let point = savedHistoryPoint,
-           point.generation == documentRenderGeneration,
-           point.contentStateID == bootstrap.historyController.currentContentStateID,
-           point.externalRevision == externalProjectRevision,
-           point.document == documentForSavedPoint() {
+        if savedHistoryPoint?.matches(generation: documentRenderGeneration, contentStateID: bootstrap.historyController.currentContentStateID,
+                                      document: bootstrap.workspaceStore.state.document, externalRevision: externalProjectRevision) == true {
             documentLifecycle.setDirty(false)
         }
     }
 
-    private var visibleHistoryPreviewOriginStateID: UUID?
-    private var visibleHistoryPreviewOriginWasDirty = false
-    private var visibleHistoryPreviewOriginSelection: SelectionState?
+    private var historyPreviewOrigin: HistoryPreviewOrigin?
     @Published private(set) var hasRecoveryProject = false
     var isProjectSaving: Bool { projectSaveCoordinator.isSaving }
     @Published var isNewCanvasSheetPresented = false
@@ -517,7 +475,7 @@ final class WorkspaceViewModel: ObservableObject {
     var blockReferenceCameraNavigationStart: BlockReferenceCamera?
     var blockReferenceCameraZoomCommitTask: Task<Void, Never>?
     private var layerThumbnailCache: [LayerID: CGImage] = [:]
-    private var generatorStrokeSession = GeneratorStrokeSessionState()
+    private var generatorStrokeSession = GeneratorStrokeSession()
     private var activeLassoRawPoints: [CanvasPoint] {
         get { editingSessions.activeLassoRawPoints }
         set { editingSessions.activeLassoRawPoints = newValue }
@@ -770,10 +728,7 @@ final class WorkspaceViewModel: ObservableObject {
 
     private static let textureFillMinimumSliceDistance: Double = 2.5
     private var freeTransformMoveLogCount = 0
-    private var wholeLayerInteractionBoundsCacheKey: WholeLayerInteractionBoundsKey?
-    private var wholeLayerInteractionBoundsCacheEntry: WholeLayerInteractionBoundsCacheEntry?
-    private var wholeLayerInteractionBoundsBuildingKey: WholeLayerInteractionBoundsKey?
-    private var wholeLayerInteractionBoundsTask: Task<WholeLayerInteractionBoundsCacheEntry?, Never>?
+    private let interactionBounds = LayerInteractionBoundsCache()
     private var lastLoggedWholeLayerOverlayUsesInteractionBounds: Bool?
     private lazy var transformPreviewSessionBuilder = TransformPreviewSessionBuilder(device: bootstrap.metalContext.device)
     private lazy var transformGPUCompositorResult: Result<TransformGPUCompositor, Error> = Result {
@@ -1774,129 +1729,6 @@ final class WorkspaceViewModel: ObservableObject {
         refreshLightweight(reason: "block-reference-module-library")
     }
 
-    func setBrushSize(_ size: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.size = max(1, size)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func adjustBrushSize(by delta: Float) {
-        let currentSize = workspace.toolSession.brush.size
-        let direction: Float = delta == 0 ? 0 : (delta > 0 ? 1 : -1)
-        let step = BrushSizeShortcut.step(for: currentSize)
-        setBrushSize(currentSize + (direction * step))
-    }
-
-    func setBrushOpacity(_ opacity: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.opacity = min(max(0, opacity), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setBrushBuildMode(_ mode: BrushBuildMode) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.buildMode = mode
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setBrushSpacingPercent(_ percent: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.quickSpacingPercent = min(max(percent, 1), 1_000)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setBrushScatterAmount(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.scatterAmount = min(max(amount, 0), 5)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setBrushJitterAmount(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.jitterAmount = min(max(amount, 0), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setBrushSizeJitterAmount(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.quickSizeJitterAmount = min(max(amount, 0), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setBrushAngleJitterAmount(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.angleJitterAmount = min(max(amount, 0), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setBrushColorJitterAmount(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.colorJitterAmount = min(max(amount, 0), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setPaintJitterAmount(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            let clamped = min(max(amount, 0), 1)
-            if session.brush.compoundBrush.enabled {
-                session.brush.compoundBrush.globalPaintJitterAmount = clamped
-            } else {
-                session.brush.paintJitterAmount = clamped
-            }
-            if clamped <= 0.001 {
-                session.brush.oilPaint.isEnabled = false
-            }
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setOilPaintEnabled(_ enabled: Bool) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.oilPaint.isEnabled = enabled && session.brush.effectivePaintJitterAmount > 0.001
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setOilPaintNewColorLoad(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.oilPaint.newColorLoad = min(max(amount, 0), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setOilPaintLightnessFollow(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.oilPaint.lightnessFollow = min(max(amount, 0), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setOilPaintOutputMode(_ mode: OilPaintOutputMode) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.oilPaintOutputMode = mode
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setOilPaintPigmentBoundary(after componentIndex: Int, cumulativeWeight: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.oilPaintReservoir.setBoundary(
-                after: componentIndex,
-                cumulativeWeight: cumulativeWeight
-            )
-        }
-        refreshToolSessionOnly()
-    }
-
     func loadSelectedColorIntoOilPaintBrush() {
         var didLoad = false
         bootstrap.workspaceStore.updateToolSession { session in
@@ -1917,223 +1749,6 @@ final class WorkspaceViewModel: ObservableObject {
         }
         refreshToolSessionOnly()
         showStatus(.init(kind: .success, message: "已洗净笔头并载入当前颜色"))
-    }
-
-    var oilPaintPigmentPreviewComponents: [BrushPigmentComponent] {
-        workspace.toolSession.oilPaintReservoir.palette(
-            lightnessFollow: workspace.toolSession.brush.oilPaint.lightnessFollow
-        ).components
-    }
-
-    func setPaintContrastAmount(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            let clamped = min(max(amount, 0), 1)
-            if session.brush.compoundBrush.enabled {
-                session.brush.compoundBrush.globalPaintContrastAmount = clamped
-            } else {
-                session.brush.paintContrastAmount = clamped
-            }
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setBrushStampRotationDegrees(_ angleDegrees: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            var normalized = angleDegrees.truncatingRemainder(dividingBy: 360)
-            if normalized < 0 {
-                normalized += 360
-            }
-            session.brush.stampRotationDegrees = normalized
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setBrushFollowsStrokeDirection(_ follows: Bool) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.followsStrokeDirection = follows
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setPressureSensitivity(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.pressureSensitivity = min(max(amount, 0), 2)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setSizeLowerBound(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.sizeLowerBound = min(max(amount, 0), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setPressureSizeAmount(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            let clamped = min(max(amount, 0), 1)
-            if session.brush.compoundBrush.enabled {
-                session.brush.compoundBrush.globalPressureSizeAmount = clamped
-            } else {
-                session.brush.pressureSizeAmount = clamped
-            }
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setPressureOpacityAmount(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            let clamped = min(max(amount, 0), 1)
-            if session.brush.compoundBrush.enabled {
-                session.brush.compoundBrush.globalPressureOpacityAmount = clamped
-            } else {
-                session.brush.pressureOpacityAmount = clamped
-            }
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setBuildUpOpacityCompensationAmount(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.buildUpOpacityCompensationAmount = min(max(amount, 0), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundPrimaryPressureSizeAmount(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.pressureSizeAmount = min(max(amount, 0), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundPrimaryPressureOpacityAmount(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.pressureOpacityAmount = min(max(amount, 0), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    var displayedPressureSizeAmount: Float {
-        let brush = workspace.toolSession.brush
-        return brush.compoundBrush.enabled
-            ? brush.compoundBrush.globalPressureSizeAmount
-            : brush.pressureSizeAmount
-    }
-
-    var displayedPressureOpacityAmount: Float {
-        let brush = workspace.toolSession.brush
-        return brush.compoundBrush.enabled
-            ? brush.compoundBrush.globalPressureOpacityAmount
-            : brush.pressureOpacityAmount
-    }
-
-    var displayedBuildUpOpacityCompensationAmount: Float {
-        workspace.toolSession.brush.buildUpOpacityCompensationAmount
-    }
-
-    var displayedPaintJitterAmount: Float {
-        workspace.toolSession.brush.effectivePaintJitterAmount
-    }
-
-    var displayedPaintContrastAmount: Float {
-        workspace.toolSession.brush.effectivePaintContrastAmount
-    }
-
-    var sizePressureCurveState: CurveChannelState {
-        workspace.toolSession.brush.resolvedSizePressureCurveState
-    }
-
-    var opacityPressureCurveState: CurveChannelState {
-        workspace.toolSession.brush.resolvedOpacityPressureCurveState
-    }
-
-    func setSizePressureCurveState(_ state: CurveChannelState) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.setSizePressureCurveState(state)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setOpacityPressureCurveState(_ state: CurveChannelState) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.setOpacityPressureCurveState(state)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setSizeCurveValues(low: Float, mid: Float, high: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.setLegacySizeCurveValues(low: low, mid: mid, high: high)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setSizeCurveLow(_ value: Float) {
-        let brush = workspace.toolSession.brush
-        setSizeCurveValues(low: value, mid: brush.sizeCurveMid, high: brush.sizeCurveHigh)
-    }
-
-    func setSizeCurveMid(_ value: Float) {
-        let brush = workspace.toolSession.brush
-        setSizeCurveValues(low: brush.sizeCurveLow, mid: value, high: brush.sizeCurveHigh)
-    }
-
-    func setSizeCurveHigh(_ value: Float) {
-        let brush = workspace.toolSession.brush
-        setSizeCurveValues(low: brush.sizeCurveLow, mid: brush.sizeCurveMid, high: value)
-    }
-
-    func setOpacityCurveValues(low: Float, mid: Float, high: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.setLegacyOpacityCurveValues(low: low, mid: mid, high: high)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setOpacityCurveLow(_ value: Float) {
-        let brush = workspace.toolSession.brush
-        setOpacityCurveValues(low: value, mid: brush.opacityCurveMid, high: brush.opacityCurveHigh)
-    }
-
-    func setOpacityCurveMid(_ value: Float) {
-        let brush = workspace.toolSession.brush
-        setOpacityCurveValues(low: brush.opacityCurveLow, mid: value, high: brush.opacityCurveHigh)
-    }
-
-    func setOpacityCurveHigh(_ value: Float) {
-        let brush = workspace.toolSession.brush
-        setOpacityCurveValues(low: brush.opacityCurveLow, mid: brush.opacityCurveMid, high: value)
-    }
-
-    func applyOpacityCurvePreset(_ preset: PressureCurvePreset) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.setOpacityPressureCurveState(preset.opacityCurveState)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func resetOpacityCurveToDefault() {
-        let defaults = BrushSettings.stageOneDefault
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.setOpacityPressureCurveState(defaults.resolvedOpacityPressureCurveState)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func applySizeCurvePreset(_ preset: PressureCurvePreset) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.setSizePressureCurveState(preset.sizeCurveState)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func resetSizeCurveToDefault() {
-        let defaults = BrushSettings.stageOneDefault
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.setSizePressureCurveState(defaults.resolvedSizePressureCurveState)
-        }
-        refreshToolSessionOnly()
     }
 
     func setBrushTipShape(_ tipShape: BrushTipShape) {
@@ -2194,7 +1809,7 @@ final class WorkspaceViewModel: ObservableObject {
             session.brush.customTipAssetID = nil
             session.brush.customTipImportedSourceInfo = nil
             session.brush.customTipMaskData = data
-            session.brush.customTipEnvelopeMaskData = makeEnvelopeMaskData(from: data)
+            session.brush.customTipEnvelopeMaskData = BrushTipMaskBuilder.makeEnvelopeMaskData(from: data)
         }
         discardPendingBrushTipDraft()
         notePrimaryBrushTipDefinitionChanged()
@@ -2255,7 +1870,7 @@ final class WorkspaceViewModel: ObservableObject {
             session.brush.customTipAssetID = draft.assetID
             session.brush.customTipImportedSourceInfo = draft.sourceInfo
             session.brush.customTipMaskData = draft.maskData
-            session.brush.customTipEnvelopeMaskData = makeEnvelopeMaskData(from: draft.maskData)
+            session.brush.customTipEnvelopeMaskData = BrushTipMaskBuilder.makeEnvelopeMaskData(from: draft.maskData)
         }
         discardPendingBrushTipDraft()
         notePrimaryBrushTipDefinitionChanged()
@@ -2267,222 +1882,6 @@ final class WorkspaceViewModel: ObservableObject {
             : "已应用新笔尖并切换到画笔"
         showStatus(.init(kind: .success, message: message))
         return true
-    }
-
-    func setCompoundBrushEnabled(_ enabled: Bool) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.setCompoundBrushEnabledUsingArtistDefault(enabled)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundBrushMode(_ mode: CompoundBrushMode) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.compoundBrush.mode = mode
-        }
-        refreshToolSessionOnly()
-    }
-
-    func restoreCompoundBrushEditingSnapshot(_ brush: BrushSettings) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush = brush
-        }
-        StageOneBrushPreviewRasterizer.resetCache()
-        refreshToolSessionOnly()
-    }
-
-    func copyCompoundPrimaryTipToSecondary() {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.copyPrimaryTipToCompoundSecondary()
-        }
-        StageOneBrushPreviewRasterizer.resetCache()
-        refreshToolSessionOnly()
-    }
-
-    func copyCompoundSecondaryTipToPrimary() {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.copyCompoundSecondaryTipToPrimary()
-        }
-        StageOneBrushPreviewRasterizer.resetCache()
-        refreshToolSessionOnly()
-    }
-
-    func swapCompoundPrimaryAndSecondaryTips() {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.swapCompoundPrimaryAndSecondaryTips()
-        }
-        StageOneBrushPreviewRasterizer.resetCache()
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundSecondaryTipShape(_ tipShape: BrushTipShape) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.compoundBrush.secondary.tipShape = tipShape
-            if tipShape != .customRound {
-                session.brush.compoundBrush.secondary.sourceSemantic = .procedural
-                session.brush.compoundBrush.secondary.tipAssetID = nil
-                session.brush.compoundBrush.secondary.importedSourceInfo = nil
-                session.brush.compoundBrush.secondary.customTipMaskData = nil
-            }
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundSecondaryTipSoftness(_ softness: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.compoundBrush.secondary.softness = min(max(softness, 0), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundSecondaryTipRoundness(_ roundness: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.compoundBrush.secondary.roundness = min(max(roundness, 0.25), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundSecondaryTipAngleDegrees(_ angle: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            var normalized = angle.truncatingRemainder(dividingBy: 180)
-            if normalized < 0 {
-                normalized += 180
-            }
-            session.brush.compoundBrush.secondary.angleDegrees = normalized
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundSecondaryFollowsStrokeDirection(_ value: Bool) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.compoundBrush.secondary.followsStrokeDirection = value
-        }
-        refreshToolSessionOnly()
-    }
-
-    func updateCompoundSecondaryTipMask(_ data: Data?) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.compoundBrush.secondary.tipShape = .customRound
-            session.brush.compoundBrush.secondary.sourceSemantic = data == nil ? .procedural : .customMask
-            session.brush.compoundBrush.secondary.tipAssetID = nil
-            session.brush.compoundBrush.secondary.importedSourceInfo = nil
-            session.brush.compoundBrush.secondary.customTipMaskData = data
-        }
-        refreshToolSessionOnly()
-    }
-
-    func clearCompoundSecondaryTipMask() {
-        updateCompoundSecondaryTipMask(nil)
-    }
-
-    func setCompoundSecondarySize(_ size: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.compoundBrush.secondary.size = min(max(size, 1), 512)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundSecondaryUsesRelativeSize(_ usesRelativeSize: Bool) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            let primarySize = max(session.brush.size, 1)
-            let resolvedCurrentSize = session.brush.compoundBrush.secondary.resolvedBaseSize(for: primarySize)
-            session.brush.compoundBrush.secondary.sizeMode = usesRelativeSize ? .relativeToPrimary : .absolutePixels
-            if usesRelativeSize {
-                session.brush.compoundBrush.secondary.relativeSizeRatio = min(max(resolvedCurrentSize / primarySize, 0.05), 4.0)
-            } else {
-                session.brush.compoundBrush.secondary.size = min(max(resolvedCurrentSize, 1), 512)
-            }
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundSecondaryRelativeSizeRatio(_ ratio: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.compoundBrush.secondary.relativeSizeRatio = min(max(ratio, 0.05), 4.0)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundSecondarySpacingPercent(_ percent: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.compoundBrush.secondary.spacingPercent = min(max(percent, 1), 400)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundSecondaryPressureSizeAmount(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.compoundBrush.secondary.pressureSizeAmount = min(max(amount, 0), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundSecondaryPressureOpacityAmount(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.compoundBrush.secondary.pressureOpacityAmount = min(max(amount, 0), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundSecondaryTileRandomRotation(_ amount: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.compoundBrush.secondary.tileRandomRotation = min(max(amount, 0), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundSecondarySizeCurve(low: Float, mid: Float, high: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.compoundBrush.secondary.sizeCurveLow = min(max(low, 0), 0.85)
-            session.brush.compoundBrush.secondary.sizeCurveMid = min(max(mid, session.brush.compoundBrush.secondary.sizeCurveLow), 0.95)
-            session.brush.compoundBrush.secondary.sizeCurveHigh = min(max(high, session.brush.compoundBrush.secondary.sizeCurveMid), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundSecondaryOpacityCurve(low: Float, mid: Float, high: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.compoundBrush.secondary.opacityCurveLow = min(max(low, 0), 0.85)
-            session.brush.compoundBrush.secondary.opacityCurveMid = min(max(mid, session.brush.compoundBrush.secondary.opacityCurveLow), 0.95)
-            session.brush.compoundBrush.secondary.opacityCurveHigh = min(max(high, session.brush.compoundBrush.secondary.opacityCurveMid), 1)
-            session.brush.compoundBrush.secondary.opacityPressureCurve = nil
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundPrimaryMixAtLowPressure(_ value: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.compoundBrush.pressureMix.primaryAtLowPressure = min(max(value, 0), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundPrimaryMixAtMidPressure(_ value: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.compoundBrush.pressureMix.primaryAtMidPressure = min(max(value, 0), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundPrimaryMixAtHighPressure(_ value: Float) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            session.brush.compoundBrush.pressureMix.primaryAtHighPressure = min(max(value, 0), 1)
-        }
-        refreshToolSessionOnly()
-    }
-
-    func setCompoundPressureMix(_ settings: CompoundPressureMixSettings) {
-        bootstrap.workspaceStore.updateToolSession { session in
-            let low = min(max(settings.primaryAtLowPressure, 0), 1)
-            let mid = min(max(settings.primaryAtMidPressure, 0), 1)
-            let high = min(max(settings.primaryAtHighPressure, 0), 1)
-            session.brush.compoundBrush.pressureMix = CompoundPressureMixSettings(
-                primaryAtLowPressure: low,
-                primaryAtMidPressure: mid,
-                primaryAtHighPressure: high
-            )
-        }
-        refreshToolSessionOnly()
     }
 
     func setBrushTipCanvasFocused(_ focused: Bool) {
@@ -2602,7 +2001,7 @@ final class WorkspaceViewModel: ObservableObject {
         from image: NSImage,
         options: BrushTipImageImportOptions
     ) -> Data? {
-        makeBrushTipMaskPair(from: image, options: options)?.detail
+        BrushTipMaskBuilder.makeBrushTipMaskPair(from: image, options: options)?.detail
     }
 
     @discardableResult
@@ -2611,7 +2010,7 @@ final class WorkspaceViewModel: ObservableObject {
         sourceDescription: String,
         options: BrushTipImageImportOptions
     ) -> Bool {
-        guard let maskPair = makeBrushTipMaskPair(from: image, options: options) else {
+        guard let maskPair = BrushTipMaskBuilder.makeBrushTipMaskPair(from: image, options: options) else {
             showStatus(.init(kind: .error, message: "当前设置无法生成有效笔尖"))
             return false
         }
@@ -2726,59 +2125,6 @@ final class WorkspaceViewModel: ObservableObject {
         let envelopeMaskData: Data
     }
 
-    private func makeBrushTipMaskData(from image: NSImage) -> Data? {
-        makeBrushTipMaskPair(from: image)?.detail
-    }
-
-    private func makeBrushTipMaskPair(from image: NSImage) -> (detail: Data, envelope: Data)? {
-        makeBrushTipMaskPair(from: image, options: BrushTipImageImportOptions())
-    }
-
-    private func makeBrushTipMaskPair(
-        from image: NSImage,
-        options: BrushTipImageImportOptions
-    ) -> (detail: Data, envelope: Data)? {
-        guard
-            let source = extractedMaskBytes(from: image, options: options)
-        else {
-            return nil
-        }
-
-        let cropped: (bytes: [UInt8], width: Int, height: Int)
-        if options.cropsToContent,
-           let detectedBounds = contentBoundsIgnoringThinGuides(
-               mask: source.bytes,
-               width: source.width,
-               height: source.height
-           ) {
-            let expandedBounds = detectedBounds.insetBy(
-                dx: -CGFloat(Self.brushTipCanonicalPadding),
-                dy: -CGFloat(Self.brushTipCanonicalPadding)
-            )
-            cropped = cropMaskBytes(
-                source.bytes,
-                width: source.width,
-                height: source.height,
-                bounds: expandedBounds
-            )
-        } else {
-            cropped = source
-        }
-
-        guard let detail = resampledSquareMaskData(
-            from: cropped.bytes,
-            width: cropped.width,
-            height: cropped.height,
-            targetResolution: Self.brushTipMaskResolution
-        ) else {
-            return nil
-        }
-        guard let envelope = makeEnvelopeMaskData(from: detail) else {
-            return nil
-        }
-        return (detail: detail, envelope: envelope)
-    }
-
     private func resolvedToolSessionForCanvasStrokes() -> ToolSessionState {
         return bootstrap.workspaceStore.state.toolSession
     }
@@ -2843,32 +2189,11 @@ final class WorkspaceViewModel: ObservableObject {
             return nil
         }
 
-        let key = WholeLayerInteractionBoundsKey(
+        let key = LayerInteractionBoundsCache.Key(
             surfaceID: surfaceID,
             canvasContentRevision: canvasContentRevision
         )
-        if wholeLayerInteractionBoundsCacheKey == key,
-           case .ready(let bounds) = wholeLayerInteractionBoundsCacheEntry {
-            return bounds
-        }
-
-        guard let texture = layerSurfaceStore.readTexture(for: surfaceID),
-              let detected = try? bootstrap.layerContentBoundsDetector.detect(
-                texture: texture,
-                commandQueue: bootstrap.metalContext.commandQueue
-              ) else {
-            return nil
-        }
-
-        let entry = Self.wholeLayerInteractionBounds(from: detected)
-        wholeLayerInteractionBoundsCacheKey = key
-        wholeLayerInteractionBoundsCacheEntry = entry
-        switch entry {
-        case .ready(let bounds):
-            return bounds
-        case .empty:
-            return nil
-        }
+        return resolveLayerBounds(key)?.rect
     }
 
     func activeEditableLayerEffectBoundsForCurveAdjustment() -> CanvasRect? {
@@ -2931,368 +2256,6 @@ final class WorkspaceViewModel: ObservableObject {
         canRedoBrushTipDraft = brushTipDraftHistory.canRedo
     }
 
-    private func extractedMaskBytes(
-        from image: NSImage,
-        options: BrushTipImageImportOptions = BrushTipImageImportOptions()
-    ) -> (bytes: [UInt8], width: Int, height: Int)? {
-        guard
-            let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
-            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
-        else {
-            return nil
-        }
-
-        let width = max(cgImage.width, 1)
-        let height = max(cgImage.height, 1)
-        let bytesPerPixel = 4
-        let bytesPerRow = width * bytesPerPixel
-        var rgba = [UInt8](repeating: 0, count: width * height * bytesPerPixel)
-
-        guard let context = CGContext(
-            data: &rgba,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: bytesPerRow,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return nil
-        }
-
-        context.clear(CGRect(x: 0, y: 0, width: width, height: height))
-        context.interpolationQuality = .high
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-
-        var darknessMask = [UInt8](repeating: 0, count: width * height)
-        var alphaMask = [UInt8](repeating: 0, count: width * height)
-        var darknessMass = 0.0
-        var alphaMass = 0.0
-        var hasMeaningfulTransparency = false
-        for index in 0..<(width * height) {
-            let offset = index * bytesPerPixel
-            let red = Double(rgba[offset])
-            let green = Double(rgba[offset + 1])
-            let blue = Double(rgba[offset + 2])
-            let alpha = Double(rgba[offset + 3]) / 255.0
-            let luminance = (0.299 * red) + (0.587 * green) + (0.114 * blue)
-            let darkness = (255.0 - luminance) * alpha
-            let darknessByte = UInt8(clamping: Int(darkness.rounded()))
-            let alphaByte = rgba[offset + 3]
-            darknessMask[index] = darknessByte
-            alphaMask[index] = alphaByte
-            darknessMass += Double(darknessByte)
-            alphaMass += Double(alphaByte)
-            hasMeaningfulTransparency = hasMeaningfulTransparency || alphaByte < 250
-        }
-
-        let interpretation: BrushTipImageInterpretation
-        switch options.interpretation {
-        case .automatic:
-            interpretation = hasMeaningfulTransparency && darknessMass < alphaMass * 0.35
-                ? .alpha
-                : .luminance
-        case .luminance, .alpha:
-            interpretation = options.interpretation
-        }
-
-        var mask = interpretation == .alpha ? alphaMask : darknessMask
-        if options.isInverted {
-            for index in mask.indices {
-                let alpha = alphaMask[index]
-                if interpretation == .luminance {
-                    mask[index] = UInt8(clamping: max(0, Int(alpha) - Int(mask[index])))
-                } else {
-                    mask[index] = 255 - mask[index]
-                }
-            }
-        }
-        if options.usesThreshold {
-            let threshold = UInt8(clamping: Int((min(max(options.threshold, 0), 1) * 255).rounded()))
-            for index in mask.indices {
-                mask[index] = mask[index] >= threshold ? 255 : 0
-            }
-        }
-
-        return (mask, width, height)
-    }
-
-    private func extractedMaskBytes(from snapshot: LayerTextureSnapshot) -> (bytes: [UInt8], width: Int, height: Int)? {
-        guard let snapshot = try? snapshot.converted(to: .premultipliedBGRA8SRGB) else { return nil }
-        let width = snapshot.width
-        let height = snapshot.height
-        guard
-            width > 0,
-            height > 0,
-            snapshot.bytesPerRow >= width * 4,
-            snapshot.pixelData.count >= snapshot.bytesPerRow * height
-        else {
-            return nil
-        }
-
-        var mask = [UInt8](repeating: 0, count: width * height)
-        snapshot.pixelData.withUnsafeBytes { rawBuffer in
-            let bytes = rawBuffer.bindMemory(to: UInt8.self)
-            for y in 0..<height {
-                let rowOffset = y * snapshot.bytesPerRow
-                let maskRowOffset = y * width
-                for x in 0..<width {
-                    let offset = rowOffset + (x * 4)
-                    let blue = Double(bytes[offset])
-                    let green = Double(bytes[offset + 1])
-                    let red = Double(bytes[offset + 2])
-                    let alpha = Double(bytes[offset + 3]) / 255.0
-                    let luminance = (0.299 * red) + (0.587 * green) + (0.114 * blue)
-                    let darkness = (255.0 - luminance) * alpha
-                    mask[maskRowOffset + x] = UInt8(clamping: Int(darkness.rounded()))
-                }
-            }
-        }
-
-        return (mask, width, height)
-    }
-
-    private func contentBoundsIgnoringThinGuides(
-        mask: [UInt8],
-        width: Int,
-        height: Int
-    ) -> CGRect? {
-        guard
-            width > 0,
-            height > 0,
-            mask.count == width * height
-        else {
-            return nil
-        }
-
-        var rowMass = [Double](repeating: 0, count: height)
-        var colMass = [Double](repeating: 0, count: width)
-
-        for y in 0..<height {
-            let rowOffset = y * width
-            for x in 0..<width {
-                let value = Double(mask[rowOffset + x])
-                rowMass[y] += value
-                colMass[x] += value
-            }
-        }
-
-        guard
-            let maxRowMass = rowMass.max(), maxRowMass > 0,
-            let maxColMass = colMass.max(), maxColMass > 0
-        else {
-            return nil
-        }
-
-        let rowThreshold = maxRowMass * Self.brushTipGuideMassThresholdFraction
-        let colThreshold = maxColMass * Self.brushTipGuideMassThresholdFraction
-
-        guard
-            let rowRange = dominantMassRun(in: rowMass, threshold: rowThreshold),
-            let colRange = dominantMassRun(in: colMass, threshold: colThreshold)
-        else {
-            return nil
-        }
-
-        return CGRect(
-            x: colRange.lowerBound,
-            y: rowRange.lowerBound,
-            width: colRange.upperBound - colRange.lowerBound + 1,
-            height: rowRange.upperBound - rowRange.lowerBound + 1
-        )
-    }
-
-    private func dominantMassRun(in masses: [Double], threshold: Double) -> ClosedRange<Int>? {
-        var bestRange: ClosedRange<Int>?
-        var bestLength = 0
-        var bestMass = 0.0
-        var index = 0
-
-        while index < masses.count {
-            guard masses[index] > threshold else {
-                index += 1
-                continue
-            }
-
-            let start = index
-            var totalMass = 0.0
-            while index < masses.count, masses[index] > threshold {
-                totalMass += masses[index]
-                index += 1
-            }
-
-            let end = index - 1
-            let length = end - start + 1
-            if length > bestLength || (length == bestLength && totalMass > bestMass) {
-                bestRange = start...end
-                bestLength = length
-                bestMass = totalMass
-            }
-        }
-
-        return bestRange
-    }
-
-    private func cropMaskBytes(
-        _ bytes: [UInt8],
-        width: Int,
-        height: Int,
-        bounds: CGRect
-    ) -> (bytes: [UInt8], width: Int, height: Int) {
-        guard width > 0, height > 0 else {
-            return (bytes, width, height)
-        }
-
-        let minX = max(0, Int(floor(bounds.minX)))
-        let minY = max(0, Int(floor(bounds.minY)))
-        let maxX = min(width - 1, Int(ceil(bounds.maxX)) - 1)
-        let maxY = min(height - 1, Int(ceil(bounds.maxY)) - 1)
-        guard maxX >= minX, maxY >= minY else {
-            return (bytes, width, height)
-        }
-        let croppedWidth = maxX - minX + 1
-        let croppedHeight = maxY - minY + 1
-        var cropped = [UInt8](repeating: 0, count: croppedWidth * croppedHeight)
-
-        for y in 0..<croppedHeight {
-            let sourceOffset = (minY + y) * width
-            let destinationOffset = y * croppedWidth
-            for x in 0..<croppedWidth {
-                cropped[destinationOffset + x] = bytes[sourceOffset + minX + x]
-            }
-        }
-
-        return (cropped, croppedWidth, croppedHeight)
-    }
-
-    private func resampledSquareMaskData(
-        from bytes: [UInt8],
-        width: Int,
-        height: Int,
-        targetResolution: Int
-    ) -> Data? {
-        guard width > 0, height > 0, targetResolution > 0 else {
-            return nil
-        }
-
-        guard
-            let colorSpace = CGColorSpace(name: CGColorSpace.genericGrayGamma2_2),
-            let provider = CGDataProvider(data: Data(bytes) as CFData),
-            let sourceImage = CGImage(
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bitsPerPixel: 8,
-                bytesPerRow: width,
-                space: colorSpace,
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
-                provider: provider,
-                decode: nil,
-                shouldInterpolate: true,
-                intent: .defaultIntent
-            )
-        else {
-            return nil
-        }
-
-        let scale = min(Double(targetResolution) / Double(width), Double(targetResolution) / Double(height))
-        let drawWidth = max(1, min(targetResolution, Int(round(Double(width) * scale))))
-        let drawHeight = max(1, min(targetResolution, Int(round(Double(height) * scale))))
-        let offsetX = (targetResolution - drawWidth) / 2
-        let offsetY = (targetResolution - drawHeight) / 2
-        var destination = [UInt8](repeating: 0, count: targetResolution * targetResolution)
-
-        guard let context = CGContext(
-            data: &destination,
-            width: targetResolution,
-            height: targetResolution,
-            bitsPerComponent: 8,
-            bytesPerRow: targetResolution,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ) else {
-            return nil
-        }
-
-        context.setFillColor(gray: 0, alpha: 1)
-        context.fill(CGRect(x: 0, y: 0, width: targetResolution, height: targetResolution))
-        context.interpolationQuality = .high
-        context.draw(
-            sourceImage,
-            in: CGRect(x: offsetX, y: offsetY, width: drawWidth, height: drawHeight)
-        )
-
-        return Data(destination)
-    }
-
-    private func makeEnvelopeMaskData(from detailMaskData: Data?) -> Data? {
-        guard let detailMaskData else { return nil }
-        let resolution = Self.brushTipMaskResolution
-        let detailBytes = [UInt8](detailMaskData)
-        guard detailBytes.count == resolution * resolution else {
-            return nil
-        }
-
-        var binary = detailBytes.map { $0 > Self.brushTipMaskThreshold ? UInt8(255) : 0 }
-        for _ in 0..<Self.brushTipEnvelopeDilationPasses {
-            binary = dilatedMask(binary, resolution: resolution)
-        }
-        for _ in 0..<Self.brushTipEnvelopeErosionPasses {
-            binary = erodedMask(binary, resolution: resolution)
-        }
-        return Data(boxBlurredMask(binary, resolution: resolution))
-    }
-
-    private func dilatedMask(_ bytes: [UInt8], resolution: Int) -> [UInt8] {
-        var result = [UInt8](repeating: 0, count: bytes.count)
-        for y in 0..<resolution {
-            for x in 0..<resolution {
-                var value: UInt8 = 0
-                for sampleY in max(0, y - 1)...min(resolution - 1, y + 1) {
-                    for sampleX in max(0, x - 1)...min(resolution - 1, x + 1) {
-                        value = max(value, bytes[(sampleY * resolution) + sampleX])
-                    }
-                }
-                result[(y * resolution) + x] = value
-            }
-        }
-        return result
-    }
-
-    private func erodedMask(_ bytes: [UInt8], resolution: Int) -> [UInt8] {
-        var result = [UInt8](repeating: 0, count: bytes.count)
-        for y in 0..<resolution {
-            for x in 0..<resolution {
-                var value: UInt8 = 255
-                for sampleY in max(0, y - 1)...min(resolution - 1, y + 1) {
-                    for sampleX in max(0, x - 1)...min(resolution - 1, x + 1) {
-                        value = min(value, bytes[(sampleY * resolution) + sampleX])
-                    }
-                }
-                result[(y * resolution) + x] = value
-            }
-        }
-        return result
-    }
-
-    private func boxBlurredMask(_ bytes: [UInt8], resolution: Int) -> [UInt8] {
-        var result = [UInt8](repeating: 0, count: bytes.count)
-        for y in 0..<resolution {
-            for x in 0..<resolution {
-                var total = 0
-                var count = 0
-                for sampleY in max(0, y - 1)...min(resolution - 1, y + 1) {
-                    for sampleX in max(0, x - 1)...min(resolution - 1, x + 1) {
-                        total += Int(bytes[(sampleY * resolution) + sampleX])
-                        count += 1
-                    }
-                }
-                result[(y * resolution) + x] = UInt8(clamping: Int(round(Double(total) / Double(max(count, 1)))))
-            }
-        }
-        return result
-    }
-
     private func canonicalMaskFingerprint(_ maskData: Data) -> BrushTipImageAssetID {
         BrushTipImageAssetID(maskData: maskData)
     }
@@ -3325,7 +2288,7 @@ final class WorkspaceViewModel: ObservableObject {
         from image: NSImage,
         sourceDescription: String
     ) -> ImportedTipPayload? {
-        guard let maskPair = makeBrushTipMaskPair(from: image) else {
+        guard let maskPair = BrushTipMaskBuilder.makeBrushTipMaskPair(from: image) else {
             return nil
         }
         let importedSourceInfo = makeImportedTipSourceInfo(from: image, sourceDescription: sourceDescription)
@@ -3369,7 +2332,7 @@ final class WorkspaceViewModel: ObservableObject {
             session.brush.customTipAssetID = item.id
             session.brush.customTipImportedSourceInfo = item.sourceInfo
             session.brush.customTipMaskData = maskData
-            session.brush.customTipEnvelopeMaskData = makeEnvelopeMaskData(from: maskData)
+            session.brush.customTipEnvelopeMaskData = BrushTipMaskBuilder.makeEnvelopeMaskData(from: maskData)
         }
         discardPendingBrushTipDraft()
         notePrimaryBrushTipDefinitionChanged()
@@ -3395,7 +2358,7 @@ final class WorkspaceViewModel: ObservableObject {
         brush.customTipAssetID = item.id
         brush.customTipImportedSourceInfo = item.sourceInfo
         brush.customTipMaskData = maskData
-        brush.customTipEnvelopeMaskData = makeEnvelopeMaskData(from: maskData)
+        brush.customTipEnvelopeMaskData = BrushTipMaskBuilder.makeEnvelopeMaskData(from: maskData)
         return brush
     }
 
@@ -8565,7 +7528,7 @@ final class WorkspaceViewModel: ObservableObject {
             preferredDisplayShape: preferredShape
         )
         let previousCommittedShape = workspace.selection.committedShape?.clamped(to: canvasSize)
-        let nextCommittedShape = committedSelectionShape(
+        let nextCommittedShape = SelectionInputShape.commit(
             input: input,
             canvasSize: canvasSize,
             mode: combineMode,
@@ -8976,7 +7939,7 @@ final class WorkspaceViewModel: ObservableObject {
             activeRasterizationTask = Task { [weak self] in
                 guard let self else { return }
                 let result = await Task.detached(priority: .userInitiated) {
-                    self.committedSelectionShape(
+                    SelectionInputShape.commit(
                         input: SelectionInputShape(
                             polygonShapes: polygonShapes,
                             preferredDisplayShape: capturedPreferredShape
@@ -9072,7 +8035,7 @@ final class WorkspaceViewModel: ObservableObject {
         activeRasterizationTask = Task { [weak self] in
             guard let self else { return }
             let result = await Task.detached(priority: .userInitiated) {
-                self.committedSelectionShape(
+                SelectionInputShape.commit(
                     input: SelectionInputShape(
                         polygonShapes: polygonShapes,
                         preferredDisplayShape: capturedPreferredShape
@@ -10945,7 +9908,7 @@ final class WorkspaceViewModel: ObservableObject {
         )
     }
 
-    private func wholeLayerInteractionBoundsKey(for state: WorkspaceState) -> WholeLayerInteractionBoundsKey? {
+    private func wholeLayerInteractionBoundsKey(for state: WorkspaceState) -> LayerInteractionBoundsCache.Key? {
         guard state.toolSession.activeTool == .freeTransform else { return nil }
         guard state.selection.committedShape == nil else { return nil }
         guard
@@ -10954,161 +9917,54 @@ final class WorkspaceViewModel: ObservableObject {
         else {
             return nil
         }
-        return WholeLayerInteractionBoundsKey(
+        return LayerInteractionBoundsCache.Key(
             surfaceID: surfaceID,
             canvasContentRevision: canvasContentRevision
         )
     }
 
     private func currentWholeLayerInteractionBounds(for state: WorkspaceState) -> CanvasRect? {
-        guard let key = wholeLayerInteractionBoundsKey(for: state) else {
-            return nil
-        }
-        guard wholeLayerInteractionBoundsCacheKey == key else {
-            return nil
-        }
-        guard case .ready(let bounds) = wholeLayerInteractionBoundsCacheEntry else {
-            return nil
-        }
-        return bounds
+        wholeLayerInteractionBoundsKey(for: state).flatMap { interactionBounds.result(for: $0)?.rect }
+    }
+
+    private func boundsScan(for key: LayerInteractionBoundsCache.Key) -> (@Sendable () throws -> LayerContentBoundsResult)? {
+        guard let texture = layerSurfaceStore.readTexture(for: key.surfaceID) else { return nil }
+        let detector = bootstrap.layerContentBoundsDetector
+        let queue = bootstrap.metalContext.commandQueue
+        return { try detector.detect(texture: texture, commandQueue: queue) }
+    }
+
+    private func resolveLayerBounds(_ key: LayerInteractionBoundsCache.Key) -> LayerContentBoundsResult? {
+        if let known = interactionBounds.result(for: key) { return known }
+        guard let scan = boundsScan(for: key) else { return nil }
+        return interactionBounds.resolve(key, scan: scan)
     }
 
     private func scheduleWholeLayerInteractionBoundsRefreshIfNeeded(for state: WorkspaceState) {
         guard let key = wholeLayerInteractionBoundsKey(for: state) else {
-            wholeLayerInteractionBoundsTask?.cancel()
-            wholeLayerInteractionBoundsTask = nil
-            wholeLayerInteractionBoundsBuildingKey = nil
+            interactionBounds.cancel()
             logWholeLayerOverlayUsesInteractionBounds(false)
             return
         }
-
-        if wholeLayerInteractionBoundsCacheKey == key {
-            switch wholeLayerInteractionBoundsCacheEntry {
-            case .ready(let bounds):
-                transformLogger.debug(
-                    "[transform] wholeLayerContentBoundsReady=true rect=\(String(describing: bounds), privacy: .public)"
-                )
-                logWholeLayerOverlayUsesInteractionBounds(true)
-            case .empty:
-                transformLogger.debug("[transform] wholeLayerContentBoundsEmpty=true")
-                logWholeLayerOverlayUsesInteractionBounds(false)
-            case nil:
-                break
-            }
+        if let known = interactionBounds.result(for: key) {
+            logWholeLayerOverlayUsesInteractionBounds(known.rect != nil)
             return
         }
-
-        if wholeLayerInteractionBoundsBuildingKey == key {
-            return
-        }
-
-        guard
-            let texture = bootstrap.layerSurfaceStore.readTexture(for: key.surfaceID)
-        else {
-            return
-        }
-
-        wholeLayerInteractionBoundsTask?.cancel()
-        wholeLayerInteractionBoundsTask = nil
-        wholeLayerInteractionBoundsBuildingKey = key
-
-        final class TextureBox: @unchecked Sendable {
-            let texture: MTLTexture
-            init(_ texture: MTLTexture) { self.texture = texture }
-        }
-        final class DetectorBox: @unchecked Sendable {
-            let detector: LayerContentBoundsDetector
-            init(_ detector: LayerContentBoundsDetector) { self.detector = detector }
-        }
-        final class CommandQueueBox: @unchecked Sendable {
-            let commandQueue: MTLCommandQueue
-            init(_ commandQueue: MTLCommandQueue) { self.commandQueue = commandQueue }
-        }
-
-        let textureBox = TextureBox(texture)
-        let detectorBox = DetectorBox(bootstrap.layerContentBoundsDetector)
-        let commandQueueBox = CommandQueueBox(bootstrap.metalContext.commandQueue)
-        let task = Task.detached(priority: .utility) { () -> WholeLayerInteractionBoundsCacheEntry? in
-            guard let result = try? detectorBox.detector.detect(
-                texture: textureBox.texture,
-                commandQueue: commandQueueBox.commandQueue
-            ) else {
-                return nil
-            }
-            return Self.wholeLayerInteractionBounds(from: result)
-        }
-        wholeLayerInteractionBoundsTask = task
-
-        Task { @MainActor [weak self] in
+        guard let scan = boundsScan(for: key) else { return }
+        interactionBounds.schedule(key, scan: scan, isCurrent: { [weak self] in
+            guard let self else { return false }
+            return self.wholeLayerInteractionBoundsKey(for: self.workspace) == key
+        }, completed: { [weak self] result in
             guard let self else { return }
-            let entry = await task.value
-            guard !Task.isCancelled else { return }
-            guard self.wholeLayerInteractionBoundsKey(for: self.workspace) == key else { return }
-            self.wholeLayerInteractionBoundsBuildingKey = nil
-            self.wholeLayerInteractionBoundsTask = nil
-            guard let entry else { return }
-            self.wholeLayerInteractionBoundsCacheKey = key
-            self.wholeLayerInteractionBoundsCacheEntry = entry
-            switch entry {
-            case .ready(let bounds):
-                self.transformLogger.debug(
-                    "[transform] wholeLayerContentBoundsReady=true rect=\(String(describing: bounds), privacy: .public)"
-                )
-                self.logWholeLayerOverlayUsesInteractionBounds(true)
-            case .empty:
-                self.transformLogger.debug("[transform] wholeLayerContentBoundsReady=false rect=nil")
-                self.transformLogger.debug("[transform] wholeLayerContentBoundsEmpty=true")
-                self.logWholeLayerOverlayUsesInteractionBounds(false)
-            }
+            self.logWholeLayerOverlayUsesInteractionBounds(result.rect != nil)
             self.sceneSnapshot = self.currentSceneSnapshot(for: self.workspace)
             self.syncSelectionOverlayProxy()
-        }
+        })
     }
 
     private func ensureWholeLayerInteractionBoundsAvailableIfNeeded(for state: WorkspaceState) {
-        guard let key = wholeLayerInteractionBoundsKey(for: state) else {
-            return
-        }
-        if wholeLayerInteractionBoundsCacheKey == key,
-           case .ready = wholeLayerInteractionBoundsCacheEntry {
-            return
-        }
-        guard let texture = bootstrap.layerSurfaceStore.readTexture(for: key.surfaceID),
-              let detected = try? bootstrap.layerContentBoundsDetector.detect(
-                texture: texture,
-                commandQueue: bootstrap.metalContext.commandQueue
-              ) else {
-            return
-        }
-
-        wholeLayerInteractionBoundsTask?.cancel()
-        wholeLayerInteractionBoundsTask = nil
-        wholeLayerInteractionBoundsBuildingKey = nil
-
-        let entry = Self.wholeLayerInteractionBounds(from: detected)
-        wholeLayerInteractionBoundsCacheKey = key
-        wholeLayerInteractionBoundsCacheEntry = entry
-        switch entry {
-        case .ready(let bounds):
-            transformLogger.debug(
-                "[transform] wholeLayerContentBoundsSyncReady=true rect=\(String(describing: bounds), privacy: .public)"
-            )
-            logWholeLayerOverlayUsesInteractionBounds(true)
-        case .empty:
-            transformLogger.debug("[transform] wholeLayerContentBoundsSyncReady=false rect=nil")
-            logWholeLayerOverlayUsesInteractionBounds(false)
-        }
-    }
-
-    nonisolated private static func wholeLayerInteractionBounds(
-        from result: LayerContentBoundsResult
-    ) -> WholeLayerInteractionBoundsCacheEntry {
-        switch result {
-        case .empty:
-            return .empty
-        case .bounds(let bounds):
-            return .ready(bounds)
-        }
+        guard let key = wholeLayerInteractionBoundsKey(for: state), let result = resolveLayerBounds(key) else { return }
+        logWholeLayerOverlayUsesInteractionBounds(result.rect != nil)
     }
 
     private func logWholeLayerOverlayUsesInteractionBounds(_ usesInteractionBounds: Bool) {
@@ -12056,7 +10912,7 @@ final class WorkspaceViewModel: ObservableObject {
         }
 
         if event.keyCode == 53, isHistoryNavigating {
-            if visibleHistoryPreviewOriginStateID != nil { cancelVisibleHistoryPreview() }
+            if historyPreviewOrigin != nil { cancelVisibleHistoryPreview() }
             else {
                 cancelPendingHistoryNavigation()
                 showStatus(.init(kind: .info, message: "已取消历史准备，保留当前画布"))
@@ -12614,7 +11470,7 @@ final class WorkspaceViewModel: ObservableObject {
 
     func applyStroke(samples: [CanvasStrokeSample]) {
         guard paintingBlocker == nil, selectionRefinementDraft == nil, textureAdjustmentSettings == nil else { return }
-        if !samples.isEmpty, isHistoryNavigating || visibleHistoryPreviewOriginStateID != nil { abandonHistoryPreviewForEditing() }
+        if !samples.isEmpty, isHistoryNavigating || historyPreviewOrigin != nil { abandonHistoryPreviewForEditing() }
         if !samples.isEmpty, generatorRequestID != nil { cancelActiveRasterizationTask() }
         if applyLayerMaskStrokeIfNeeded(samples: samples) {
             return
@@ -12668,9 +11524,10 @@ final class WorkspaceViewModel: ObservableObject {
             return
         }
 
-        if isGeneratorStrokeModeEnabled,
-           strokePayload.stroke.tool == .brush,
-           applyGeneratorStroke(samples: samples, layerID: strokePayload.layerID, baseStroke: strokePayload.stroke) {
+        if isGeneratorStrokeModeEnabled, strokePayload.stroke.tool == .brush {
+            generatorStrokeSession.apply(strokePayload.stroke, settings: workspace.generator) { stroke in
+                _ = bootstrap.strokeEngine.applyStroke(stroke, to: strokePayload.layerID)
+            }
             if recordsPaintingActivity, !isApplyingMirroredIdeationOperation {
                 drawingStatsController.recordPaintingActivity()
             }
@@ -12824,20 +11681,16 @@ final class WorkspaceViewModel: ObservableObject {
               !samples.isEmpty else {
             return false
         }
-        guard maskStrokeHistoryAccepted,
-              let maskTexture = bootstrap.layerSurfaceStore.maskTexture(for: layerID) else { return true }
+        guard maskStrokeHistoryAccepted else { return true }
         var continuousSamples = samples
         if let lastLayerMaskStrokeSample,
            continuousSamples.first != lastLayerMaskStrokeSample {
             continuousSamples.insert(lastLayerMaskStrokeSample, at: 0)
         }
-        _ = bootstrap.layerMaskStrokeRenderer.render(
-            samples: continuousSamples,
-            brush: workspace.toolSession.brush,
-            targetValue: resolvedLayerMaskStrokeTargetValue(),
-            into: maskTexture,
-            commandQueue: bootstrap.metalContext.commandQueue
-        )
+        bootstrap.layerSurfaceStore.editMask(for: layerID) { texture in
+            bootstrap.layerMaskStrokeRenderer.render(samples: continuousSamples, brush: workspace.toolSession.brush,
+                targetValue: resolvedLayerMaskStrokeTargetValue(), into: texture, commandQueue: bootstrap.metalContext.commandQueue)
+        }
         lastLayerMaskStrokeSample = samples.last
         canvasContentRevision &+= 1
         refreshCanvasContentOnly()
@@ -12859,17 +11712,6 @@ final class WorkspaceViewModel: ObservableObject {
         UInt32.random(in: 1...UInt32.max)
     }
 
-    private func derivedPaintVariationSeed(_ seed: UInt32, salt: UInt32) -> UInt32 {
-        var value = seed ^ (salt &* 0x9E37_79B9)
-        value ^= value >> 16
-        value &*= 0x7FEB_352D
-        value ^= value >> 15
-        value &*= 0x846C_A68B
-        value ^= value >> 16
-        return value == 0 ? (salt | 1) : value
-    }
-
-    @discardableResult
     func flushPendingBrushWork(into commandBuffer: MTLCommandBuffer) -> BrushFlushMetrics? {
         bootstrap.strokeEngine.flushPendingStrokePackets(into: commandBuffer)
     }
@@ -13023,16 +11865,14 @@ final class WorkspaceViewModel: ObservableObject {
 
     func prepareVisibleHistoryPresentation() {
         _ = flushBrushEditingBoundary(reason: "openVisibleHistory")
-        guard visibleHistoryPreviewOriginStateID == nil, !isHistoryNavigating else { return }
+        guard historyPreviewOrigin == nil, !isHistoryNavigating else { return }
         let currentCount = visibleHistoryTimeline.currentAppliedEntryCount
-        visibleHistoryPreviewOriginStateID = bootstrap.historyController.currentStateID
-        visibleHistoryPreviewOriginWasDirty = hasUnsavedChanges
-        visibleHistoryPreviewOriginSelection = workspace.selection
+        historyPreviewOrigin = .init(stateID: bootstrap.historyController.currentStateID, wasDirty: hasUnsavedChanges, selection: workspace.selection)
         visibleHistoryPreviewTargetCount = currentCount
     }
 
     func previewVisibleHistory(toAppliedEntryCount targetCount: Int) {
-        if visibleHistoryPreviewOriginStateID == nil {
+        if historyPreviewOrigin == nil {
             prepareVisibleHistoryPresentation()
         }
         guard let plan = visibleHistoryTimeline.navigationPlan(toAppliedEntryCount: targetCount) else {
@@ -13046,12 +11886,11 @@ final class WorkspaceViewModel: ObservableObject {
 
     func applyVisibleHistoryPreview() {
         guard !isHistoryNavigating else { return }
-        guard let origin = visibleHistoryPreviewOriginStateID else { return }
-        let changed = bootstrap.historyController.currentStateID != origin
-        visibleHistoryPreviewOriginStateID = nil
-        visibleHistoryPreviewOriginSelection = nil
+        guard let origin = historyPreviewOrigin else { return }
+        let changed = bootstrap.historyController.currentStateID != origin.stateID
+        historyPreviewOrigin = nil
         visibleHistoryPreviewTargetCount = nil
-        hasUnsavedChanges = changed ? true : visibleHistoryPreviewOriginWasDirty
+        hasUnsavedChanges = changed ? true : origin.wasDirty
         reconcileSavedHistoryPoint()
         showStatus(.init(
             kind: .info,
@@ -13061,8 +11900,8 @@ final class WorkspaceViewModel: ObservableObject {
 
     func cancelVisibleHistoryPreview() {
         cancelPendingHistoryNavigation()
-        guard let origin = visibleHistoryPreviewOriginStateID else { return }
-        guard let plan = bootstrap.historyController.navigationPlan(toStateID: origin) else {
+        guard let origin = historyPreviewOrigin else { return }
+        guard let plan = bootstrap.historyController.navigationPlan(toStateID: origin.stateID) else {
             abandonUnreachableHistoryPreview()
             return
         }
@@ -13087,21 +11926,15 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     private func finishCancellingVisibleHistoryPreview() {
-        guard visibleHistoryPreviewOriginStateID == bootstrap.historyController.currentStateID else {
+        guard let origin = historyPreviewOrigin, origin.stateID == bootstrap.historyController.currentStateID else {
             abandonUnreachableHistoryPreview()
             return
         }
-        let wasDirty = visibleHistoryPreviewOriginWasDirty
-        if let originSelection = visibleHistoryPreviewOriginSelection {
-            bootstrap.workspaceStore.updateSelection { selection in
-                selection = originSelection
-            }
-            refreshLightweight(reason: "visibleHistoryPreview.restoreSelection")
-        }
-        visibleHistoryPreviewOriginStateID = nil
-        visibleHistoryPreviewOriginSelection = nil
+        bootstrap.workspaceStore.updateSelection { $0 = origin.selection }
+        refreshLightweight(reason: "visibleHistoryPreview.restoreSelection")
+        historyPreviewOrigin = nil
         visibleHistoryPreviewTargetCount = nil
-        hasUnsavedChanges = wasDirty
+        hasUnsavedChanges = origin.wasDirty
         showStatus(.init(kind: .info, message: "已退出历史预览，画布已恢复"))
     }
 
@@ -13200,8 +12033,7 @@ final class WorkspaceViewModel: ObservableObject {
 
     private func abandonHistoryPreviewForEditing() {
         cancelPendingHistoryNavigation()
-        visibleHistoryPreviewOriginStateID = nil
-        visibleHistoryPreviewOriginSelection = nil
+        historyPreviewOrigin = nil
         visibleHistoryPreviewTargetCount = nil
         documentLifecycle.setDirty(true)
     }
@@ -13259,7 +12091,7 @@ final class WorkspaceViewModel: ObservableObject {
                     self.noteHistoryNavigationChangedContent()
                     expectedVersion = self.documentLifecycle.version
                     self.refresh()
-                    if self.visibleHistoryPreviewOriginStateID != nil {
+                    if self.historyPreviewOrigin != nil {
                         self.visibleHistoryPreviewTargetCount = self.visibleHistoryTimeline.currentAppliedEntryCount
                     }
                     await Task.yield()
@@ -14103,6 +12935,15 @@ final class WorkspaceViewModel: ObservableObject {
     // A true return means the request was accepted, not that data is on disk.
     // Only completion(true) permits a destructive document transition.
     func saveProject(asNewFile: Bool = false, completion: ((Bool) -> Void)? = nil) -> Bool {
+        requestProjectSave(asNewFile: asNewFile, compatibilityCopy: false, completion: completion)
+    }
+
+    @discardableResult
+    func exportCompatibleProjectCopy(completion: ((Bool) -> Void)? = nil) -> Bool {
+        requestProjectSave(asNewFile: true, compatibilityCopy: true, completion: completion)
+    }
+
+    private func requestProjectSave(asNewFile: Bool, compatibilityCopy: Bool, completion: ((Bool) -> Void)?) -> Bool {
         guard !isProjectSaving, !documentLifecycle.isChoosingSaveLocation else {
             showStatus(.init(kind: .info, message: "正在选择保存位置或保存工程，请稍候"))
             completion?(false)
@@ -14128,7 +12969,7 @@ final class WorkspaceViewModel: ObservableObject {
         } else {
             documentLifecycle.isChoosingSaveLocation = true
             let generation = documentRenderGeneration
-            bootstrap.filePanelService.presentProjectSavePanel(defaultName: workspace.document.metadata.name + (asNewFile ? "-副本" : "")) { [weak self] url in
+            bootstrap.filePanelService.presentProjectSavePanel(defaultName: workspace.document.metadata.name + (compatibilityCopy ? "-兼容副本" : asNewFile ? "-副本" : "")) { [weak self] url in
                 guard let self else { completion?(false); return }
                 self.documentLifecycle.isChoosingSaveLocation = false
                 guard self.documentRenderGeneration == generation else { completion?(false); return }
@@ -14137,32 +12978,46 @@ final class WorkspaceViewModel: ObservableObject {
                     completion?(false)
                     return
                 }
-                self.startProjectSave(to: url, completion: completion)
+                self.startProjectSave(to: url, compatibilityCopy: compatibilityCopy, completion: completion)
             }
         }
         return true
     }
 
-    private func startProjectSave(to url: URL, completion: ((Bool) -> Void)?) {
+    private func startProjectSave(to url: URL, compatibilityCopy: Bool = false, completion: ((Bool) -> Void)?) {
         let registry = bootstrap.documentFiles
         let claim: UUID
         let revision: ProjectFileRevision
         do {
+            if compatibilityCopy, let source = currentProjectURL, ProjectFileAccess.sameFile(source, url) {
+                throw CanvasResourceError(message: "兼容副本需要单独的文件名")
+            }
             revision = try currentProjectURL.map { ProjectFileAccess.sameFile($0, url) } == true
                 ? (savedFileRevision ?? ProjectFileRevision.read(url)) : ProjectFileRevision.read(url)
             claim = try registry.claim(url, for: self)
         } catch {
             showStatus(.init(kind: .error, message: error.localizedDescription)); completion?(false); return
         }
-        guard var prepared = prepareProjectSave(to: url) else { registry.release(claim); completion?(false); return }
+        guard var prepared = prepareProjectSave(to: url, compatibilityCopy: compatibilityCopy) else { registry.release(claim); completion?(false); return }
         prepared.expectedFileRevision = revision
         let request = prepared
         showStatus(.init(kind: .info, message: "正在保存工程：\(request.url.lastPathComponent)"))
         let accepted = projectSaveCoordinator.start(request) { [weak self] result in
             defer { registry.release(claim) }
             guard let self else { completion?(false); return }
-            let savedCurrentRevision = self.finishProjectSave(request, result: result)
-            completion?(savedCurrentRevision)
+            if compatibilityCopy {
+                switch result {
+                case .success:
+                    self.showStatus(.init(kind: .success, message: "已导出兼容工程副本：" + url.lastPathComponent))
+                    completion?(true)
+                case .failure(let error):
+                    self.showStatus(.init(kind: .error, message: error.localizedDescription))
+                    completion?(false)
+                }
+            } else {
+                let saved = self.finishProjectSave(request, result: result)
+                completion?(saved)
+            }
         }
         if !accepted { registry.release(claim); completion?(false) }
     }
@@ -14318,7 +13173,7 @@ final class WorkspaceViewModel: ObservableObject {
         return overflow ? Int.max : value
     }
 
-    private func prepareProjectSave(to url: URL) -> ProjectSaveRequest? {
+    private func prepareProjectSave(to url: URL, compatibilityCopy: Bool) -> ProjectSaveRequest? {
         refreshProcessResourceUsage()
         let audit = PerformanceAuditStore.shared
         let recording = audit.isRecordingEnabled
@@ -14358,16 +13213,17 @@ final class WorkspaceViewModel: ObservableObject {
             var capture = try bootstrap.persistenceController.enqueueProjectCapture(
                 referenceImages: try projectReferenceImagePayloads(),
                 savedSnapshots: persistentSavedSnapshotPayloads(),
-                previewTexture: previewTexture
+                previewTexture: previewTexture, formalDestination: compatibilityCopy ? nil : url
             )
             if isSimplePainting { capture.workspace.toolSession = workspaceForNewDocumentSession.toolSession }
             // The live document name/path change only after the archive is safely written.
             capture.workspace.document.metadata.name = savedDocumentName
-            pendingSaveHistoryPoint = captureSavedHistoryPoint()
             return ProjectSaveRequest(
                 url: url,
                 capture: capture,
                 savedDocumentName: savedDocumentName,
+                historyPoint: compatibilityCopy ? nil : captureSavedHistoryPoint(),
+                recordsVersionBackup: !compatibilityCopy,
                 editRevision: documentEditRevision,
                 documentGeneration: documentRenderGeneration
             )
@@ -14383,8 +13239,6 @@ final class WorkspaceViewModel: ObservableObject {
     ) -> Bool {
         defer { refreshProcessResourceUsage() }
         guard prepared.documentGeneration == documentRenderGeneration else { return false }
-        let capturedPoint = pendingSaveHistoryPoint
-        pendingSaveHistoryPoint = nil
         do {
             let outcome = try result.get()
             projectAccess.record(prepared.url)
@@ -14403,13 +13257,10 @@ final class WorkspaceViewModel: ObservableObject {
                         thumbnailApplied = bootstrap.filePanelService.applyProjectThumbnail(previewPNGData, to: coordinated)
                         return try ProjectFileRevision.read(coordinated)
                     }
+                    bootstrap.persistenceController.didWriteFinderThumbnail(previous: outcome.fileRevision, current: savedFileRevision)
                 } catch { thumbnailApplied = false }
             }
-            if let capturedPoint {
-                savedHistoryPoint = capturedPoint
-                savedHistoryEntryID = capturedPoint.entryID
-                savedHistoryWasInitial = capturedPoint.entryID == nil
-            }
+            savedHistoryPoint = prepared.historyPoint
             reconcileSavedHistoryPoint()
             if !hasUnsavedChanges {
                 try? bootstrap.persistenceController.discardRecoveryProject()
@@ -14625,6 +13476,7 @@ final class WorkspaceViewModel: ObservableObject {
             exceeding: bootstrap.workspaceStore.state.document.canvasSize
         )
 
+        bootstrap.persistenceController.didInstallProject(result)
         publishDocumentReplacementRenderState()
 
         bootstrap.historyController.resetHistory()
@@ -14779,7 +13631,7 @@ final class WorkspaceViewModel: ObservableObject {
         // Timeline browsing temporarily replaces live layers. It is not an accepted edit and
         // must never become the newest recovery point (even when the forced deadline expires).
         // Apply/cancel always updates hasUnsavedChanges and schedules the next eligible save.
-        guard visibleHistoryPreviewOriginStateID == nil, !isHistoryNavigating else {
+        guard historyPreviewOrigin == nil, !isHistoryNavigating else {
             return
         }
         guard !timelapseRecorder.isBusy else {
@@ -14852,7 +13704,7 @@ final class WorkspaceViewModel: ObservableObject {
     private var persistenceEditingActivity: PersistenceEditingActivity {
         var activity = editingSessions.persistenceActivity
         if branches.importDraft != nil || layerExchange.isBusy { activity.insert(.gesture) }
-        if visibleHistoryPreviewOriginStateID != nil { activity.insert(.historyPreview) }
+        if historyPreviewOrigin != nil { activity.insert(.historyPreview) }
         if isSavingSnapshot || isPreparingSnapshotCompare || isRasterExporting { activity.insert(.snapshotOrExport) }
         if bootstrap.strokeEngine.hasPendingBrushWork { activity.insert(.brushInput) }
         return activity
@@ -16299,11 +15151,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     private func invalidateWholeLayerInteractionBoundsCache() {
-        wholeLayerInteractionBoundsTask?.cancel()
-        wholeLayerInteractionBoundsTask = nil
-        wholeLayerInteractionBoundsBuildingKey = nil
-        wholeLayerInteractionBoundsCacheKey = nil
-        wholeLayerInteractionBoundsCacheEntry = nil
+        interactionBounds.reset()
         lastLoggedWholeLayerOverlayUsesInteractionBounds = nil
     }
 
@@ -17211,213 +16059,11 @@ final class WorkspaceViewModel: ObservableObject {
         }
     }
 
-    nonisolated private func committedSelectionShape(
-        input: SelectionInputShape,
-        canvasSize: CanvasSize,
-        mode: SelectionCombineMode,
-        baseShape: SelectionShape?
-    ) -> SelectionShape? {
-        let logger = Logger(subsystem: "ArtFlex", category: "SelectionTrace")
-        let incomingPatch = SelectionMaskRasterizer.selectionMaskPatch(
-            from: input.polygonShapes,
-            canvasSize: canvasSize
-        )
-        if RuntimeDiagnostics.selectionTraceLoggingEnabled {
-            let committedMessage = "[committedSelectionShape] incomingPatchOrigin=(\(incomingPatch.originX),\(incomingPatch.originY)) incomingPatchSize=(\(incomingPatch.width),\(incomingPatch.height)) mode=\(mode.rawValue)"
-            logger.debug("\(committedMessage, privacy: .public)")
-            emitSelectionTraceViewModel(committedMessage)
-        }
-        guard incomingPatch.width > 0, incomingPatch.height > 0 else {
-            return switch mode {
-            case .add, .subtract: baseShape
-            case .replace, .intersect: nil
-            }
-        }
-
-        let baseMask = mode == .replace ? nil : SelectionMaskRasterizer.boundedSelectionMask(for: baseShape, canvasSize: canvasSize)
-        let resultShape = SelectionMaskCombiner.combineBounded(base: baseMask, incoming: incomingPatch,
-            canvasWidth: canvasSize.width, canvasHeight: canvasSize.height, mode: mode)
-        guard let resultMaskData = resultShape.maskData else { return nil }
-        let resultBounds = resultShape.bounds
-
-        guard !resultBounds.isEmpty else {
-            return nil
-        }
-
-        let displayComponents: [SelectionShapeComponent]
-        if mode == .replace, let preferredDisplayShape = input.preferredDisplayShape {
-            displayComponents = [
-                SelectionShapeComponent(operation: .add, shape: preferredDisplayShape)
-            ]
-        } else {
-            // Cross-tool combinations may start from a raster-only Magic Wand
-            // mask. A vector component list cannot faithfully describe that
-            // result (and used to hide the existing mask after lasso commit), so
-            // combined results deliberately display their authoritative mask.
-            displayComponents = []
-        }
-
-        return SelectionShape(
-            kind: .mask,
-            bounds: resultBounds,
-            pathPoints: [],
-            maskData: resultMaskData,
-            components: displayComponents
-        )
-    }
-
     nonisolated private func finalizedLassoPoints(
         rawPoints: [CanvasPoint],
         closingTo endPoint: CanvasPoint
     ) -> [CanvasPoint] {
         smoothedClosedLassoPoints(rawPoints: rawPoints, closingTo: endPoint)
-    }
-
-    nonisolated private func interpolatedLassoPoints(from start: CanvasPoint, to end: CanvasPoint) -> [CanvasPoint] {
-        let distance = distanceBetween(start, end)
-        guard distance > 0 else { return [] }
-
-        let step = 0.75
-        let steps = max(Int(distance / step), 1)
-        guard steps > 1 else { return [end] }
-
-        return (1...steps).map { index in
-            let t = Double(index) / Double(steps)
-            return CanvasPoint(
-                x: start.x + ((end.x - start.x) * t),
-                y: start.y + ((end.y - start.y) * t)
-            )
-        }
-    }
-
-    nonisolated private func deduplicatedLassoPoints(
-        _ points: [CanvasPoint],
-        minimumDistance: Double
-    ) -> [CanvasPoint] {
-        guard let first = points.first else { return [] }
-        var output: [CanvasPoint] = [first]
-        for point in points.dropFirst() {
-            if distanceBetween(output[output.count - 1], point) >= minimumDistance {
-                output.append(point)
-            }
-        }
-        if let last = points.last, output.last != last {
-            output.append(last)
-        }
-        return output
-    }
-
-    nonisolated private func makeSmoothedClosedLassoPath(points: [CanvasPoint]) -> CGMutablePath {
-        let path = CGMutablePath()
-        guard points.count >= 3 else { return path }
-
-        let lastMidpoint = midpointBetween(points[points.count - 1], points[0])
-        path.move(to: CGPoint(x: lastMidpoint.x, y: lastMidpoint.y))
-
-        for index in points.indices {
-            let current = points[index]
-            let next = points[(index + 1) % points.count]
-            let midpoint = midpointBetween(current, next)
-            path.addQuadCurve(
-                to: CGPoint(x: midpoint.x, y: midpoint.y),
-                control: CGPoint(x: current.x, y: current.y)
-            )
-        }
-
-        path.closeSubpath()
-        return path
-    }
-
-    nonisolated private func sampledPoints(
-        from path: CGPath,
-        sampleStep: Double
-    ) -> [CanvasPoint] {
-        var sampled: [CanvasPoint] = []
-        var currentPoint = CGPoint.zero
-        var subpathStart = CGPoint.zero
-
-        path.applyWithBlock { elementPointer in
-            let element = elementPointer.pointee
-            switch element.type {
-            case .moveToPoint:
-                let point = element.points[0]
-                currentPoint = point
-                subpathStart = point
-                sampled.append(CanvasPoint(x: point.x, y: point.y))
-            case .addLineToPoint:
-                let end = element.points[0]
-                sampled.append(contentsOf: sampleLine(from: currentPoint, to: end, step: sampleStep))
-                currentPoint = end
-            case .addQuadCurveToPoint:
-                let control = element.points[0]
-                let end = element.points[1]
-                sampled.append(
-                    contentsOf: sampleQuadratic(
-                        from: currentPoint,
-                        control: control,
-                        to: end,
-                        step: sampleStep
-                    )
-                )
-                currentPoint = end
-            case .closeSubpath:
-                sampled.append(contentsOf: sampleLine(from: currentPoint, to: subpathStart, step: sampleStep))
-                currentPoint = subpathStart
-            default:
-                break
-            }
-        }
-
-        return sampled
-    }
-
-    nonisolated private func sampleLine(
-        from start: CGPoint,
-        to end: CGPoint,
-        step: Double
-    ) -> [CanvasPoint] {
-        let distance = hypot(end.x - start.x, end.y - start.y)
-        let steps = max(Int(ceil(distance / max(step, 0.5))), 1)
-        return (1...steps).map { index in
-            let t = Double(index) / Double(steps)
-            return CanvasPoint(
-                x: start.x + ((end.x - start.x) * t),
-                y: start.y + ((end.y - start.y) * t)
-            )
-        }
-    }
-
-    nonisolated private func sampleQuadratic(
-        from start: CGPoint,
-        control: CGPoint,
-        to end: CGPoint,
-        step: Double
-    ) -> [CanvasPoint] {
-        let controlPolygonLength =
-            hypot(control.x - start.x, control.y - start.y) +
-            hypot(end.x - control.x, end.y - control.y)
-        let steps = max(Int(ceil(controlPolygonLength / max(step, 0.5))), 2)
-
-        return (1...steps).map { index in
-            let t = Double(index) / Double(steps)
-            let oneMinusT = 1 - t
-            let x =
-                (oneMinusT * oneMinusT * start.x) +
-                (2 * oneMinusT * t * control.x) +
-                (t * t * end.x)
-            let y =
-                (oneMinusT * oneMinusT * start.y) +
-                (2 * oneMinusT * t * control.y) +
-                (t * t * end.y)
-            return CanvasPoint(x: x, y: y)
-        }
-    }
-
-    nonisolated private func midpointBetween(_ lhs: CanvasPoint, _ rhs: CanvasPoint) -> CanvasPoint {
-        CanvasPoint(
-            x: (lhs.x + rhs.x) * 0.5,
-            y: (lhs.y + rhs.y) * 0.5
-        )
     }
 
     private func appendActiveLassoPreviewPointIfNeeded(_ point: CanvasPoint) {
@@ -17504,763 +16150,6 @@ final class WorkspaceViewModel: ObservableObject {
         if fallback > 0 { return 1 }
         if fallback < 0 { return -1 }
         return 1
-    }
-
-    private func applyGeneratorStroke(
-        samples: [CanvasStrokeSample],
-        layerID: LayerID,
-        baseStroke: StrokeDescriptor
-    ) -> Bool {
-        switch workspace.generator.kind {
-        case .automaticLines:
-            var generatorBaseStroke = baseStroke
-            generatorBaseStroke.color = baseStroke.color.withAlpha(
-                baseStroke.color.alpha * min(max(workspace.generator.opacity, 0.05), 1)
-            )
-            let transformedStroke = makeAutomaticLineStroke(
-                from: generatorBaseStroke,
-                settings: workspace.generator,
-                session: &generatorStrokeSession
-            )
-            guard !transformedStroke.points.isEmpty else { return true }
-            bootstrap.strokeEngine.applyStroke(transformedStroke, to: layerID)
-
-            if let branchStroke = makeAutomaticLineBranchStroke(
-                from: transformedStroke,
-                settings: workspace.generator,
-                session: &generatorStrokeSession
-            ) {
-                bootstrap.strokeEngine.applyStroke(branchStroke, to: layerID)
-            }
-            for companionStroke in makeAutomaticLineCompanionStrokes(
-                from: transformedStroke,
-                settings: workspace.generator,
-                session: &generatorStrokeSession
-            ) {
-                bootstrap.strokeEngine.applyStroke(companionStroke, to: layerID)
-            }
-            return true
-        case .driftDraw:
-            var generatorBaseStroke = baseStroke
-            generatorBaseStroke.color = baseStroke.color.withAlpha(
-                baseStroke.color.alpha * min(max(workspace.generator.opacity, 0.05), 1)
-            )
-            let transformedStroke = makeDriftDrawStroke(
-                from: generatorBaseStroke,
-                settings: workspace.generator,
-                session: &generatorStrokeSession
-            )
-            guard !transformedStroke.points.isEmpty else { return true }
-            bootstrap.strokeEngine.applyStroke(transformedStroke, to: layerID)
-            return true
-        case .elasticWhip, .tremorTrace, .angularBreaks:
-            var generatorBaseStroke = baseStroke
-            generatorBaseStroke.color = baseStroke.color.withAlpha(
-                baseStroke.color.alpha * min(max(workspace.generator.opacity, 0.05), 1)
-            )
-            let transformedStroke = makeLineGeneratorVariantStroke(
-                from: generatorBaseStroke,
-                kind: workspace.generator.kind,
-                settings: workspace.generator,
-                session: &generatorStrokeSession
-            )
-            guard !transformedStroke.points.isEmpty else { return true }
-            bootstrap.strokeEngine.applyStroke(transformedStroke, to: layerID)
-            return true
-        }
-    }
-
-    private func makeLineGeneratorVariantStroke(
-        from stroke: StrokeDescriptor,
-        kind: GeneratorKind,
-        settings: GeneratorSettings,
-        session: inout GeneratorStrokeSessionState
-    ) -> StrokeDescriptor {
-        guard let first = stroke.points.first else { return stroke }
-
-        var random = session.random
-        var previousBase = session.lastBasePoint ?? first
-        var previousOutput = session.lastOutputPoint ?? first
-        var phase = session.fractureImpulse
-        var angularState = session.angularVelocity
-        let brushSize = Double(max(stroke.brush.size, 1))
-        var output: [StrokePoint] = []
-        output.reserveCapacity(stroke.points.count)
-
-        for point in stroke.points {
-            let dx = point.x - previousBase.x
-            let dy = point.y - previousBase.y
-            let distance = hypot(dx, dy)
-            guard distance > 0.0001 else {
-                output.append(previousOutput)
-                previousBase = point
-                continue
-            }
-            let angle = atan2(dy, dx)
-            let normalX = -sin(angle)
-            let normalY = cos(angle)
-            let resolved: StrokePoint
-
-            switch kind {
-            case .elasticWhip:
-                let response = 0.16 + Double(settings.density) * 0.34
-                phase += distance / max(brushSize * (1.2 + Double(settings.branch) * 2.8), 1)
-                angularState = (angularState * 0.82) + (angle - angularState) * 0.18
-                let wave = sin(phase) * brushSize * (0.2 + Double(settings.drift) * 2.1)
-                resolved = StrokePoint(
-                    x: previousOutput.x + (point.x - previousOutput.x) * response + normalX * wave,
-                    y: previousOutput.y + (point.y - previousOutput.y) * response + normalY * wave,
-                    pressure: point.pressure
-                )
-            case .tremorTrace:
-                phase += distance / max(brushSize * 0.22, 0.8)
-                let amplitude = brushSize * (0.08 + Double(settings.drift) * 0.82)
-                let tremor = (sin(phase * 2.7) * 0.68 + sin(phase * 5.3) * 0.23)
-                    * amplitude
-                    + random.double(in: -0.18...0.18) * amplitude
-                resolved = StrokePoint(
-                    x: point.x + normalX * tremor,
-                    y: point.y + normalY * tremor,
-                    pressure: point.pressure
-                )
-            case .angularBreaks:
-                let turnProbability = 0.04 + Double(settings.branch) * 0.22
-                if random.double(in: 0...1) < turnProbability {
-                    angularState += random.double(in: -1...1) * (.pi / 2)
-                } else {
-                    let snap = .pi / (3 + Double(Int(settings.density * 3)))
-                    angularState = (angle / snap).rounded() * snap
-                }
-                resolved = StrokePoint(
-                    x: previousOutput.x + cos(angularState) * distance,
-                    y: previousOutput.y + sin(angularState) * distance,
-                    pressure: point.pressure
-                )
-            case .automaticLines, .driftDraw:
-                resolved = point
-            }
-
-            output.append(resolved)
-            previousBase = point
-            previousOutput = resolved
-        }
-
-        session.random = random
-        session.lastBasePoint = previousBase
-        session.lastOutputPoint = previousOutput
-        session.fractureImpulse = phase
-        session.angularVelocity = angularState
-
-        var result = stroke
-        result.points = kind == .angularBreaks ? output : smoothStrokePoints(output)
-        return result
-    }
-
-    private func makeDriftDrawStroke(
-        from stroke: StrokeDescriptor,
-        settings: GeneratorSettings,
-        session: inout GeneratorStrokeSessionState
-    ) -> StrokeDescriptor {
-        guard !stroke.points.isEmpty else { return stroke }
-
-        var random = session.random
-        var previous = session.lastBasePoint ?? stroke.points[0]
-        var driftOffset = session.driftOffset
-        var driftVelocity = session.angularVelocity
-        var phase = session.fractureImpulse
-        let brushSize = Double(max(stroke.brush.size, 1))
-        let amplitude = brushSize * (0.16 + Double(settings.drift) * 2.8)
-        let response = 0.08 + Double(settings.density) * 0.18
-
-        let points = stroke.points.map { point -> StrokePoint in
-            let dx = point.x - previous.x
-            let dy = point.y - previous.y
-            let distance = max(hypot(dx, dy), 0.0001)
-            let normalX = -dy / distance
-            let normalY = dx / distance
-            phase += distance / max(brushSize * (2.5 - Double(settings.branch)), 1)
-            driftVelocity += random.double(in: -1...1) * response
-            driftVelocity *= 0.84
-            driftOffset = (driftOffset * 0.88) + driftVelocity * amplitude
-            let wave = sin(phase) * amplitude * (0.35 + Double(settings.branch) * 0.8)
-            previous = point
-            return StrokePoint(
-                x: point.x + normalX * (driftOffset + wave),
-                y: point.y + normalY * (driftOffset + wave),
-                pressure: point.pressure
-            )
-        }
-
-        session.random = random
-        session.lastBasePoint = previous
-        session.lastOutputPoint = points.last
-        session.driftOffset = driftOffset
-        session.angularVelocity = driftVelocity
-        session.fractureImpulse = phase
-
-        var result = stroke
-        result.points = smoothStrokePoints(points)
-        return result
-    }
-
-    private func makeAutomaticLineStroke(
-        from stroke: StrokeDescriptor,
-        settings: GeneratorSettings,
-        session: inout GeneratorStrokeSessionState
-    ) -> StrokeDescriptor {
-        guard !stroke.points.isEmpty else {
-            return stroke
-        }
-
-        var random = session.random
-        var lastBasePoint = session.lastBasePoint ?? stroke.points.first
-        var lastOutputPoint = session.lastOutputPoint ?? stroke.points.first
-        var driftOffset = session.driftOffset
-        var angularVelocity = session.angularVelocity
-        var fractureImpulse = session.fractureImpulse
-        var fractureCountdown = session.fractureCountdown
-        let brushSize = Double(max(stroke.brush.size, 1))
-        let driftPower = pow(Double(settings.drift), 2.15)
-        let densityPower = pow(Double(settings.density), 1.7)
-        let branchPower = pow(Double(settings.branch), 1.85)
-        let driftDistance = brushSize * (0.18 + (driftPower * 18.0))
-        let lagDistance = brushSize * (0.04 + (driftPower * 6.4))
-        let densityGain = 0.06 + (densityPower * 2.2)
-        var curlPhase = random.double(in: 0...(Double.pi * 2))
-        var curlVelocity = random.double(in: -0.35...0.35) * (0.18 + driftPower * 1.6)
-
-        let transformedPoints = stroke.points.map { point -> StrokePoint in
-            let base = CanvasPoint(x: point.x, y: point.y)
-            let previousBase = CanvasPoint(x: lastBasePoint?.x ?? point.x, y: lastBasePoint?.y ?? point.y)
-            let dx = base.x - previousBase.x
-            let dy = base.y - previousBase.y
-            let distance = max(sqrt((dx * dx) + (dy * dy)), 0.0001)
-            let tangent = CanvasPoint(x: dx / distance, y: dy / distance)
-            let normal = CanvasPoint(x: -tangent.y, y: tangent.x)
-
-            angularVelocity += random.double(in: -1.85...1.85) * (0.18 + driftPower * 3.4)
-            angularVelocity *= max(0.18, 0.62 - (driftPower * 0.34))
-
-            if fractureCountdown <= 0,
-               random.double(in: 0...1) < (0.04 + driftPower * 0.3 + branchPower * 0.22) {
-                fractureImpulse = random.double(in: -1...1) * driftDistance * (1.2 + driftPower * 3.6)
-                fractureCountdown = Int(random.double(in: 2...8))
-            } else if fractureCountdown > 0 {
-                fractureCountdown -= 1
-                fractureImpulse *= 0.72
-            } else {
-                fractureImpulse *= 0.45
-            }
-
-            driftOffset =
-                (driftOffset * max(0.08, 0.48 - densityGain * 0.16)) +
-                (angularVelocity * driftDistance) +
-                random.double(in: -1.8...1.8) * driftDistance * (0.22 + densityGain) +
-                fractureImpulse
-
-            curlVelocity += random.double(in: -0.28...0.28) * (0.14 + driftPower * 0.9 + branchPower * 0.45)
-            curlVelocity *= 0.92
-            curlPhase += curlVelocity
-
-            let lagged = CanvasPoint(
-                x: base.x - (tangent.x * lagDistance),
-                y: base.y - (tangent.y * lagDistance)
-            )
-            let rebound = sin(Double(point.pressure) * .pi + angularVelocity * 0.5) * driftDistance * (0.12 + branchPower * 0.55)
-            let forwardWhip = tangent.x * fractureImpulse * (0.12 + driftPower * 0.28)
-            let forwardWhipY = tangent.y * fractureImpulse * (0.12 + driftPower * 0.28)
-            let curlRadius = driftDistance * (0.08 + driftPower * 0.42 + branchPower * 0.16)
-            let curlX = cos(curlPhase) * curlRadius
-            let curlY = sin(curlPhase) * curlRadius
-            let output = CanvasPoint(
-                x: lagged.x + (normal.x * (driftOffset + rebound + curlY)) + forwardWhip + (tangent.x * curlX),
-                y: lagged.y + (normal.y * (driftOffset + rebound + curlY)) + forwardWhipY + (tangent.y * curlX)
-            )
-
-            lastBasePoint = point
-            lastOutputPoint = StrokePoint(x: output.x, y: output.y, pressure: point.pressure)
-            return StrokePoint(x: output.x, y: output.y, pressure: point.pressure)
-        }
-
-        session.random = random
-        session.lastBasePoint = lastBasePoint
-        session.lastOutputPoint = lastOutputPoint
-        session.driftOffset = driftOffset
-        session.angularVelocity = angularVelocity
-        session.fractureImpulse = fractureImpulse
-        session.fractureCountdown = fractureCountdown
-
-        return StrokeDescriptor(
-            tool: stroke.tool,
-            color: stroke.color,
-            brush: stroke.brush,
-            points: smoothStrokePoints(transformedPoints),
-            selectionShape: stroke.selectionShape,
-            alphaLockEnabled: stroke.alphaLockEnabled,
-            skipLeadingStamp: stroke.skipLeadingStamp,
-            paintVariationSeed: stroke.paintVariationSeed,
-            pigmentPalette: stroke.pigmentPalette,
-            brushStreamID: stroke.brushStreamID
-        )
-    }
-
-    private func makeAutomaticLineBranchStroke(
-        from stroke: StrokeDescriptor,
-        settings: GeneratorSettings,
-        session: inout GeneratorStrokeSessionState
-    ) -> StrokeDescriptor? {
-        guard stroke.points.count >= 4 else {
-            return nil
-        }
-
-        var random = session.random
-        let branchPower = pow(Double(settings.branch), 1.75)
-        let driftPower = pow(Double(settings.drift), 1.5)
-        let probability = min(0.96, 0.08 + (branchPower * 1.05))
-        guard random.double(in: 0...1) < probability else {
-            session.random = random
-            return nil
-        }
-
-        let branchStartIndex = min(max(Int(Double(stroke.points.count - 2) * random.double(in: 0.3...0.75)), 1), stroke.points.count - 2)
-        let branchBase = stroke.points[branchStartIndex]
-        let nextPoint = stroke.points[branchStartIndex + 1]
-        let dx = nextPoint.x - branchBase.x
-        let dy = nextPoint.y - branchBase.y
-        let distance = max(sqrt((dx * dx) + (dy * dy)), 0.0001)
-        let tangent = CanvasPoint(x: dx / distance, y: dy / distance)
-        let angle = random.double(in: 0.9...2.4) * (random.double(in: 0...1) > 0.5 ? 1 : -1)
-        let rotated = CanvasPoint(
-            x: (tangent.x * cos(angle)) - (tangent.y * sin(angle)),
-            y: (tangent.x * sin(angle)) + (tangent.y * cos(angle))
-        )
-
-        let branchPointCount = max(6, Int(Double(stroke.points.count) * random.double(in: 0.6...1.25)))
-        let step = Double(max(stroke.brush.size, 1)) * random.double(in: 1.8...3.8)
-        var points: [StrokePoint] = [branchBase]
-        var current = CanvasPoint(x: branchBase.x, y: branchBase.y)
-        for index in 0..<branchPointCount {
-            let drift = random.double(in: -2.4...2.4) * (0.15 + driftPower * 1.8) * Double(max(stroke.brush.size, 1))
-            let curl = sin(Double(index) * random.double(in: 0.45...1.1)) * Double(max(stroke.brush.size, 1)) * (0.12 + branchPower * 0.95)
-            current = CanvasPoint(
-                x: current.x + (rotated.x * step) - (rotated.y * drift * 0.55) + (tangent.x * curl),
-                y: current.y + (rotated.y * step) + (rotated.x * drift * 0.55) + (tangent.y * curl)
-            )
-            let taperedPressure = max(0.18, branchBase.pressure * Float(1 - (Double(index + 1) / Double(branchPointCount + 1)) * 0.55))
-            points.append(StrokePoint(x: current.x, y: current.y, pressure: taperedPressure))
-        }
-
-        session.random = random
-        return StrokeDescriptor(
-            tool: stroke.tool,
-            color: stroke.color.withAlpha(stroke.color.alpha * Float(0.58 + (settings.branch * 0.18))),
-            brush: stroke.brush,
-            points: smoothStrokePoints(points),
-            selectionShape: stroke.selectionShape,
-            alphaLockEnabled: stroke.alphaLockEnabled,
-            paintVariationSeed: derivedPaintVariationSeed(stroke.paintVariationSeed, salt: 0xB12A_4C4D),
-            pigmentPalette: stroke.pigmentPalette
-        )
-    }
-
-    private func makeAutomaticLineCompanionStrokes(
-        from stroke: StrokeDescriptor,
-        settings: GeneratorSettings,
-        session: inout GeneratorStrokeSessionState
-    ) -> [StrokeDescriptor] {
-        guard stroke.points.count >= 3 else {
-            return []
-        }
-
-        var random = session.random
-        let densityPower = pow(Double(settings.density), 1.8)
-        let driftPower = pow(Double(settings.drift), 1.5)
-        let branchPower = pow(Double(settings.branch), 1.5)
-        let extraStrokeCount = min(5, Int((densityPower * 5.6).rounded(.down)))
-        guard extraStrokeCount > 0 else {
-            session.random = random
-            return []
-        }
-
-        let brushSize = Double(max(stroke.brush.size, 1))
-        let output: [StrokeDescriptor] = (0..<extraStrokeCount).map { index in
-            let lateralSign = index.isMultiple(of: 2) ? 1.0 : -1.0
-            let fanAngle = random.double(in: 0.45...1.85) * lateralSign
-            // 伴随线仍应围绕手势活动；原上限可偏离十几个笔宽，
-            // 会令单步历史脏区膨胀并提前触发内存淘汰。
-            let lateralOffset = brushSize * random.double(in: 1.2...4.5) * (0.16 + driftPower * 0.72) * lateralSign
-            let forwardLag = brushSize * random.double(in: 0.8...3.4) * (0.12 + driftPower * 0.9)
-            let points: [StrokePoint] = stroke.points.enumerated().map { pointIndex, point in
-                let previous = pointIndex > 0 ? stroke.points[pointIndex - 1] : point
-                let dx = point.x - previous.x
-                let dy = point.y - previous.y
-                let distance = max(sqrt((dx * dx) + (dy * dy)), 0.0001)
-                let tangent = CanvasPoint(x: dx / distance, y: dy / distance)
-                let normal = CanvasPoint(x: -tangent.y, y: tangent.x)
-                let rotated = CanvasPoint(
-                    x: (normal.x * cos(fanAngle)) - (normal.y * sin(fanAngle)),
-                    y: (normal.x * sin(fanAngle)) + (normal.y * cos(fanAngle))
-                )
-                let noise = random.double(in: -2.8...2.8) * brushSize * (0.05 + branchPower * 0.8)
-                let hook = sin(Double(pointIndex) * random.double(in: 0.35...0.9)) * brushSize * (0.1 + branchPower * 1.1)
-                return StrokePoint(
-                    x: point.x + (rotated.x * (lateralOffset + noise)) - (tangent.x * (forwardLag - hook)),
-                    y: point.y + (rotated.y * (lateralOffset + noise)) - (tangent.y * (forwardLag - hook)),
-                    pressure: max(0.12, point.pressure * Float(0.55 + random.double(in: 0.05...0.18)))
-                )
-            }
-
-            return StrokeDescriptor(
-                tool: stroke.tool,
-                color: stroke.color.withAlpha(stroke.color.alpha * Float(0.28 + random.double(in: 0.08...0.18))),
-                brush: stroke.brush,
-                points: smoothStrokePoints(points),
-                selectionShape: stroke.selectionShape,
-                alphaLockEnabled: stroke.alphaLockEnabled,
-                paintVariationSeed: derivedPaintVariationSeed(
-                    stroke.paintVariationSeed,
-                    salt: UInt32(index + 1) &* 0x45D9_F3B
-                ),
-                pigmentPalette: stroke.pigmentPalette
-            )
-        }
-
-        session.random = random
-        return output
-    }
-
-    private func smoothStrokePoints(_ points: [StrokePoint]) -> [StrokePoint] {
-        guard points.count >= 3 else { return points }
-
-        var output: [StrokePoint] = [points[0]]
-        for index in 0..<(points.count - 1) {
-            let p0 = index > 0 ? points[index - 1] : points[index]
-            let p1 = points[index]
-            let p2 = points[index + 1]
-            let p3 = (index + 2) < points.count ? points[index + 2] : p2
-            let distance = max(hypot(p2.x - p1.x, p2.y - p1.y), 0.0001)
-            let subdivisions = max(Int(distance / 1.8), 4)
-
-            for step in 1...subdivisions {
-                let t = Double(step) / Double(subdivisions)
-                let t2 = t * t
-                let t3 = t2 * t
-                let x = 0.5 * (
-                    (2 * p1.x) +
-                    (-p0.x + p2.x) * t +
-                    ((2 * p0.x) - (5 * p1.x) + (4 * p2.x) - p3.x) * t2 +
-                    (-p0.x + (3 * p1.x) - (3 * p2.x) + p3.x) * t3
-                )
-                let y = 0.5 * (
-                    (2 * p1.y) +
-                    (-p0.y + p2.y) * t +
-                    ((2 * p0.y) - (5 * p1.y) + (4 * p2.y) - p3.y) * t2 +
-                    (-p0.y + (3 * p1.y) - (3 * p2.y) + p3.y) * t3
-                )
-                let pressure = Float(
-                    0.5 * (
-                        (2 * Double(p1.pressure)) +
-                        (-Double(p0.pressure) + Double(p2.pressure)) * t +
-                        ((2 * Double(p0.pressure)) - (5 * Double(p1.pressure)) + (4 * Double(p2.pressure)) - Double(p3.pressure)) * t2 +
-                        (-Double(p0.pressure) + (3 * Double(p1.pressure)) - (3 * Double(p2.pressure)) + Double(p3.pressure)) * t3
-                    )
-                )
-                output.append(
-                    StrokePoint(
-                        x: x,
-                        y: y,
-                        pressure: min(max(pressure, 0.05), 1)
-                    )
-                )
-            }
-        }
-        return output
-    }
-
-    private func applyAutomaticLineGenerator(
-        to bytes: inout [UInt8],
-        snapshotWidth: Int,
-        snapshotHeight: Int,
-        bytesPerRow: Int,
-        originX: Int,
-        originY: Int,
-        targetShape: SelectionShape?,
-        color: RGBAColor,
-        settings: GeneratorSettings
-    ) {
-        let bounds = targetShape?.bounds ?? CanvasRect(
-            origin: CanvasPoint(x: Double(originX), y: Double(originY)),
-            size: CanvasPoint(x: Double(snapshotWidth), y: Double(snapshotHeight))
-        )
-        let boundedWidth = max(bounds.maxX - bounds.minX, 1)
-        let boundedHeight = max(bounds.maxY - bounds.minY, 1)
-        let area = boundedWidth * boundedHeight
-        let baseCount = Int(sqrt(area) * Double(0.18 + (settings.density * 0.45)))
-        let strokeCount = min(max(baseCount, 8), 180)
-        var random = GeneratorRandom()
-
-        for _ in 0..<strokeCount {
-            guard let start = randomPoint(in: bounds, shape: targetShape, random: &random) else {
-                continue
-            }
-
-            let normalizedLength = 0.18 + (settings.density * 0.52) + random.float(in: -0.08...0.12)
-            let length = Float(max(min(boundedWidth, boundedHeight), 1)) * normalizedLength
-            let segmentCount = max(6, Int(length / 10))
-            let baseAngle = random.float(in: 0...(Float.pi * 2))
-            let strokeWidth = random.float(in: 1.2...3.8) * (0.7 + settings.density * 0.8)
-            let opacity = min(max(0.18 + random.float(in: 0...0.32), 0.1), 0.55) * settings.opacity
-            let points = makeAutomaticLinePoints(
-                start: start,
-                length: length,
-                segmentCount: segmentCount,
-                baseAngle: baseAngle,
-                drift: settings.drift,
-                random: &random
-            )
-            drawPolyline(
-                points,
-                width: strokeWidth,
-                opacity: opacity,
-                color: color,
-                bytes: &bytes,
-                snapshotWidth: snapshotWidth,
-                snapshotHeight: snapshotHeight,
-                bytesPerRow: bytesPerRow,
-                originX: originX,
-                originY: originY,
-                targetShape: targetShape
-            )
-
-            let branchProbability = 0.06 + (settings.branch * 0.32)
-            if points.count > 5 && random.float(in: 0...1) < branchProbability {
-                let branchIndex = min(max(Int(Float(points.count - 2) * random.float(in: 0.28...0.82)), 1), points.count - 2)
-                let branchStart = points[branchIndex]
-                let offsetAngle = random.float(in: -1.45...1.45)
-                let branchPoints = makeAutomaticLinePoints(
-                    start: branchStart,
-                    length: length * random.float(in: 0.28...0.6),
-                    segmentCount: max(4, segmentCount / 2),
-                    baseAngle: baseAngle + offsetAngle,
-                    drift: min(max(settings.drift + 0.18, 0), 1),
-                    random: &random
-                )
-                drawPolyline(
-                    branchPoints,
-                    width: strokeWidth * random.float(in: 0.42...0.72),
-                    opacity: opacity * random.float(in: 0.65...0.92),
-                    color: color,
-                    bytes: &bytes,
-                    snapshotWidth: snapshotWidth,
-                    snapshotHeight: snapshotHeight,
-                    bytesPerRow: bytesPerRow,
-                    originX: originX,
-                    originY: originY,
-                    targetShape: targetShape
-                )
-            }
-        }
-    }
-
-    private func randomPoint(
-        in bounds: CanvasRect,
-        shape: SelectionShape?,
-        random: inout GeneratorRandom
-    ) -> CanvasPoint? {
-        for _ in 0..<32 {
-            let point = CanvasPoint(
-                x: random.double(in: bounds.minX...bounds.maxX),
-                y: random.double(in: bounds.minY...bounds.maxY)
-            )
-            if shape?.contains(point) ?? true {
-                return point
-            }
-        }
-        return nil
-    }
-
-    private func makeAutomaticLinePoints(
-        start: CanvasPoint,
-        length: Float,
-        segmentCount: Int,
-        baseAngle: Float,
-        drift: Float,
-        random: inout GeneratorRandom
-    ) -> [CanvasPoint] {
-        var points = [start]
-        var current = start
-        var angle = baseAngle
-        var angularVelocity: Float = 0
-        var orbitPhase = random.float(in: 0...(Float.pi * 2))
-        var orbitVelocity = random.float(in: -0.45...0.45) * (0.18 + drift * 1.4)
-        let stepLength = max(length / Float(max(segmentCount, 1)), 2)
-        let driftStrength = 0.08 + (drift * 0.42)
-
-        for _ in 0..<segmentCount {
-            angularVelocity += random.float(in: -driftStrength...driftStrength)
-            angularVelocity *= 0.88 - (drift * 0.18)
-            orbitVelocity += random.float(in: -0.22...0.22) * (0.12 + drift * 0.95)
-            orbitVelocity *= 0.94
-            orbitPhase += orbitVelocity
-            angle += angularVelocity + random.float(in: -(driftStrength * 0.75)...(driftStrength * 0.75))
-
-            let orbitRadius = stepLength * (0.12 + drift * 1.1)
-            let next = CanvasPoint(
-                x: current.x + Double(cos(angle) * stepLength) + Double(cos(orbitPhase + angle * 0.4) * orbitRadius),
-                y: current.y + Double(sin(angle) * stepLength) + Double(sin(orbitPhase + angle * 0.4) * orbitRadius)
-            )
-            points.append(next)
-            current = next
-        }
-
-        return points
-    }
-
-    private func drawPolyline(
-        _ points: [CanvasPoint],
-        width: Float,
-        opacity: Float,
-        color: RGBAColor,
-        bytes: inout [UInt8],
-        snapshotWidth: Int,
-        snapshotHeight: Int,
-        bytesPerRow: Int,
-        originX: Int,
-        originY: Int,
-        targetShape: SelectionShape?
-    ) {
-        guard points.count >= 2 else { return }
-        let smoothedPoints = smoothGeneratorPath(points)
-        guard smoothedPoints.count >= 2 else { return }
-
-        for index in 1..<smoothedPoints.count {
-            let start = smoothedPoints[index - 1]
-            let end = smoothedPoints[index]
-            let dx = end.x - start.x
-            let dy = end.y - start.y
-            let distance = max(sqrt((dx * dx) + (dy * dy)), 0.0001)
-            let steps = max(Int(distance / Double(max(width * 0.22, 0.35))), 1)
-
-            for step in 0...steps {
-                let t = Double(step) / Double(steps)
-                let point = CanvasPoint(
-                    x: start.x + (dx * t),
-                    y: start.y + (dy * t)
-                )
-                let taper = Float(1 - abs((t * 2) - 1))
-                let radius = width * (0.7 + (taper * 0.35))
-                stampSoftDisc(
-                    at: point,
-                    radius: radius,
-                    opacity: opacity * (0.72 + (taper * 0.28)),
-                    color: color,
-                    bytes: &bytes,
-                    snapshotWidth: snapshotWidth,
-                    snapshotHeight: snapshotHeight,
-                    bytesPerRow: bytesPerRow,
-                    originX: originX,
-                    originY: originY,
-                    targetShape: targetShape
-                )
-            }
-        }
-    }
-
-    private func smoothGeneratorPath(_ points: [CanvasPoint]) -> [CanvasPoint] {
-        guard points.count >= 3 else { return points }
-
-        var output: [CanvasPoint] = [points[0]]
-        for index in 0..<(points.count - 1) {
-            let p0 = index > 0 ? points[index - 1] : points[index]
-            let p1 = points[index]
-            let p2 = points[index + 1]
-            let p3 = (index + 2) < points.count ? points[index + 2] : p2
-            let distance = max(hypot(p2.x - p1.x, p2.y - p1.y), 0.0001)
-            let subdivisions = max(Int(distance / 2.2), 3)
-
-            for step in 1...subdivisions {
-                let t = Double(step) / Double(subdivisions)
-                let t2 = t * t
-                let t3 = t2 * t
-                let x = 0.5 * (
-                    (2 * p1.x) +
-                    (-p0.x + p2.x) * t +
-                    ((2 * p0.x) - (5 * p1.x) + (4 * p2.x) - p3.x) * t2 +
-                    (-p0.x + (3 * p1.x) - (3 * p2.x) + p3.x) * t3
-                )
-                let y = 0.5 * (
-                    (2 * p1.y) +
-                    (-p0.y + p2.y) * t +
-                    ((2 * p0.y) - (5 * p1.y) + (4 * p2.y) - p3.y) * t2 +
-                    (-p0.y + (3 * p1.y) - (3 * p2.y) + p3.y) * t3
-                )
-                output.append(CanvasPoint(x: x, y: y))
-            }
-        }
-        return output
-    }
-
-    private func stampSoftDisc(
-        at center: CanvasPoint,
-        radius: Float,
-        opacity: Float,
-        color: RGBAColor,
-        bytes: inout [UInt8],
-        snapshotWidth: Int,
-        snapshotHeight: Int,
-        bytesPerRow: Int,
-        originX: Int,
-        originY: Int,
-        targetShape: SelectionShape?
-    ) {
-        let expandedRadius = max(radius, 0.8)
-        let minX = max(Int(floor(center.x - Double(expandedRadius))) - originX, 0)
-        let maxX = min(Int(ceil(center.x + Double(expandedRadius))) - originX, snapshotWidth - 1)
-        let minY = max(Int(floor(center.y - Double(expandedRadius))) - originY, 0)
-        let maxY = min(Int(ceil(center.y + Double(expandedRadius))) - originY, snapshotHeight - 1)
-
-        guard minX <= maxX, minY <= maxY else { return }
-
-        for localY in minY...maxY {
-            for localX in minX...maxX {
-                let globalPoint = CanvasPoint(
-                    x: Double(originX + localX) + 0.5,
-                    y: Double(originY + localY) + 0.5
-                )
-                if let targetShape, !targetShape.contains(globalPoint) {
-                    continue
-                }
-
-                let distanceX = Float(globalPoint.x - center.x)
-                let distanceY = Float(globalPoint.y - center.y)
-                let distance = sqrt((distanceX * distanceX) + (distanceY * distanceY))
-                if distance > expandedRadius {
-                    continue
-                }
-
-                let falloff = pow(max(0, 1 - (distance / expandedRadius)), 1.7)
-                let localOpacity = min(max(opacity * falloff, 0), 1)
-                if localOpacity <= 0.001 {
-                    continue
-                }
-
-                let index = (localY * bytesPerRow) + (localX * 4)
-                let destination = LinearPremultipliedColor(
-                    bgraBlue: bytes[index],
-                    green: bytes[index + 1],
-                    red: bytes[index + 2],
-                    alpha: bytes[index + 3]
-                )
-                let source = LinearPremultipliedColor(
-                    srgbPremultiplied: color.withAlpha(color.alpha * localOpacity).premultiplied
-                )
-                let output = source.composited(over: destination).bgra8PremultipliedBytes
-                bytes[index] = output.blue
-                bytes[index + 1] = output.green
-                bytes[index + 2] = output.red
-                bytes[index + 3] = output.alpha
-            }
-        }
     }
 
     private func applyPickerColorFromPanel() {
@@ -18725,7 +16614,7 @@ extension WorkspaceViewModel {
     private func prepareSimplePaintingTransition() -> Bool {
         guard !momentaryTools.pointerIsDown,
               !isWorkflowAdjustmentActive, editingSessions.persistenceActivity.isEmpty,
-              !isProjectSaving, !isProjectOpening, !isHistoryNavigating, visibleHistoryPreviewOriginStateID == nil,
+              !isProjectSaving, !isProjectOpening, !isHistoryNavigating, historyPreviewOrigin == nil,
               snapshotCompareSession == nil, ideationSession == nil,
               patternPlacementPhase == .idle, straightLineState.phase == .idle, !hasPendingBrushTipDraft,
               finishBrushWorkBeforePixelEdit(reason: "simplePainting.transition") else {
@@ -18794,666 +16683,10 @@ extension WorkspaceViewModel {
     }
 }
 
-private struct EditablePixel {
-    var blue: UInt8
-    var green: UInt8
-    var red: UInt8
-    var alpha: UInt8
-}
-
-private struct GeneratorStrokeSessionState {
-    var lastBasePoint: StrokePoint?
-    var lastOutputPoint: StrokePoint?
-    var driftOffset: Double = 0
-    var angularVelocity: Double = 0
-    var fractureImpulse: Double = 0
-    var fractureCountdown: Int = 0
-    var random: GeneratorRandom
-
-    init(kind: GeneratorKind = .automaticLines) {
-        random = GeneratorRandom(seed: Self.seed(for: kind))
-    }
-
-    private static func seed(for kind: GeneratorKind) -> UInt64 {
-        kind.rawValue.utf8.reduce(0xA076_1D64_78BD_642F) { partial, byte in
-            (partial ^ UInt64(byte)) &* 0xE703_7ED1_A0B4_28DB
-        }
-    }
-}
-
-let straightLineDefaultThicknessDeadZoneScreenDistance: Double = 50
-
-func straightLineThicknessDeadZoneCanvasDistance(
-    screenDistance: Double = straightLineDefaultThicknessDeadZoneScreenDistance,
-    actualDisplayScale: Double
-) -> Double {
-    max(screenDistance / max(actualDisplayScale, 0.000_001), 1)
-}
-
-enum StraightLinePhase: Sendable, Equatable {
-    case idle
-    case drawingLine
-    case adjustingThickness
-    case pending
-}
-
-struct StraightLinePreview: Sendable {
-    let pointA: CanvasPoint
-    let pointB: CanvasPoint
-    let thicknessHandlePoint: CanvasPoint?
-    let isPending: Bool
-}
-
-struct StraightLineInteractionState: Sendable {
-    var phase: StraightLinePhase = .idle
-    var pointA: CanvasPoint?
-    var pointB: CanvasPoint?
-    var lastDragPoint: CanvasPoint?
-    var baseBrushSize: Float = 1
-    var paintVariationSeed: UInt32?
-    var thicknessAdjustmentDeadZone = straightLineDefaultThicknessDeadZoneScreenDistance
-    var thicknessDragOrigin: CanvasPoint?
-    var thicknessPerpendicularUnit: CanvasPoint?
-    var thicknessHandlePoint: CanvasPoint?
-    var turnCandidateOrigin: CanvasPoint?
-    var turnCandidatePerpendicularUnit: CanvasPoint?
-
-    mutating func begin(
-        at point: CanvasPoint,
-        brushSize: Float,
-        paintVariationSeed: UInt32,
-        thicknessAdjustmentDeadZone: Double = straightLineDefaultThicknessDeadZoneScreenDistance
-    ) {
-        self = StraightLineInteractionState(
-            phase: .drawingLine,
-            pointA: point,
-            pointB: point,
-            lastDragPoint: point,
-            baseBrushSize: max(brushSize, 1),
-            paintVariationSeed: paintVariationSeed,
-            thicknessAdjustmentDeadZone: max(thicknessAdjustmentDeadZone, 1)
-        )
-    }
-
-    @discardableResult
-    mutating func updateDrag(to point: CanvasPoint) -> Float? {
-        switch phase {
-        case .idle, .pending:
-            return nil
-        case .adjustingThickness:
-            guard let origin = thicknessDragOrigin,
-                  let perpendicular = thicknessPerpendicularUnit else {
-                return nil
-            }
-            thicknessHandlePoint = point
-            lastDragPoint = point
-            return Self.adjustedBrushSize(
-                baseBrushSize: baseBrushSize,
-                origin: origin,
-                perpendicularUnit: perpendicular,
-                point: point,
-                deadZone: thicknessAdjustmentDeadZone
-            )
-        case .drawingLine:
-            guard let pointA, let lastDragPoint else { return nil }
-
-            if let candidateOrigin = turnCandidateOrigin,
-               let candidatePerpendicular = turnCandidatePerpendicularUnit {
-                return resolveTurnCandidate(
-                    at: point,
-                    origin: candidateOrigin,
-                    perpendicularUnit: candidatePerpendicular
-                )
-            }
-
-            let lineX = lastDragPoint.x - pointA.x
-            let lineY = lastDragPoint.y - pointA.y
-            let lineLength = hypot(lineX, lineY)
-            let movementX = point.x - lastDragPoint.x
-            let movementY = point.y - lastDragPoint.y
-            let movementLength = hypot(movementX, movementY)
-
-            if lineLength >= 24, movementLength >= 1 {
-                let direction = CanvasPoint(x: lineX / lineLength, y: lineY / lineLength)
-                let perpendicular = CanvasPoint(x: -direction.y, y: direction.x)
-                let parallelMovement = (movementX * direction.x) + (movementY * direction.y)
-                let perpendicularMovement = (movementX * perpendicular.x) + (movementY * perpendicular.y)
-
-                if abs(perpendicularMovement) > max(1, abs(parallelMovement) * 1.35) {
-                    turnCandidateOrigin = lastDragPoint
-                    turnCandidatePerpendicularUnit = perpendicular
-                    self.lastDragPoint = point
-                    return resolveTurnCandidate(
-                        at: point,
-                        origin: lastDragPoint,
-                        perpendicularUnit: perpendicular
-                    )
-                }
-            }
-
-            pointB = point
-            self.lastDragPoint = point
-            return nil
-        }
-    }
-
-    @discardableResult
-    mutating func finishDrag(at point: CanvasPoint) -> Bool {
-        switch phase {
-        case .idle, .pending:
-            return false
-        case .drawingLine:
-            pointB = turnCandidateOrigin ?? point
-            clearTurnCandidate()
-        case .adjustingThickness:
-            _ = updateDrag(to: point)
-        }
-
-        guard let pointA, let pointB, hypot(pointB.x - pointA.x, pointB.y - pointA.y) > 0.5 else {
-            self = .init()
-            return false
-        }
-        phase = .pending
-        lastDragPoint = nil
-        clearTurnCandidate()
-        return true
-    }
-
-    var preview: StraightLinePreview? {
-        guard phase != .idle, let pointA, let pointB else { return nil }
-        return StraightLinePreview(
-            pointA: pointA,
-            pointB: pointB,
-            thicknessHandlePoint: thicknessHandlePoint,
-            isPending: phase == .pending
-        )
-    }
-
-    private mutating func resolveTurnCandidate(
-        at point: CanvasPoint,
-        origin: CanvasPoint,
-        perpendicularUnit: CanvasPoint
-    ) -> Float? {
-        let direction = CanvasPoint(
-            x: perpendicularUnit.y,
-            y: -perpendicularUnit.x
-        )
-        let offsetX = point.x - origin.x
-        let offsetY = point.y - origin.y
-        let parallelDistance = (offsetX * direction.x) + (offsetY * direction.y)
-        let perpendicularDistance = (offsetX * perpendicularUnit.x) + (offsetY * perpendicularUnit.y)
-        let activationDistance = thicknessAdjustmentDeadZone
-        pointB = origin
-
-        if abs(perpendicularDistance) >= activationDistance,
-           abs(perpendicularDistance) > abs(parallelDistance) * 1.15 {
-            phase = .adjustingThickness
-            pointB = origin
-            thicknessDragOrigin = origin
-            thicknessPerpendicularUnit = perpendicularUnit
-            thicknessHandlePoint = point
-            lastDragPoint = point
-            clearTurnCandidate()
-            return Self.adjustedBrushSize(
-                baseBrushSize: baseBrushSize,
-                origin: origin,
-                perpendicularUnit: perpendicularUnit,
-                point: point,
-                deadZone: activationDistance
-            )
-        }
-
-        let cancellationDistance = max(12, min(activationDistance * 0.2, 32))
-        if abs(parallelDistance) > abs(perpendicularDistance),
-           hypot(offsetX, offsetY) >= cancellationDistance {
-            pointB = point
-            clearTurnCandidate()
-        }
-        lastDragPoint = point
-        return nil
-    }
-
-    private mutating func clearTurnCandidate() {
-        turnCandidateOrigin = nil
-        turnCandidatePerpendicularUnit = nil
-    }
-
-    private static func adjustedBrushSize(
-        baseBrushSize: Float,
-        origin: CanvasPoint,
-        perpendicularUnit: CanvasPoint,
-        point: CanvasPoint,
-        deadZone: Double
-    ) -> Float {
-        let offsetX = point.x - origin.x
-        let offsetY = point.y - origin.y
-        let signedDistance = (offsetX * perpendicularUnit.x) + (offsetY * perpendicularUnit.y)
-        let effectiveDistance = max(abs(signedDistance) - deadZone, 0)
-        let signedEffectiveDistance = signedDistance < 0 ? -effectiveDistance : effectiveDistance
-        return min(max(baseBrushSize + Float(signedEffectiveDistance), 1), 1_000)
-    }
-}
-
-enum PolygonSelectionPhase: Sendable {
-    case idle
-    case building
-}
-
-struct PolygonSelectionPreview: Sendable {
-    let vertices: [CanvasPoint]
-    let hoverPoint: CanvasPoint?
-    let closesToFirst: Bool
-}
-
-struct PolygonSelectionInteractionState: Sendable {
-    var phase: PolygonSelectionPhase = .idle
-    var vertices: [CanvasPoint] = []
-    var hoverPoint: CanvasPoint?
-    var combineMode: SelectionCombineMode = .replace
-
-    var preview: PolygonSelectionPreview? {
-        guard phase == .building, !vertices.isEmpty else { return nil }
-        let closesToFirst: Bool
-        if let hoverPoint, let first = vertices.first, vertices.count >= 3 {
-            closesToFirst = hypot(hoverPoint.x - first.x, hoverPoint.y - first.y) <= 12
-        } else {
-            closesToFirst = false
-        }
-        return PolygonSelectionPreview(
-            vertices: vertices,
-            hoverPoint: hoverPoint,
-            closesToFirst: closesToFirst
-        )
-    }
-}
-
-private struct GeneratorRandom {
-    private var state: UInt64
-
-    init(seed: UInt64 = 0x9E37_79B9_7F4A_7C15) {
-        state = seed
-    }
-
-    mutating func float(in range: ClosedRange<Float>) -> Float {
-        let unit = Float(nextUnit())
-        return range.lowerBound + ((range.upperBound - range.lowerBound) * unit)
-    }
-
-    mutating func double(in range: ClosedRange<Double>) -> Double {
-        let unit = nextUnit()
-        return range.lowerBound + ((range.upperBound - range.lowerBound) * unit)
-    }
-
-    private mutating func nextUnit() -> Double {
-        state = state &* 6364136223846793005 &+ 1442695040888963407
-        let mantissa = state >> 11
-        return Double(mantissa) / Double(1 << 53)
-    }
-}
-
 /// non-Sendable 타입을 DispatchQueue 클로저에서 캡처하기 위한 래퍼
 final class WorkspaceUncheckedBox<T>: @unchecked Sendable {
     let value: T
     init(_ value: T) { self.value = value }
-}
-
-private func bgraToRGBA(_ bytes: [UInt8]) -> [UInt8] {
-    guard !bytes.isEmpty else { return bytes }
-    var rgba = bytes
-    for index in stride(from: 0, to: bytes.count, by: 4) {
-        rgba[index] = bytes[index + 2]
-        rgba[index + 1] = bytes[index + 1]
-        rgba[index + 2] = bytes[index]
-        rgba[index + 3] = bytes[index + 3]
-    }
-    return rgba
-}
-
-private func rgbaToBGRA(_ bytes: [UInt8]) -> [UInt8] {
-    guard !bytes.isEmpty else { return bytes }
-    var bgra = bytes
-    for index in stride(from: 0, to: bytes.count, by: 4) {
-        bgra[index] = bytes[index + 2]
-        bgra[index + 1] = bytes[index + 1]
-        bgra[index + 2] = bytes[index]
-        bgra[index + 3] = bytes[index + 3]
-    }
-    return bgra
-}
-
-private func rgbaImage(
-    width: Int,
-    height: Int,
-    bytesPerRow: Int,
-    rgbaBytes: [UInt8]
-) -> CGImage? {
-    guard let provider = CGDataProvider(data: Data(rgbaBytes) as CFData) else {
-        return nil
-    }
-    return CGImage(
-        width: width,
-        height: height,
-        bitsPerComponent: 8,
-        bitsPerPixel: 32,
-        bytesPerRow: bytesPerRow,
-        space: CGColorSpaceCreateDeviceRGB(),
-        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-        provider: provider,
-        decode: nil,
-        shouldInterpolate: true,
-        intent: .defaultIntent
-    )
-}
-
-private func makeRGBAContext(
-    width: Int,
-    height: Int,
-    bytesPerRow: Int,
-    bytes: UnsafeMutableRawPointer
-) -> CGContext? {
-    CGContext(
-        data: bytes,
-        width: width,
-        height: height,
-        bitsPerComponent: 8,
-        bytesPerRow: bytesPerRow,
-        space: CGColorSpaceCreateDeviceRGB(),
-        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue).rawValue
-    )
-}
-
-/// 픽셀 이동 계산 - top-level이라 @MainActor 제약 없이 백그라운드 스레드에서 호출 가능
-private func shiftLayerPixels(
-    snapshot: LayerTextureSnapshot,
-    selection: SelectionShape,
-    dx: Int,
-    dy: Int
-) -> LayerTextureSnapshot {
-    let w = snapshot.width; let h = snapshot.height
-    let bpr = snapshot.bytesPerRow; let bpp = 4
-    var dst = [UInt8](snapshot.pixelData)
-
-    let minX = max(Int(selection.bounds.minX.rounded(.down)), 0)
-    let minY = max(Int(selection.bounds.minY.rounded(.down)), 0)
-    let maxX = min(Int(selection.bounds.maxX.rounded(.up)), w)
-    let maxY = min(Int(selection.bounds.maxY.rounded(.up)), h)
-
-    snapshot.pixelData.withUnsafeBytes { rawBuffer in
-        let src = rawBuffer.bindMemory(to: UInt8.self)
-        if selection.kind == .rectangle {
-            for y in minY..<maxY {
-                for x in minX..<maxX {
-                    let si = (y * bpr) + (x * bpp)
-                    dst[si] = 0; dst[si+1] = 0; dst[si+2] = 0; dst[si+3] = 0
-                }
-            }
-            for y in minY..<maxY {
-                let ny = y + dy; guard ny >= 0, ny < h else { continue }
-                for x in minX..<maxX {
-                    let nx = x + dx; guard nx >= 0, nx < w else { continue }
-                    let si = (y * bpr) + (x * bpp)
-                    let di = (ny * bpr) + (nx * bpp)
-                    dst[di] = src[si]; dst[di+1] = src[si+1]
-                    dst[di+2] = src[si+2]; dst[di+3] = src[si+3]
-                }
-            }
-        } else {
-            let rw = maxX - minX; let rh = maxY - minY
-            var mask = [Bool](repeating: false, count: rw * rh)
-            for ly in 0..<rh {
-                for lx in 0..<rw {
-                    mask[ly * rw + lx] = selection.contains(
-                        CanvasPoint(x: Double(minX + lx) + 0.5, y: Double(minY + ly) + 0.5)
-                    )
-                }
-            }
-            for ly in 0..<rh {
-                for lx in 0..<rw {
-                    guard mask[ly * rw + lx] else { continue }
-                    let si = ((minY+ly) * bpr) + ((minX+lx) * bpp)
-                    dst[si] = 0; dst[si+1] = 0; dst[si+2] = 0; dst[si+3] = 0
-                }
-            }
-            for ly in 0..<rh {
-                for lx in 0..<rw {
-                    guard mask[ly * rw + lx] else { continue }
-                    let x = minX+lx; let y = minY+ly
-                    let si = (y * bpr) + (x * bpp)
-                    let nx = x + dx; let ny = y + dy
-                    guard nx >= 0, ny >= 0, nx < w, ny < h else { continue }
-                    let di = (ny * bpr) + (nx * bpp)
-                    dst[di] = src[si]; dst[di+1] = src[si+1]
-                    dst[di+2] = src[si+2]; dst[di+3] = src[si+3]
-                }
-            }
-        }
-    }
-    return LayerTextureSnapshot(width: w, height: h, bytesPerRow: bpr, pixelData: Data(dst))
-}
-
-private func affineTransformLayerPixels(
-    snapshot: LayerTextureSnapshot,
-    selection: SelectionShape,
-    preview: FreeTransformPreview
-) -> LayerTextureSnapshot {
-    let width = snapshot.width
-    let height = snapshot.height
-    let bytesPerRow = snapshot.bytesPerRow
-    let bytesPerPixel = 4
-
-    let minX = max(Int(selection.bounds.minX.rounded(.down)), 0)
-    let minY = max(Int(selection.bounds.minY.rounded(.down)), 0)
-    let maxX = min(Int(selection.bounds.maxX.rounded(.up)), width)
-    let maxY = min(Int(selection.bounds.maxY.rounded(.up)), height)
-    guard minX < maxX, minY < maxY else { return snapshot }
-
-    let cropWidth = maxX - minX
-    let cropHeight = maxY - minY
-    let cropBytesPerRow = cropWidth * bytesPerPixel
-
-    var sourceBGRA = [UInt8](snapshot.pixelData)
-
-    // 選択領域のクロップを BGRA のまま抽出し、ソースから消去
-    var cropBGRA = [UInt8](repeating: 0, count: cropBytesPerRow * cropHeight)
-    func extractSelectedPixels(maskBytes: UnsafeBufferPointer<UInt8>?) {
-        for localY in 0..<cropHeight {
-            let y = minY + localY
-            for localX in 0..<cropWidth {
-                let x = minX + localX
-                let isSelected: Bool
-                if let maskBytes {
-                    let maskIndex = (y * width) + x
-                    isSelected = maskIndex < maskBytes.count && maskBytes[maskIndex] > 0
-                } else {
-                    isSelected = true
-                }
-                guard isSelected else { continue }
-                let si = (y * bytesPerRow) + (x * bytesPerPixel)
-                let ci = (localY * cropBytesPerRow) + (localX * bytesPerPixel)
-                cropBGRA[ci] = sourceBGRA[si]; cropBGRA[ci+1] = sourceBGRA[si+1]
-                cropBGRA[ci+2] = sourceBGRA[si+2]; cropBGRA[ci+3] = sourceBGRA[si+3]
-                sourceBGRA[si] = 0; sourceBGRA[si+1] = 0
-                sourceBGRA[si+2] = 0; sourceBGRA[si+3] = 0
-            }
-        }
-    }
-
-    if selection.kind == .rectangle {
-        extractSelectedPixels(maskBytes: nil)
-    } else if let maskData = selection.maskData,
-              maskData.canvasWidth == width,
-              maskData.canvasHeight == height {
-        maskData.withAlphaBytes { maskBytes in
-            extractSelectedPixels(maskBytes: maskBytes)
-        }
-    } else {
-        var fullMaskBytes = [UInt8](repeating: 0, count: width * height)
-        for y in minY..<maxY {
-            for x in minX..<maxX {
-                let point = CanvasPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)
-                if selection.contains(point) {
-                    fullMaskBytes[(y * width) + x] = 255
-                }
-            }
-        }
-        fullMaskBytes.withUnsafeBufferPointer { maskBytes in
-            extractSelectedPixels(maskBytes: maskBytes)
-        }
-    }
-
-    // vImage でアフィン変換（BGRA のまま処理、RGBA 変換不要）
-    guard let inverseTransform = freeTransformAffineTransform(bounds: selection.bounds, preview: preview).invertedIfPossible else {
-        return snapshot
-    }
-
-    let transformedCorners = freeTransformCornerPoints(bounds: selection.bounds, preview: preview)
-    let transformedBounds = CanvasRect.bounding(points: transformedCorners)
-    let outMinX = max(Int(transformedBounds.minX.rounded(.down)) - 1, 0)
-    let outMinY = max(Int(transformedBounds.minY.rounded(.down)) - 1, 0)
-    let outMaxX = min(Int(transformedBounds.maxX.rounded(.up)) + 1, width)
-    let outMaxY = min(Int(transformedBounds.maxY.rounded(.up)) + 1, height)
-    guard outMinX < outMaxX, outMinY < outMaxY else {
-        return LayerTextureSnapshot(width: width, height: height, bytesPerRow: bytesPerRow, pixelData: Data(sourceBGRA))
-    }
-
-    let outWidth = outMaxX - outMinX
-    let outHeight = outMaxY - outMinY
-    let outBytesPerRow = outWidth * bytesPerPixel
-    var transformedBGRA = [UInt8](repeating: 0, count: outBytesPerRow * outHeight)
-
-    // アフィン変換をピクセルループで実行（BGRA のまま、Float 演算で高速化）
-    let ia = Float(inverseTransform.a); let ib = Float(inverseTransform.b)
-    let ic = Float(inverseTransform.c); let id = Float(inverseTransform.d)
-    let itx = Float(inverseTransform.tx); let ity = Float(inverseTransform.ty)
-    let cropW = Float(cropWidth); let cropH = Float(cropHeight)
-    let fMinX = Float(minX); let fMinY = Float(minY)
-
-    for y in outMinY..<outMaxY {
-        let fy = Float(y) + 0.5
-        let localY = y - outMinY
-        for x in outMinX..<outMaxX {
-            let fx = Float(x) + 0.5
-            // アフィン逆変換
-            let sx = ia * fx + ic * fy + itx - fMinX - 0.5
-            let sy = ib * fx + id * fy + ity - fMinY - 0.5
-
-            // バイリニアサンプリング（Float で処理）
-            let x0 = Int(sx); let y0 = Int(sy)
-            guard x0 >= -1, y0 >= -1, x0 < Int(cropW), y0 < Int(cropH) else { continue }
-
-            let x1 = x0 + 1; let y1 = y0 + 1
-            let tx = sx - Float(x0); let ty = sy - Float(y0)
-
-            func sampleByte(_ px: Int, _ py: Int, _ ch: Int) -> Float {
-                guard px >= 0, py >= 0, px < cropWidth, py < cropHeight else { return 0 }
-                return Float(cropBGRA[(py * cropBytesPerRow) + (px * bytesPerPixel) + ch])
-            }
-
-            let a00 = sampleByte(x0,y0,3); let a10 = sampleByte(x1,y0,3)
-            let a01 = sampleByte(x0,y1,3); let a11 = sampleByte(x1,y1,3)
-            let srcA = (a00*(1-tx) + a10*tx)*(1-ty) + (a01*(1-tx) + a11*tx)*ty
-            guard srcA > 0 else { continue }
-
-            let di = (localY * outBytesPerRow) + ((x - outMinX) * bytesPerPixel)
-            for ch in 0..<4 {
-                let c00 = sampleByte(x0,y0,ch); let c10 = sampleByte(x1,y0,ch)
-                let c01 = sampleByte(x0,y1,ch); let c11 = sampleByte(x1,y1,ch)
-                let sampled = (c00*(1-tx) + c10*tx)*(1-ty) + (c01*(1-tx) + c11*tx)*ty
-                transformedBGRA[di+ch] = UInt8(min(255, max(0, sampled.rounded())))
-            }
-        }
-    }
-
-    // 変換結果をソース画像にコンポジット（プリマルチアルファ合成）
-    for localY in 0..<outHeight {
-        let y = outMinY + localY
-        guard y >= 0, y < height else { continue }
-        for localX in 0..<outWidth {
-            let x = outMinX + localX
-            guard x >= 0, x < width else { continue }
-            let si = (localY * outBytesPerRow) + (localX * bytesPerPixel)
-            let srcA = Float(transformedBGRA[si+3]) / 255.0
-            guard srcA > 0 else { continue }
-            let di = (y * bytesPerRow) + (x * bytesPerPixel)
-            let dstA = Float(sourceBGRA[di+3]) / 255.0
-            let outA = srcA + dstA * (1 - srcA)
-            guard outA > 0 else { continue }
-            for ch in 0..<3 {
-                let srcC = Float(transformedBGRA[si+ch]) / 255.0
-                let dstC = Float(sourceBGRA[di+ch]) / 255.0
-                sourceBGRA[di+ch] = UInt8(min(255, max(0, ((srcC + dstC * (1-srcA)) / outA * 255).rounded())))
-            }
-            sourceBGRA[di+3] = UInt8(min(255, (outA * 255).rounded()))
-        }
-    }
-
-    return LayerTextureSnapshot(width: width, height: height, bytesPerRow: bytesPerRow, pixelData: Data(sourceBGRA))
-}
-
-private extension CGAffineTransform {
-    var invertedIfPossible: CGAffineTransform? {
-        let determinant = a * d - b * c
-        guard abs(determinant) > 0.000001 else { return nil }
-        return inverted()
-    }
-}
-
-private func bilinearSamplePremultipliedRGBA(
-    bytes: [UInt8],
-    width: Int,
-    height: Int,
-    bytesPerRow: Int,
-    x: Double,
-    y: Double
-) -> (Double, Double, Double, Double) {
-    guard width > 0, height > 0 else { return (0, 0, 0, 0) }
-
-    let x0 = Int(floor(x))
-    let y0 = Int(floor(y))
-    let x1 = x0 + 1
-    let y1 = y0 + 1
-    let tx = x - Double(x0)
-    let ty = y - Double(y0)
-
-    func pixel(_ px: Int, _ py: Int) -> (Double, Double, Double, Double) {
-        guard px >= 0, py >= 0, px < width, py < height else { return (0, 0, 0, 0) }
-        let index = (py * bytesPerRow) + (px * 4)
-        return (
-            Double(bytes[index]) / 255.0,
-            Double(bytes[index + 1]) / 255.0,
-            Double(bytes[index + 2]) / 255.0,
-            Double(bytes[index + 3]) / 255.0
-        )
-    }
-
-    let p00 = pixel(x0, y0)
-    let p10 = pixel(x1, y0)
-    let p01 = pixel(x0, y1)
-    let p11 = pixel(x1, y1)
-
-    func lerp(_ a: Double, _ b: Double, _ t: Double) -> Double {
-        a + ((b - a) * t)
-    }
-
-    let top = (
-        lerp(p00.0, p10.0, tx),
-        lerp(p00.1, p10.1, tx),
-        lerp(p00.2, p10.2, tx),
-        lerp(p00.3, p10.3, tx)
-    )
-    let bottom = (
-        lerp(p01.0, p11.0, tx),
-        lerp(p01.1, p11.1, tx),
-        lerp(p01.2, p11.2, tx),
-        lerp(p01.3, p11.3, tx)
-    )
-
-    return (
-        lerp(top.0, bottom.0, ty),
-        lerp(top.1, bottom.1, ty),
-        lerp(top.2, bottom.2, ty),
-        lerp(top.3, bottom.3, ty)
-    )
 }
 
 // Interaction workflows reuse the existing document and rendering transactions.
@@ -19716,9 +16949,9 @@ extension WorkspaceViewModel {
         canAdjustRecentTextureFill = false
     }
 
-    func isSavedHistoryEntry(_ id: UUID) -> Bool { savedHistoryEntryID == id }
+    func isSavedHistoryEntry(_ id: UUID) -> Bool { savedHistoryPoint?.entryID == id }
     var isInitialHistorySavepoint: Bool {
-        savedHistoryWasInitial && savedHistoryPoint?.generation == documentRenderGeneration &&
+        savedHistoryPoint?.entryID == nil && savedHistoryPoint?.generation == documentRenderGeneration &&
             savedHistoryPoint?.contentStateID == bootstrap.historyController.initialVisibleHistoryContentStateID
     }
 

@@ -13,8 +13,10 @@ struct PersistenceSaveQueueTests {
 
         let auditStore = PerformanceAuditStore()
         let sharedServices = try AppSharedMetalServices(metalContext: metalContext, textureAuditStore: auditStore)
+        let workspace = WorkspaceStore()
+        workspace.updateDocument { $0.canvasSize = .init(width: 256, height: 256) }
         let bootstrap = try AppBootstrap(
-            workspaceStore: WorkspaceStore(),
+            workspaceStore: workspace,
             metalContext: metalContext,
             layerSurfaceStore: StageOneLayerSurfaceStore(),
             sharedMetalServices: sharedServices

@@ -73,6 +73,7 @@ struct OpenProjectResult: Sendable {
     var resourceReservation: WorkingResourceBudget.Reservation? = nil
     var fileRevision: ProjectFileRevision? = nil
     var preparedTextures: PreparedProjectTextures? = nil
+    var tiledGeneration: UUID?
     var restoredOlderRecovery = false
 
     init(
@@ -115,6 +116,8 @@ struct FrozenProjectCapture: @unchecked Sendable {
     var savedSnapshots: [PersistentCanvasSnapshotPayload]
     var previewTexture: MTLTexture?
     var reusedLayerResources: [EncodedProjectLayerResource] = []
+    var tileJournals: [LayerResourceKey: LayerChangeJournal] = [:]
+    var tiledBaseline: TiledProjectBaseline?
     var resourceTokens: [ProjectCaptureResourceToken] = []
     var pinnedResources: [StageOneLayerSurfaceStore.FrozenRead] = []
     var resourceReservation: WorkingResourceBudget.Reservation? = nil
@@ -130,6 +133,8 @@ struct QueuedProjectCapture: Sendable {
     var hasPreviewTexture: Bool
     var textureBatch: DeferredTextureCloneBatch
     var reusedLayerResources: [EncodedProjectLayerResource] = []
+    var tileJournals: [LayerResourceKey: LayerChangeJournal] = [:]
+    var tiledBaseline: TiledProjectBaseline?
     var resourceTokens: [ProjectCaptureResourceToken] = []
     var pinnedResources: [StageOneLayerSurfaceStore.FrozenRead] = []
     var resourceReservation: WorkingResourceBudget.Reservation? = nil
@@ -144,11 +149,12 @@ struct QueuedProjectCapture: Sendable {
                 .init(layer: descriptor.layer, resourceKind: descriptor.kind, texture: texture)
             }, referenceImages: referenceImages, savedSnapshots: savedSnapshots,
             previewTexture: hasPreviewTexture ? textures.last : nil,
-            reusedLayerResources: reusedLayerResources, resourceTokens: resourceTokens, pinnedResources: pinnedResources, resourceReservation: resourceReservation)
+            reusedLayerResources: reusedLayerResources, tileJournals: tileJournals, tiledBaseline: tiledBaseline, resourceTokens: resourceTokens, pinnedResources: pinnedResources, resourceReservation: resourceReservation)
     }
 }
 
 struct ProjectWriteOutcome: Sendable, Equatable {
+    var tileWork: ProjectTileWriteStatistics? = nil
     var previewPNGData: Data?
     var versionBackupURL: URL?
     var versionBackupWarning: String?
@@ -201,6 +207,25 @@ final class PersistenceController {
     private let archiveReadLimits: ProjectArchiveReadLimits
     private let canvasCapacityPolicy: CanvasCapacityPolicy
     private var incrementalRecoveryNeedsFullCapture = false
+    private let tileBaseLock = NSLock()
+    private var tileBase: TiledProjectBaseline?
+
+    /// Bind the disk generation to the newly installed surfaces' own change journals.
+    func didInstallProject(_ result: OpenProjectResult) {
+        let base = result.tiledGeneration.map { generation in
+            let keys = result.layerSnapshots.map { LayerResourceKey(layerID: $0.layerID, kind: $0.resourceKind) }
+            return TiledProjectBaseline(generation: generation, revision: result.fileRevision, journals: Dictionary(uniqueKeysWithValues:
+                keys.map { ($0, layerSurfaceStore.changeJournal(for: $0)) }))
+        }
+        tileBaseLock.withLock { tileBase = base }
+    }
+
+    func didWriteFinderThumbnail(previous: ProjectFileRevision?, current: ProjectFileRevision?) {
+        tileBaseLock.withLock {
+            if let previous, tileBase?.revision == previous { tileBase?.revision = current }
+        }
+    }
+
     private let savedResourceCache: ProjectSavedResourceCache
     var cachedSaveResourceByteCount: Int { savedResourceCache.residentBytes }
     func purgeSaveResourceCache() { savedResourceCache.purge() }
@@ -244,6 +269,12 @@ final class PersistenceController {
         referenceImages: [ProjectReferenceImagePayload] = [],
         savedSnapshots: [PersistentCanvasSnapshotPayload] = []
     ) throws {
+        if fileURL.pathExtension.lowercased() == "artflex", TiledProjectArchive.prefers(workspaceStore.state.document.canvasSize) {
+            let capture = try enqueueProjectCapture(referenceImages: referenceImages, savedSnapshots: savedSnapshots,
+                                                    formalDestination: fileURL).waitUntilReady()
+            _ = try writeTiledCapture(capture, to: fileURL)
+            return
+        }
         let payload = try captureProjectPayload(
             referenceImages: referenceImages,
             savedSnapshots: savedSnapshots
@@ -282,7 +313,8 @@ final class PersistenceController {
         savedSnapshots: [PersistentCanvasSnapshotPayload] = [],
         previewTexture: MTLTexture? = nil,
         allowsResourceReuse: Bool = true,
-        sharesImmutableResources: Bool = true
+        sharesImmutableResources: Bool = true,
+        formalDestination: URL? = nil
     ) throws -> QueuedProjectCapture {
         let state = workspaceStore.state
         var sources: [(layer: LayerRecord, resourceKind: LayerHistoryResourceKind, texture: MTLTexture)] = []
@@ -307,8 +339,10 @@ final class PersistenceController {
             return ProjectCaptureResourceToken(key: key, cursor: layerSurfaceStore.changeJournal(for: key).cursor,
                                                source: source.texture)
         }
+        let tiled = formalDestination?.pathExtension.lowercased() == "artflex" && TiledProjectArchive.prefers(state.document.canvasSize)
+        let journals = tiled ? Dictionary(uniqueKeysWithValues: tokens.map { ($0.key, layerSurfaceStore.changeJournal(for: $0.key)) }) : [:]
         var reused: [EncodedProjectLayerResource] = []
-        if allowsResourceReuse {
+        if allowsResourceReuse && !tiled {
             sources = zip(sources, tokens).compactMap { source, token in
                 if let encoded = savedResourceCache.resource(matching: token) {
                     reused.append(encoded)
@@ -325,7 +359,7 @@ final class PersistenceController {
             ApplicationResourceLedger.multiply($0.width, $0.height), $0.pixelFormat == .rgba16Float ? 8 : ($0.pixelFormat == .r8Unorm ? 1 : 4)) }
         let cpuPeak = ApplicationResourceLedger.add(rawBytes.reduce(0, ApplicationResourceLedger.add),
             ApplicationResourceLedger.multiply(rawBytes.max() ?? 0, 2))
-        let reservation = try serializer.reserveWorkingMemory(bytes: cpuPeak)
+        let reservation = try serializer.reserveWorkingMemory(bytes: tiled ? min(cpuPeak, 40 * 1024 * 1024) : cpuPeak)
         let pinned = try sources.map { try layerSurfaceStore.freezeRead(for: .init(layerID: $0.layer.id, kind: $0.resourceKind)) }
         // Queued production saves own COW resources. Legacy synchronous callers may still
         // retain mutable texture aliases, so their compatibility API promises independent copies.
@@ -340,6 +374,7 @@ final class PersistenceController {
             hasPreviewTexture: previewTexture != nil,
             textureBatch: pendingTextures,
             reusedLayerResources: reused,
+            tileJournals: journals, tiledBaseline: tiled ? tileBaseLock.withLock { tileBase } : nil,
             resourceTokens: tokens,
             pinnedResources: pinned,
             resourceReservation: reservation
@@ -387,15 +422,7 @@ final class PersistenceController {
             positions[.init(layerID: $0.layerID, kind: $0.resourceKind), default: .max]
                 < positions[.init(layerID: $1.layerID, kind: $1.resourceKind), default: .max]
         }
-        let previewPNGData: Data?
-        if let previewTexture = capture.previewTexture {
-            previewPNGData = try autoreleasepool {
-                try thumbnailEncoder.encodePNG(from: serializer.downsampledSnapshot(texture: previewTexture,
-                    divisor: max(1, (max(previewTexture.width, previewTexture.height) + 511) / 512)))
-            }
-        } else {
-            previewPNGData = nil
-        }
+        let previewPNGData = try previewPNG(for: capture)
         return ProjectArchivePayload(
             package: ProjectPackage.fromWorkspace(
                 capture.workspace,
@@ -407,6 +434,38 @@ final class PersistenceController {
             encodedLayerResources: encodedResources,
             resourceReservation: capture.resourceReservation
         )
+    }
+
+    private func previewPNG(for capture: FrozenProjectCapture) throws -> Data? {
+        guard let texture = capture.previewTexture else { return nil }
+        return try autoreleasepool {
+            try thumbnailEncoder.encodePNG(from: serializer.downsampledSnapshot(texture: texture,
+                divisor: max(1, (max(texture.width, texture.height) + 511) / 512)))
+        }
+    }
+
+    func writeTiledCapture(_ capture: FrozenProjectCapture, to url: URL, context: ProjectReadContext? = nil,
+                           expectedFileRevision: ProjectFileRevision? = nil, recordsVersionBackup: Bool = true) throws -> ProjectWriteOutcome {
+        let preview = try previewPNG(for: capture)
+        return try ProjectFileAccess.write(url) { coordinated in
+            let write = try TiledProjectArchive.write(capture: capture, previewPNG: preview, serializer: serializer,
+                to: coordinated, limits: archiveReadLimits, expectedRevision: expectedFileRevision, context: context)
+
+            let audit = PerformanceAuditStore.shared
+            if audit.isRecordingEnabled {
+                audit.recordInt("ProjectSave.pixelBytesRead", value: write.statistics.pixelBytesRead)
+                audit.recordInt("ProjectSave.compressedPixelBytesWritten", value: write.statistics.compressedPixelBytesWritten)
+                audit.recordInt("ProjectSave.changedTileCount", value: write.statistics.changedTileCount)
+            }
+            var outcome = versionOutcome(for: coordinated, documentID: capture.workspace.document.metadata.drawingStatsID,
+                                         previewPNGData: preview, recordsVersionBackup: recordsVersionBackup)
+            outcome.fileRevision = try ProjectFileRevision.read(coordinated)
+            outcome.tileWork = write.statistics
+            var base = write.baseline
+            base.revision = outcome.fileRevision
+            tileBaseLock.withLock { tileBase = base }
+            return outcome
+        }
     }
 
     private func encodeLayerInStrips(_ resource: FrozenProjectLayerResource, context: ProjectReadContext?) throws -> EncodedProjectLayerResource {
@@ -481,9 +540,14 @@ final class PersistenceController {
             try data.write(to: fileURL, options: .atomic)
         }
 
+        return versionOutcome(for: fileURL, documentID: payload.package.document.metadata.drawingStatsID,
+                              previewPNGData: payload.previewPNGData, recordsVersionBackup: recordsVersionBackup)
+    }
+
+    private func versionOutcome(for fileURL: URL, documentID: UUID, previewPNGData: Data?, recordsVersionBackup: Bool) -> ProjectWriteOutcome {
         guard recordsVersionBackup else {
             return ProjectWriteOutcome(
-                previewPNGData: payload.previewPNGData,
+                previewPNGData: previewPNGData,
                 versionBackupURL: nil,
                 versionBackupWarning: nil
             )
@@ -491,18 +555,18 @@ final class PersistenceController {
 
         let versionResult = archiveVerifiedProjectVersion(
             at: fileURL,
-            documentID: payload.package.document.metadata.drawingStatsID
+            documentID: documentID
         )
         switch versionResult {
         case .success(let backupURL):
             return ProjectWriteOutcome(
-                previewPNGData: payload.previewPNGData,
+                previewPNGData: previewPNGData,
                 versionBackupURL: backupURL,
                 versionBackupWarning: nil
             )
         case .failure(let error):
             return ProjectWriteOutcome(
-                previewPNGData: payload.previewPNGData,
+                previewPNGData: previewPNGData,
                 versionBackupURL: nil,
                 versionBackupWarning: "工程已保存，但版本副本创建失败：\(error.localizedDescription)"
             )
@@ -593,7 +657,7 @@ final class PersistenceController {
             )
             defer { try? fileManager.removeItem(at: stagingURL) }
 
-            try fileManager.copyItem(at: standardizedSource, to: stagingURL)
+            try ProjectFileAccess.cloneOrCopy(from: standardizedSource, to: stagingURL)
             _ = try inspectProject(from: stagingURL)
             try fileManager.moveItem(at: stagingURL, to: finalURL)
             pruneProjectVersionBackups(in: documentDirectory, preserving: finalURL)
@@ -848,6 +912,9 @@ final class PersistenceController {
         context: ProjectReadContext? = nil
     ) throws -> ProjectOpenInspection {
         try context?.check()
+        if ProjectTileDatabase.recognizes(fileURL) {
+            return try TiledProjectArchive.inspect(at: fileURL, limits: archiveReadLimits, context: context)
+        }
         if IncrementalRecoveryArchive.exists(at: fileURL) {
             return try IncrementalRecoveryArchive.inspect(at: fileURL, limits: archiveReadLimits,
                                                           verifyTileFiles: verifyRecoveryTileFiles, context: context)
@@ -931,7 +998,12 @@ final class PersistenceController {
         }
         let payload: ProjectArchivePayload
         let storageFormat: ProjectStorageFormat
-        if IncrementalRecoveryArchive.exists(at: fileURL) {
+        var tiledGeneration: UUID?
+        if ProjectTileDatabase.recognizes(fileURL) {
+            (payload, tiledGeneration) = try TiledProjectArchive.read(at: fileURL, limits: archiveReadLimits, context: readContext,
+                                                                    preflight: preflight, consumeLayer: consume)
+            storageFormat = .archiveV2
+        } else if IncrementalRecoveryArchive.exists(at: fileURL) {
             try preflight(inspectProject(from: fileURL))
             payload = try IncrementalRecoveryArchive.read(at: fileURL, limits: archiveReadLimits, context: readContext, consumeLayer: consume)
             storageFormat = .archiveV2
@@ -984,6 +1056,7 @@ final class PersistenceController {
             storageFormat: storageFormat
         )
         try readContext.check()
+        result.tiledGeneration = tiledGeneration
         if stager != nil { result.preparedTextures = .init(textures: prepared) }
         return result
     }

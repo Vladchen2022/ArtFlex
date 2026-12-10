@@ -79,6 +79,11 @@ enum IncrementalRecoveryArchive {
         let manifestURL = url.appendingPathComponent(IncrementalRecoveryManifest.filename)
         let data = try readRegularFile(manifestURL, maximumBytes: limits.maximumManifestBytes)
         let result = try JSONDecoder().decode(IncrementalRecoveryManifest.self, from: data)
+        try validate(result, limits: limits)
+        return result
+    }
+
+    static func validate(_ result: IncrementalRecoveryManifest, limits: ProjectArchiveReadLimits) throws {
         guard result.version == 1, result.canvasSize.width > 0, result.canvasSize.height > 0,
               result.canvasSize.width <= limits.maximumCanvasEdge, result.canvasSize.height <= limits.maximumCanvasEdge,
               result.canvasSize.width * result.canvasSize.height <= limits.maximumCanvasPixelCount,
@@ -106,7 +111,6 @@ enum IncrementalRecoveryArchive {
                 total = sum
             }
         }
-        return result
     }
 
     static func write(_ capture: FrozenRecoveryCapture, serializer: LayerTextureSerializer,
@@ -185,6 +189,11 @@ enum IncrementalRecoveryArchive {
                                 context: ProjectReadContext? = nil) throws -> ProjectOpenInspection {
         let metadata = try ProjectArchiveV2Reader(limits: limits, context: context)
             .inspect(from: url.appendingPathComponent("metadata"))
+        return try inspect(metadata: metadata, manifest: manifest, limits: limits)
+    }
+
+    static func inspect(metadata: ProjectArchiveInspection, manifest: IncrementalRecoveryManifest,
+                        limits: ProjectArchiveReadLimits) throws -> ProjectOpenInspection {
         let doc = metadata.workspace.document
         var expected = Set(doc.paintLayers.map { LayerResourceKey(layerID: $0.id, kind: .content) })
         for layer in doc.paintLayers where layer.mask != nil { expected.insert(.init(layerID: layer.id, kind: .mask)) }
@@ -206,7 +215,16 @@ enum IncrementalRecoveryArchive {
         let manifest = try manifest(at: url, limits: limits)
         _ = try inspect(at: url, manifest: manifest, limits: limits)
         var payload = try ProjectArchiveV2Reader(limits: limits, context: context).read(from: url.appendingPathComponent("metadata"))
-        payload.package.layerSnapshots = try manifest.resources.enumerated().map { index, resource in
+        payload.package.layerSnapshots = try assemble(manifest, context: context, consumeLayer: consumeLayer) {
+            try readTile($0, at: url, limits: limits)
+        }
+        return payload
+    }
+
+    static func assemble(_ manifest: IncrementalRecoveryManifest, context: ProjectReadContext?,
+                         consumeLayer: ((LayerHistorySnapshot, CanvasSize) throws -> Void)?,
+                         pixelsForTile: (RecoveryTile) throws -> Data) throws -> [LayerHistorySnapshot] {
+        try manifest.resources.enumerated().map { index, resource in
             try context?.check()
             context?.report(.layers, completed: index, total: manifest.resources.count)
             let bpp = resource.encoding.bytesPerPixel
@@ -214,7 +232,7 @@ enum IncrementalRecoveryArchive {
             var pixels = Data(count: rowBytes * manifest.canvasSize.height)
             for tile in resource.tiles {
                 try context?.check()
-                let bytes = try readTile(tile, at: url, limits: limits)
+                let bytes = try pixelsForTile(tile)
                 pixels.withUnsafeMutableBytes { target in
                     bytes.withUnsafeBytes { source in
                         for row in 0..<tile.region.height {
@@ -230,13 +248,16 @@ enum IncrementalRecoveryArchive {
             if let consumeLayer { try consumeLayer(snapshot, manifest.canvasSize); snapshot.texture.pixelData = Data() }
             return snapshot
         }
-        return payload
     }
 
     private static func readTile(_ tile: RecoveryTile, at url: URL, limits: ProjectArchiveReadLimits) throws -> Data {
         let directory = url.appendingPathComponent("tiles")
         guard try directory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw CocoaError(.fileReadCorruptFile) }
         let stored = try readRegularFile(directory.appendingPathComponent(tile.filename), maximumBytes: limits.maximumStoredAssetBytes)
+        return try decode(tile, stored: stored)
+    }
+
+    static func decode(_ tile: RecoveryTile, stored: Data) throws -> Data {
         guard stored.count == tile.storedBytes else { throw CocoaError(.fileReadCorruptFile) }
         let bytes = try ZlibCodec.decompress(stored, expectedSize: tile.byteCount)
         guard ProjectReferenceImageHash.sha256Hex(bytes) == tile.sha256 else { throw ProjectArchiveV2Error.checksumMismatch(tile.filename) }

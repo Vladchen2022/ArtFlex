@@ -53,6 +53,7 @@ struct MainToolbarView: View {
             .disabled(hostViewModel.isProjectSaving)
             Menu {
                 if let command = hostViewModel.command("saveAs") { WorkspaceCommandButton(command: command) }
+                if let command = hostViewModel.command("compatibleCopy") { WorkspaceCommandButton(command: command) }
             } label: { Image(systemName: "chevron.down") }
             .menuStyle(.borderlessButton).fixedSize().help("更多保存操作")
 

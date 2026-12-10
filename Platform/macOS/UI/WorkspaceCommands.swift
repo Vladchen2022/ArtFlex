@@ -33,7 +33,7 @@ extension WorkspaceViewModel {
     var commandEditingTarget: WorkspaceViewModel { commandRoot.ideationActiveBranchViewModel ?? commandRoot }
 
     private func commandTarget(_ id: String) -> WorkspaceViewModel {
-        ["new", "open", "save", "saveAs", "export"].contains(id) ? commandRoot : commandEditingTarget
+        ["new", "open", "save", "saveAs", "compatibleCopy", "export"].contains(id) ? commandRoot : commandEditingTarget
     }
 
     func command(_ id: String) -> WorkspaceCommand? { searchableCommands.first { $0.id == id } }
@@ -67,6 +67,7 @@ extension WorkspaceViewModel {
             .init(id: "open", title: "打开工程", category: "文件", shortcut: "⌘O", unavailableReason: persistenceBlock, action: openProject),
             .init(id: "save", title: "保存工程", category: "文件", shortcut: "⌘S", unavailableReason: persistenceBlock, action: { self.saveProject() }),
             .init(id: "saveAs", title: "另存为…", category: "文件", shortcut: "⇧⌘S", unavailableReason: persistenceBlock, action: { self.saveProject(asNewFile: true) }),
+            .init(id: "compatibleCopy", title: "导出旧版兼容工程副本…", category: "文件", unavailableReason: persistenceBlock, action: { self.exportCompatibleProjectCopy() }),
             .init(id: "export", title: "导出图像", category: "文件", shortcut: "⌘E", unavailableReason: persistenceBlock, action: presentRasterExportSheet),
             .init(id: "undo", title: "撤销", category: "编辑", shortcut: "⌘Z", unavailableReason: canUndo || hasPendingBrushEdits || hasModalEditSession ? nil : "没有可撤销操作", action: undo),
             .init(id: "redo", title: "重做", category: "编辑", shortcut: "⇧⌘Z", unavailableReason: canRedo ? nil : "没有可重做操作", action: redo),
@@ -94,7 +95,7 @@ extension WorkspaceViewModel {
         return commands.filter { command in
             guard isSimplePainting else { return true }
             switch command.id {
-            case "new", "open", "save", "saveAs", "export", "undo", "redo", "clearSelection",
+            case "new", "open", "save", "saveAs", "compatibleCopy", "export", "undo", "redo", "clearSelection",
                  "fit", "actualSize", "zoomIn", "zoomOut", "newLayer", "duplicate":
                 return true
             case "transform": return simplePaintingAllows(.freeTransform)
@@ -227,6 +228,7 @@ private struct ArtFlexWorkspaceMenuItems: View {
         case .save:
             command("save", host)
             command("saveAs", host)
+            command("compatibleCopy", host)
             Divider()
             command("export", host)
         case .history:

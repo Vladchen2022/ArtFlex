@@ -92,7 +92,7 @@ struct InteractiveWorkloadPerformanceTests {
                         if saved != nil { break }
                         try await Task.sleep(for: .milliseconds(10))
                     }
-                    #expect(saved == true)
+                    #expect(saved == true, "保存状态 \(viewModel.status?.message ?? "无")")
                     let saveMs = ms(saveStart)
                     let measured = audit.snapshot()
                     var usage = rusage(); getrusage(RUSAGE_SELF, &usage)
@@ -106,7 +106,11 @@ struct InteractiveWorkloadPerformanceTests {
                         "selection_history_ms": fillAudit.latestDuration("WorkspaceViewModel.applyPixelOperation.historyCheckpoint") ?? -1,
                         "selection_copy_ms": fillAudit.latestDuration("WorkspaceViewModel.applyPixelOperation.stagingCopy") ?? -1,
                         "selection_staging_bytes": fillAudit.latestInt("WorkspaceViewModel.applyPixelOperation.stagingBytes") ?? -1,
-                        "save_ms": saveMs, "save_prepare_ms": measured.latestDuration("ProjectSave.prepareOnMain") ?? -1,
+                        "save_ms": saveMs,
+                        "save_tile_readback_ms": measured.latestDuration("ProjectSave.tileReadback") ?? -1,
+                        "save_pixel_bytes_read": measured.latestInt("ProjectSave.pixelBytesRead") ?? -1,
+                        "save_pixel_bytes_written_compressed": measured.latestInt("ProjectSave.compressedPixelBytesWritten") ?? -1,
+                        "save_changed_tiles": measured.latestInt("ProjectSave.changedTileCount") ?? -1, "save_prepare_ms": measured.latestDuration("ProjectSave.prepareOnMain") ?? -1,
                         "save_readback_ms": measured.latestDuration("ProjectSave.materialize") ?? -1,
                         "save_write_ms": measured.latestDuration("ProjectSave.write") ?? -1,
                         "gpu_before_stroke": beforeGPU, "gpu_live_stroke": liveGPU,

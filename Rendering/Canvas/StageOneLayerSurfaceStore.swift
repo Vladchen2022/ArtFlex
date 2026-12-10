@@ -603,12 +603,23 @@ final class StageOneLayerSurfaceStore {
     }
 
     func maskTexture(for layerID: LayerID) -> MTLTexture? {
+        guard let texture = writableMask(for: layerID) else { return nil }
+        recordChange(for: .init(layerID: layerID, kind: .mask))
+        return texture
+    }
+
+    func editMask(for layerID: LayerID, _ render: (MTLTexture) -> BrushPixelBounds?) {
+        guard let texture = writableMask(for: layerID), let bounds = render(texture) else { return }
+        recordChange(for: .init(layerID: layerID, kind: .mask),
+                     region: .init(originX: bounds.originX, originY: bounds.originY, width: bounds.width, height: bounds.height))
+    }
+
+    private func writableMask(for layerID: LayerID) -> MTLTexture? {
         guard maskTexturesByLayerID[layerID] != nil else { return nil }
         do {
             if !isKnownUniquelyReferenced(&maskTexturesByLayerID[layerID]) {
                 maskTexturesByLayerID[layerID] = try cloneResource(maskTexturesByLayerID[layerID]!)
             }
-            recordChange(for: .init(layerID: layerID, kind: .mask))
             return maskTexturesByLayerID[layerID]?.texture
         } catch {
             lastResourceError = error.localizedDescription

@@ -15,13 +15,19 @@ struct LayerChangeJournal: Sendable {
     private(set) var epoch = UUID()
     private(set) var revision: UInt64 = 1
     private var fullRevision: UInt64 = 1
-    private var tileRevisions: [TileCoordinate: UInt64] = [:]
+    private struct TileEdit: Sendable {
+        let revision: UInt64
+        let identity: UUID
+    }
+    private var fullIdentity = UUID()
+    private var tileRevisions: [TileCoordinate: TileEdit] = [:]
 
     var cursor: LayerChangeCursor { .init(epoch: epoch, revision: revision) }
 
     mutating func markAll() {
         advance()
         fullRevision = revision
+        fullIdentity = UUID()
         tileRevisions.removeAll(keepingCapacity: true)
     }
 
@@ -30,7 +36,8 @@ struct LayerChangeJournal: Sendable {
         let tiles = grid.coordinates(intersecting: region)
         guard !tiles.isEmpty else { return }
         advance()
-        for tile in tiles { tileRevisions[tile] = revision }
+        let edit = TileEdit(revision: revision, identity: UUID())
+        for tile in tiles { tileRevisions[tile] = edit }
     }
 
     func changedRegions(since cursor: LayerChangeCursor?, canvasSize: CanvasSize) -> [PixelRegion] {
@@ -39,8 +46,19 @@ struct LayerChangeJournal: Sendable {
               cursor.revision <= revision else {
             return grid.intersections(with: grid.canvasBounds).map(\.canvasRegion)
         }
-        return tileRevisions.filter { $0.value > cursor.revision }
+        return tileRevisions.filter { $0.value.revision > cursor.revision }
             .keys.sorted { ($0.y, $0.x) < ($1.y, $1.x) }.compactMap(grid.bounds(for:))
+    }
+
+    /// Saved journals retain the identity of each tile, including changes made on independent editing branches.
+    func changedRegions(comparedTo saved: Self?, canvasSize: CanvasSize) -> [PixelRegion] {
+        guard let grid = TileGrid(canvasSize: canvasSize) else { return [] }
+        guard let saved, saved.epoch == epoch, saved.fullIdentity == fullIdentity else {
+            return grid.intersections(with: grid.canvasBounds).map(\.canvasRegion)
+        }
+        let candidates = Set(tileRevisions.keys).union(saved.tileRevisions.keys)
+        return candidates.filter { tileRevisions[$0]?.identity != saved.tileRevisions[$0]?.identity }
+            .sorted { ($0.y, $0.x) < ($1.y, $1.x) }.compactMap(grid.bounds(for:))
     }
 
     private mutating func advance() {

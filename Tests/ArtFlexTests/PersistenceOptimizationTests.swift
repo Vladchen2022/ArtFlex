@@ -14,10 +14,11 @@ struct PersistenceOptimizationTests {
         let root: URL
     }
 
-    private func fixture(format: ArtPixelFormat = .rgba8, cacheBytes: Int = 64 * 1024 * 1024) throws -> Fixture {
+    private func fixture(format: ArtPixelFormat = .rgba8, cacheBytes: Int = 64 * 1024 * 1024,
+                         size: CanvasSize = .init(width: 64, height: 48)) throws -> Fixture {
         let metal = try #require(MetalDeviceContext())
         var state = WorkspaceState.stageOneDefault
-        state.document.canvasSize = .init(width: 64, height: 48)
+        state.document.canvasSize = size
         state.document.colorStandard = format == .rgba16Float ? .highPrecision : .stageOneDefault
         state.document.layers[0].mask = LayerMaskDescriptor()
         let workspace = WorkspaceStore(state: state)
@@ -78,6 +79,118 @@ struct PersistenceOptimizationTests {
             f.controller.purgeSaveResourceCache()
             #expect(try f.controller.enqueueProjectCapture().waitUntilReady().reusedLayerResources.isEmpty)
         }
+    }
+
+    @Test func tiledSaveReadsOnlyDirtyEdgeAndMaskTilesAndCanResumeAfterReopen() throws {
+        let size = CanvasSize(width: 2051, height: 2048)
+        for format in [ArtPixelFormat.rgba8, .rgba16Float] {
+            let f = try fixture(format: format, size: size)
+            defer { try? FileManager.default.removeItem(at: f.root) }
+            let url = f.root.appendingPathComponent("edge.artflex")
+            func capture() throws -> FrozenProjectCapture {
+                try f.controller.enqueueProjectCapture(formalDestination: url).waitUntilReady()
+            }
+            func save() throws -> ProjectTileWriteStatistics {
+                let result = try f.controller.writeTiledCapture(capture(), to: url, recordsVersionBackup: false)
+                return try #require(result.tileWork)
+            }
+
+            let first = try save()
+            #expect(first.changedTileCount > 2)
+            #expect(ProjectTileDatabase.recognizes(url))
+            let initial = try f.controller.openProject(from: url)
+            let id = f.workspace.state.document.activeLayerID
+            let surface = try #require(f.surfaces.surfaceID(for: id))
+            let region = PixelRegion(originX: 2049, originY: 89, width: 1, height: 1)
+            let texture = try #require(f.surfaces.writableTexture(for: surface, region: region))
+            let encoding = format.encoding
+            let bytes = Data(repeating: 0x37, count: encoding.bytesPerPixel)
+            let pixel = LayerTextureSnapshot(width: 1, height: 1, bytesPerRow: bytes.count, pixelData: bytes, encoding: encoding)
+            try f.serializer.restore(snapshot: pixel, into: texture, destinationX: region.originX, destinationY: region.originY)
+            let work = try save()
+            #expect(work.changedTileCount == 1)
+            #expect(work.pixelBytesRead == 3 * 512 * encoding.bytesPerPixel)
+            #expect(work.compressedPixelBytesWritten > 0)
+            let reopened = try f.controller.openProject(from: url)
+            #expect(reopened.layerSnapshots == (try f.controller.captureProjectPayload()).package.layerSnapshots)
+            #expect(initial.layerSnapshots != reopened.layerSnapshots)
+
+            // Simulate installing the actual reopened pixels on fresh surfaces/journal epochs.
+            f.surfaces.reset()
+            f.surfaces.prepareTextures(for: reopened.workspace.document, metal: f.metal)
+            for layer in reopened.layerSnapshots {
+                let target = layer.resourceKind == .mask ? f.surfaces.maskTexture(for: layer.layerID) :
+                    f.surfaces.surfaceID(for: layer.layerID).flatMap(f.surfaces.texture(for:))
+                try f.serializer.restore(snapshot: layer.texture, into: #require(target))
+            }
+            f.controller.didInstallProject(reopened)
+            f.workspace.updateDocument { $0.metadata.name = "metadata only" }
+            #expect(try save().pixelBytesRead == 0)
+            let maskID = try #require(f.workspace.state.document.paintLayers.first(where: { $0.mask != nil })?.id)
+            f.surfaces.editMask(for: maskID) { texture in
+                let mask = LayerTextureSnapshot(width: 1, height: 1, bytesPerRow: 1, pixelData: Data([37]), encoding: .grayscale8)
+                do { try f.serializer.restore(snapshot: mask, into: texture, destinationX: 2049, destinationY: 10) }
+                catch { Issue.record(error); return nil }
+                return .init(originX: 2049, originY: 10, width: 1, height: 1)
+            }
+            let maskWork = try save()
+            #expect(maskWork.changedTileCount == 1)
+            #expect(maskWork.pixelBytesRead == 3 * 512)
+            #expect(try f.controller.openProject(from: url).layerSnapshots == f.controller.captureProjectPayload().package.layerSnapshots)
+        }
+    }
+
+    @Test func tiledWriteHonorsRevisionCancellationAndRetainsLastGoodFile() throws {
+        let f = try fixture(size: .init(width: 2048, height: 2048))
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let url = f.root.appendingPathComponent("safe.artflex")
+        func capture() throws -> FrozenProjectCapture {
+            try f.controller.enqueueProjectCapture(formalDestination: url).waitUntilReady()
+        }
+        _ = try f.controller.writeTiledCapture(capture(), to: url, recordsVersionBackup: false)
+        let before = try Data(contentsOf: url)
+        let pending = try capture()
+        let context = ProjectReadContext()
+        context.cancellation.cancel()
+        #expect(throws: (any Error).self) {
+            try f.controller.writeTiledCapture(pending, to: url, context: context, recordsVersionBackup: false)
+        }
+        #expect(throws: (any Error).self) {
+            try f.controller.writeTiledCapture(pending, to: url, expectedFileRevision: .init(entries: []), recordsVersionBackup: false)
+        }
+        #expect(try Data(contentsOf: url) == before)
+        let cancellation = WorkCancellation()
+        let inProgress = ProjectReadContext(cancellation: cancellation) {
+            if $0.phase == .writing { cancellation.cancel() }
+        }
+        #expect(throws: (any Error).self) {
+            try f.controller.writeTiledCapture(pending, to: url, context: inProgress, recordsVersionBackup: false)
+        }
+        #expect(try Data(contentsOf: url) == before)
+        let copy = f.root.appendingPathComponent("standalone.artflex")
+        _ = try f.controller.writeTiledCapture(pending, to: copy, recordsVersionBackup: false)
+        try FileManager.default.removeItem(at: url)
+        #expect(try f.controller.openProject(from: copy).layerSnapshots == f.controller.captureProjectPayload().package.layerSnapshots)
+        do {
+            let database = try ProjectTileDatabase(copy, writing: true)
+            try database.execute("UPDATE assets SET bytes=zeroblob(length(bytes)) WHERE length(name)=64")
+        }
+        #expect(throws: (any Error).self) { try f.controller.openProject(from: copy) }
+    }
+
+    @Test func savedTileJournalsDistinguishTwoEditsAtTheSameBranchRevision() {
+        let size = CanvasSize(width: 2048, height: 2048)
+        let original = LayerChangeJournal()
+        var saved = original
+        var current = original
+        saved.mark(.init(originX: 0, originY: 0, width: 1, height: 1), canvasSize: size)
+        current.mark(.init(originX: 600, originY: 0, width: 1, height: 1), canvasSize: size)
+        #expect(saved.cursor == current.cursor)
+        #expect(current.changedRegions(comparedTo: saved, canvasSize: size).map(\.originX) == [0, 512])
+        #expect(current.changedRegions(comparedTo: current, canvasSize: size).isEmpty)
+        var alternate = original
+        alternate.mark(.init(originX: 5, originY: 5, width: 1, height: 1), canvasSize: size)
+        #expect(saved.changedRegions(comparedTo: alternate, canvasSize: size).count == 1)
     }
 
     @Test func zeroCacheBudgetFallsBackToFreshCapture() throws {

@@ -34,6 +34,33 @@ struct FileWorkflowSafetyTests {
         #expect(h.viewModel.documentFileURL == copy)
     }
 
+    @Test func compatibleCopyReadsInV2AndKeepsTheEditedDocumentDirty() async throws {
+        let h = try FileWorkflowHarness(size: .init(width: 2048, height: 2048))
+        defer { h.cleanUp() }
+        let project = h.root.appendingPathComponent("original.artflex")
+        let copy = h.root.appendingPathComponent("legacy.artflex")
+        h.makeDirty()
+        h.select(project)
+        #expect(h.viewModel.saveProject())
+        try await h.waitUntil { !h.viewModel.isProjectSaving }
+        #expect(ProjectTileDatabase.recognizes(project))
+        let saved = try Data(contentsOf: project)
+        h.viewModel.addLayer()
+        h.select(copy)
+        var done: Bool?
+        #expect(h.viewModel.exportCompatibleProjectCopy { done = $0 })
+        try await h.waitUntil { done != nil }
+        #expect(done == true)
+        #expect(h.viewModel.documentFileURL == project)
+        #expect(h.viewModel.hasUnsavedChanges)
+        #expect(try Data(contentsOf: project) == saved)
+        let payload = try ProjectArchiveFlatContainer().withExtractedPackage(from: copy, limits: .standard) {
+            try ProjectArchiveV2Reader().read(from: $0)
+        }
+        #expect(payload.package.document.layers == h.viewModel.workspace.document.layers)
+        #expect(payload.package.layerSnapshots == (try h.bootstrap.persistenceController.captureProjectPayload()).package.layerSnapshots)
+    }
+
     @Test func savedDocumentUndoRegistersUnsavedContentAndRequestsConfirmation() async throws {
         let h = try FileWorkflowHarness()
         defer { h.cleanUp() }
@@ -602,13 +629,13 @@ private struct FileWorkflowHarness {
     let viewModel: WorkspaceViewModel
     let root: URL
 
-    init() throws {
+    init(size: CanvasSize = .init(width: 8, height: 8)) throws {
         _ = NSApplication.shared
         let metal = try #require(MetalDeviceContext())
         let store = WorkspaceStore()
         store.updateDocument { document in
             document.metadata.name = "original"
-            document.canvasSize = .init(width: 8, height: 8)
+            document.canvasSize = size
         }
         root = FileManager.default.temporaryDirectory.appendingPathComponent("ArtFlex-FileWorkflow-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

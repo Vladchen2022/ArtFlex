@@ -46,6 +46,13 @@ struct ProjectFileRevision: Equatable, Sendable {
 }
 
 enum ProjectFileAccess {
+    /// Same-volume APFS copies share unchanged disk blocks. Other volumes still receive an independent file.
+    static func cloneOrCopy(from source: URL, to destination: URL) throws {
+        if (try? source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+           clonefile(source.path, destination.path, 0) == 0 { return }
+        try FileManager.default.copyItem(at: source, to: destination)
+    }
+
     static func sameFile(_ lhs: URL, _ rhs: URL) -> Bool {
         if lhs.standardizedFileURL.resolvingSymlinksInPath().path == rhs.standardizedFileURL.resolvingSymlinksInPath().path { return true }
         guard let a = try? FileManager.default.attributesOfItem(atPath: lhs.path),
