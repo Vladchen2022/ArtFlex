@@ -54,6 +54,9 @@ struct LayerRecord: Codable, Sendable, Equatable {
     var isLocked: Bool
     var locksTransparentPixels: Bool
     var opacity: Float
+    /// Group opacity already present in this layer's raster after Merge Down.
+    /// Each matching ancestor now attenuates relative to the opacity baked here.
+    var bakedGroupOpacities: [LayerID: Float]?
     var blendMode: LayerBlendMode
     var clipTargetLayerID: LayerID?
     var isReference: Bool
@@ -70,6 +73,7 @@ struct LayerRecord: Codable, Sendable, Equatable {
         case isLocked
         case locksTransparentPixels
         case opacity
+        case bakedGroupOpacities
         case blendMode
         case clipTargetLayerID
         case isReference
@@ -87,6 +91,7 @@ struct LayerRecord: Codable, Sendable, Equatable {
         isLocked: Bool,
         locksTransparentPixels: Bool,
         opacity: Float,
+        bakedGroupOpacities: [LayerID: Float]? = nil,
         blendMode: LayerBlendMode = .normal,
         clipTargetLayerID: LayerID? = nil,
         isReference: Bool = false,
@@ -102,6 +107,7 @@ struct LayerRecord: Codable, Sendable, Equatable {
         self.isLocked = isLocked
         self.locksTransparentPixels = locksTransparentPixels
         self.opacity = opacity
+        self.bakedGroupOpacities = bakedGroupOpacities
         self.blendMode = blendMode
         self.clipTargetLayerID = clipTargetLayerID
         self.isReference = isReference
@@ -120,6 +126,15 @@ struct LayerRecord: Codable, Sendable, Equatable {
         isLocked = try container.decode(Bool.self, forKey: .isLocked)
         locksTransparentPixels = try container.decodeIfPresent(Bool.self, forKey: .locksTransparentPixels) ?? false
         opacity = try container.decode(Float.self, forKey: .opacity)
+        if let baked = try container.decodeIfPresent([LayerID: Float].self, forKey: .bakedGroupOpacities),
+           !baked.isEmpty {
+            guard kind == .paint, baked.count <= 4096,
+                  baked.values.allSatisfy({ $0.isFinite && $0 > 0 && $0 < 1 }) else {
+                throw DecodingError.dataCorruptedError(forKey: .bakedGroupOpacities, in: container,
+                    debugDescription: "Invalid baked group opacity")
+            }
+            bakedGroupOpacities = baked
+        }
         blendMode = try container.decodeIfPresent(LayerBlendMode.self, forKey: .blendMode) ?? .normal
         clipTargetLayerID = try container.decodeIfPresent(LayerID.self, forKey: .clipTargetLayerID)
         isReference = try container.decodeIfPresent(Bool.self, forKey: .isReference) ?? false

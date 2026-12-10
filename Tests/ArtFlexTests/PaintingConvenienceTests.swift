@@ -224,10 +224,13 @@ struct ConvenienceHarness {
     let bootstrap: AppBootstrap
     let vm: WorkspaceViewModel
     let root: URL
-    init() throws {
+    init(colorStandard: ArtColorStandard = .stageOneDefault) throws {
         _ = NSApplication.shared
         let store = WorkspaceStore()
-        store.updateDocument { $0.canvasSize = .init(width: 64, height: 64) }
+        store.updateDocument {
+            $0.canvasSize = .init(width: 64, height: 64)
+            $0.colorStandard = colorStandard
+        }
         root = FileManager.default.temporaryDirectory.appendingPathComponent("ArtFlex-Convenience-\(UUID())")
         let metal = try #require(MetalDeviceContext())
         bootstrap = try AppBootstrap(workspaceStore: store, metalContext: metal,

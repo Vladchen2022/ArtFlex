@@ -11,7 +11,7 @@ final class DocumentSessionController: ObservableObject {
         let model: WorkspaceViewModel
         let bootstrap: AppBootstrap
     }
-    struct Recoverable: Identifiable {
+    struct Recoverable: Identifiable, Sendable, Equatable {
         let id: URL
         let name: String
     }
@@ -27,6 +27,10 @@ final class DocumentSessionController: ObservableObject {
     private var isClosing = false
     private var pendingQuitCompletion: ((Bool) -> Void)?
     private var recoverySources: [UUID: URL] = [:]
+    private var recoveryScan: Task<Void, Never>?
+    private var projectOpenRequests = ExternalProjectOpenRequestBuffer()
+    private var isDrainingProjectOpenRequests = false
+    private var failedProjectOpenNames: [String] = []
 
     init(bootstrap: AppBootstrap, model: WorkspaceViewModel, recoveryCatalogRoot: URL? = nil) {
         services = bootstrap
@@ -36,6 +40,8 @@ final class DocumentSessionController: ObservableObject {
         attach(.init(id: id, model: model, bootstrap: bootstrap))
         refreshRecoverable()
     }
+
+    deinit { recoveryScan?.cancel() }
 
     private func attach(_ session: Session) {
         sessions.append(session)
@@ -49,7 +55,11 @@ final class DocumentSessionController: ObservableObject {
         }
         relays[session.id] = session.model.objectWillChange.sink { [weak self] _ in
             // Forward after the model has published its new values, including dirty/title changes.
-            Task { @MainActor [weak self] in self?.objectWillChange.send() }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.objectWillChange.send()
+                self.drainProjectOpenRequests()
+            }
         }
     }
 
@@ -92,35 +102,104 @@ final class DocumentSessionController: ObservableObject {
                 simpleProfile: SimplePaintingProfile? = nil) {
         guard active.prepareForDocumentTabSwitch(), !isClosing else { return }
         do {
-            active.refreshProcessResourceUsage()
-            let reservation = try services.metalContext.workingResourceBudget.reserve(
-                bytes: size.width * size.height * format.encoding.bytesPerPixel * 2,
-                residentBytes: services.metalContext.device.currentAllocatedSize)
-            defer { withExtendedLifetime(reservation) {} }
-            let session = try makeSession()
-            session.model.createNewCanvasDiscardingUnsavedChanges(name: name, canvasSize: size, resolutionDPI: dpi,
-                                                                 pixelFormat: format, colorSpace: colorSpace, usesSingleLayer: simpleProfile != nil)
-            guard session.model.workspace.document.canvasSize == size else { return }
+            let session = try makeCanvasSession(name: name, size: size, dpi: dpi, format: format,
+                                                colorSpace: colorSpace, usesSingleLayer: simpleProfile != nil)
             active.dismissNewCanvasSheet()
             attach(session)
             if activate(session.id), let simpleProfile { _ = session.model.enterSimplePainting(simpleProfile) }
         } catch { active.presentWorkspaceStatus(kind: .error, message: error.localizedDescription) }
     }
 
+    private func makeCanvasSession(
+        name: String, size: CanvasSize, dpi: Int, format: ArtPixelFormat,
+        colorSpace: ArtColorSpace = .sRGB, usesSingleLayer: Bool = false
+    ) throws -> Session {
+        let capacity = active.canvasCapacityPolicy.assess(size, pixelFormat: format)
+        guard capacity.isSupported else {
+            throw CanvasResourceError(message: capacity.rejectionReason ?? "当前画布尺寸超出安全上限")
+        }
+        active.refreshProcessResourceUsage()
+        let layerCount = usesSingleLayer ? 1 : 2
+        let reservation = try services.metalContext.workingResourceBudget.reserve(
+            bytes: capacity.pixelCount * format.encoding.bytesPerPixel * layerCount,
+            residentBytes: services.metalContext.device.currentAllocatedSize)
+        defer { withExtendedLifetime(reservation) {} }
+
+        let session = try makeSession()
+        let provisionalIdentity = session.model.workspace.document.metadata.drawingStatsID
+        session.model.createNewCanvasDiscardingUnsavedChanges(
+            name: name, canvasSize: size, resolutionDPI: dpi, pixelFormat: format,
+            colorSpace: colorSpace, usesSingleLayer: usesSingleLayer
+        )
+        guard session.model.workspace.document.metadata.drawingStatsID != provisionalIdentity else {
+            throw CanvasResourceError(message: session.model.status?.message ?? "无法新建画布，已保留当前画稿")
+        }
+        return session
+    }
+
     func open(_ url: URL) {
+        enqueueProjectOpens([url])
+    }
+
+    func enqueueProjectOpens(_ urls: [URL]) {
+        guard projectOpenRequests.append(urls) else { return }
+        if let reason = active.documentPersistenceBlockReason(action: "打开工程"), !active.isProjectOpening {
+            active.presentWorkspaceStatus(kind: .info, message: "已将工程加入打开队列。\(reason)")
+        }
+        drainProjectOpenRequests()
+    }
+
+    private func drainProjectOpenRequests() {
+        guard !isClosing, !isDrainingProjectOpenRequests,
+              !sessions.contains(where: { $0.model.isProjectOpening }) else { return }
+        isDrainingProjectOpenRequests = true
+        defer { isDrainingProjectOpenRequests = false }
+
+        while !projectOpenRequests.urls.isEmpty,
+              active.documentPersistenceBlockReason(action: "打开工程") == nil,
+              let url = projectOpenRequests.takeNext() {
+            beginOpening(url)
+            if sessions.contains(where: { $0.model.isProjectOpening }) { return }
+        }
+        if projectOpenRequests.urls.isEmpty, !failedProjectOpenNames.isEmpty {
+            let names = failedProjectOpenNames.prefix(3).joined(separator: "、")
+            let more = failedProjectOpenNames.count > 3 ? "等 \(failedProjectOpenNames.count) 个工程" : ""
+            failedProjectOpenNames.removeAll()
+            active.presentWorkspaceStatus(kind: .error, message: "未能打开 \(names)\(more)")
+        }
+    }
+
+    private func beginOpening(_ url: URL) {
         if let owner = services.documentFiles.owner(of: url), let existing = sessions.first(where: { $0.model === owner }) {
             _ = activate(existing.id); return
         }
-        guard active.prepareForDocumentTabSwitch(), !isClosing else { return }
+        guard active.prepareForDocumentTabSwitch() else {
+            recordQueuedOpenFailure(url)
+            return
+        }
         do {
             let previousID = activeID
             let session = try makeSession()
             attach(session)
-            guard activate(session.id) else { remove(session.id); return }
+            guard activate(session.id) else {
+                remove(session.id)
+                recordQueuedOpenFailure(url)
+                return
+            }
             session.model.loadProjectForDocumentSession(from: url) { [weak self, id = session.id] status in
+                if status.kind == .error { self?.recordQueuedOpenFailure(url) }
                 self?.finishUnsuccessfulLoad(id, previousID: previousID, status: status)
             }
-        } catch { active.presentWorkspaceStatus(kind: .error, message: error.localizedDescription) }
+        } catch {
+            recordQueuedOpenFailure(url)
+            active.presentWorkspaceStatus(kind: .error, message: error.localizedDescription)
+        }
+    }
+
+    private func recordQueuedOpenFailure(_ url: URL) {
+        if !projectOpenRequests.urls.isEmpty || !failedProjectOpenNames.isEmpty {
+            failedProjectOpenNames.append(url.lastPathComponent)
+        }
     }
 
     private func finishUnsuccessfulLoad(_ id: UUID, previousID: UUID, status: WorkspaceStatus) {
@@ -151,13 +230,13 @@ final class DocumentSessionController: ObservableObject {
         session.model.confirmCloseOrQuitIfNeeded { [weak self] allowed in
             guard let self else { return }
             self.isClosing = false
+            defer { self.drainProjectOpenRequests() }
             guard allowed else { return }
             do {
                 // Keep one empty workspace so the established app shell remains available.
                 if self.sessions.count == 1 {
-                    let replacement = try self.makeSession()
-                    replacement.model.createNewCanvasDiscardingUnsavedChanges(name: "未命名", canvasSize: .stageOneDefault,
-                        resolutionDPI: 300, pixelFormat: .rgba8)
+                    let replacement = try self.makeCanvasSession(name: "未命名", size: .stageOneDefault,
+                                                                 dpi: 300, format: .rgba8)
                     self.attach(replacement)
                 }
                 session.model.finishDocumentSessionClose()
@@ -230,8 +309,9 @@ final class DocumentSessionController: ObservableObject {
     private func finishCloseAll(_ allowed: Bool) {
         let completion = pendingQuitCompletion
         pendingQuitCompletion = nil
-        isClosing = false
+        isClosing = allowed
         completion?(allowed)
+        if !allowed { drainProjectOpenRequests() }
     }
 
     private func canCloseDocuments() -> Bool {
@@ -274,31 +354,59 @@ final class DocumentSessionController: ObservableObject {
     }
 
     func refreshRecoverable() {
-        let roots = RecoveryCatalog.roots(in: documentsRoot.deletingLastPathComponent())
-        recoverable = roots.compactMap { root in
-            let key = RecoveryCatalog.identity(root)
-            guard !sessions.contains(where: { RecoveryCatalog.identity($0.bootstrap.persistenceController.recoveryProjectURL.deletingLastPathComponent()) == key }),
-                  !recoverySources.values.contains(where: { RecoveryCatalog.identity($0) == key }) else { return nil }
-            let name = RecoveryCatalog.candidates(in: root).lazy.compactMap {
-                try? self.services.persistenceController.inspectProject(from: $0, verifyRecoveryTileFiles: true)
-                    .workspace.document.metadata.name
-            }.first ?? "未完成的画稿"
-            return Recoverable(id: root, name: name)
+        recoveryScan?.cancel()
+        let recoveryRoot = documentsRoot.deletingLastPathComponent()
+        let excluded = recoveryExclusions
+        let available = recoverable.filter { !excluded.contains(RecoveryCatalog.identity($0.id)) }
+        if available != recoverable { recoverable = available }
+        let persistence = WorkspaceUncheckedBox(services.persistenceController)
+        let context = ProjectReadContext()
+        let worker = Task.detached(priority: .utility) {
+            RecoveryCatalog.roots(in: recoveryRoot).compactMap { root -> Recoverable? in
+                guard !Task.isCancelled, !excluded.contains(RecoveryCatalog.identity(root)) else { return nil }
+                let name = RecoveryCatalog.candidates(in: root).lazy.compactMap {
+                    try? persistence.value.inspectProject(from: $0, verifyRecoveryTileFiles: true, context: context)
+                        .workspace.document.metadata.name
+                }.first ?? "未完成的画稿"
+                return Recoverable(id: root, name: name)
+            }
+        }
+        recoveryScan = Task { [weak self] in
+            let entries = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                context.cancellation.cancel()
+                worker.cancel()
+            }
+            guard let self, !Task.isCancelled else { return }
+            let excluded = self.recoveryExclusions
+            let available = entries.filter { !excluded.contains(RecoveryCatalog.identity($0.id)) }
+            if available != self.recoverable { self.recoverable = available }
+            self.recoveryScan = nil
         }
     }
 
+    private var recoveryExclusions: Set<String> {
+        let currentRoots = sessions.map { $0.bootstrap.persistenceController.recoveryProjectURL.deletingLastPathComponent() }
+        return Set((currentRoots + Array(recoverySources.values)).map(RecoveryCatalog.identity))
+    }
+
     func recover(_ entry: Recoverable) {
-        guard active.prepareForDocumentTabSwitch(), !isClosing else { return }
+        let identity = RecoveryCatalog.identity(entry.id)
+        guard !isClosing, !recoverySources.values.contains(where: { RecoveryCatalog.identity($0) == identity }),
+              active.prepareForDocumentTabSwitch() else { return }
         do {
             let previousID = activeID
             let session = try makeSession()
             attach(session)
             guard activate(session.id) else { remove(session.id); return }
-            session.model.loadRecoveryForDocumentSession(from: entry.id) { [weak self] in
-                self?.recoverySources[session.id] = entry.id
-                self?.refreshRecoverable()
-            } onFailure: { [weak self, id = session.id] status in
-                self?.finishUnsuccessfulLoad(id, previousID: previousID, status: status)
+            recoverySources[session.id] = entry.id
+            refreshRecoverable()
+            session.model.loadRecoveryForDocumentSession(from: entry.id) { [weak self, id = session.id] status in
+                guard let self else { return }
+                self.recoverySources[id] = nil
+                self.finishUnsuccessfulLoad(id, previousID: previousID, status: status)
+                self.refreshRecoverable()
             }
         } catch { active.presentWorkspaceStatus(kind: .error, message: error.localizedDescription) }
     }

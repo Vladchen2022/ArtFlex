@@ -16,6 +16,10 @@ struct DocumentSessionTests {
         let bytes = Data("damaged but irreplaceable recovery evidence".utf8)
         try bytes.write(to: oldGeneration)
         documents.refreshRecoverable()
+        let identity = RecoveryCatalog.identity(source)
+        for _ in 0..<300 where !documents.recoverable.contains(where: { RecoveryCatalog.identity($0.id) == identity }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(documents.recoverable.contains { RecoveryCatalog.identity($0.id) == RecoveryCatalog.identity(source) })
         let previous = documents.activeID
         documents.recover(.init(id: source, name: "失败恢复"))
@@ -25,7 +29,52 @@ struct DocumentSessionTests {
         #expect(documents.sessions.count == 1)
         #expect(documents.activeID == previous)
         #expect(try Data(contentsOf: oldGeneration) == bytes)
-        #expect(documents.recoverable.contains { RecoveryCatalog.identity($0.id) == RecoveryCatalog.identity(source) })
+        for _ in 0..<300 where !documents.recoverable.contains(where: { RecoveryCatalog.identity($0.id) == identity }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(documents.recoverable.contains { RecoveryCatalog.identity($0.id) == identity })
+    }
+
+    @Test func recoveryCatalogReportsOlderVersionAndSuppressesDuplicateOpen() async throws {
+        let (documents, root) = try make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("Documents/older-version")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let persistence = documents.sessions[0].bootstrap.persistenceController
+        var captured = try persistence.captureProjectPayload()
+        captured.package.document.metadata.name = "早期完整版本"
+        let older = source.appendingPathComponent("Autosave-1.artflex")
+        _ = try persistence.writeCapturedProject(captured, to: older, recordsVersionBackup: false)
+        try Data([255]).write(to: source.appendingPathComponent("Autosave.artflex"))
+
+        documents.refreshRecoverable()
+        for _ in 0..<300 where documents.recoverable.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let entry = try #require(documents.recoverable.first)
+        #expect(entry.name == "早期完整版本")
+        documents.recover(entry)
+        documents.recover(entry)
+        #expect(documents.sessions.count == 2)
+        #expect(documents.recoverable.isEmpty)
+
+        for _ in 0..<300 where documents.active.isProjectOpening { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(documents.active.workspace.document.metadata.name == "早期完整版本")
+        #expect(documents.active.status?.message.contains("已恢复较早的自动保存版本") == true)
+        #expect(documents.active.hasUnsavedChanges)
+        #expect(FileManager.default.fileExists(atPath: older.path))
+    }
+
+    @Test func recoveringCurrentDraftKeepsTheOriginalTabAndRecovery() async throws {
+        let (documents, root) = try make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = documents.sessions[0]
+        try original.bootstrap.persistenceController.saveRecoveryProject()
+        original.model.recoverAutosavedProject()
+        #expect(documents.sessions.count == 2)
+        for _ in 0..<300 where documents.active.isProjectOpening { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(documents.sessions.first?.id == original.id)
+        #expect(documents.activeID != original.id)
+        #expect(documents.active.status?.message.contains("已恢复自动保存工程") == true)
+        #expect(original.bootstrap.persistenceController.hasRecoveryProject)
     }
 
     @Test func recoveryCatalogFindsBranchAndOlderGenerationsWithoutFollowingLinks() throws {
@@ -86,6 +135,32 @@ struct DocumentSessionTests {
         withExtendedLifetime(observation) { documents.close(second) }
         #expect(activeIsPresent == [true])
         #expect(documents.activeID == first)
+    }
+
+    @Test func newDocumentValidatesCapacityAndOnlyPublishesAnActualCanvas() throws {
+        let (documents, root) = try make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = documents.sessions[0]
+        original.model.addLayer()
+        let originalDocument = original.model.workspace.document
+
+        documents.create(name: "尺寸越界", size: .init(width: Int.max, height: 2), dpi: 300, format: .rgba8)
+        #expect(documents.sessions.count == 1)
+        #expect(documents.active === original.model)
+        #expect(original.model.status?.kind == .error)
+
+        let size = CanvasSize(width: 16, height: 16)
+        documents.create(name: "精度和色域不匹配", size: size, dpi: 300, format: .rgba8, colorSpace: .extendedSRGB)
+        #expect(documents.sessions.count == 1)
+        #expect(documents.active === original.model)
+        #expect(original.model.status?.message.contains("16F") == true)
+        #expect(original.model.workspace.document == originalDocument)
+
+        documents.create(name: "确实创建的小画稿", size: size, dpi: 300, format: .rgba8)
+        #expect(documents.sessions.count == 2)
+        #expect(documents.active.workspace.document.metadata.name == "确实创建的小画稿")
+        #expect(documents.active.workspace.document.canvasSize == size)
+        #expect(original.model.workspace.document == originalDocument)
     }
 
     @Test func documentsUseOneLiveLibraryAndUndoCannotRewindOtherDocumentsEdits() throws {
@@ -224,6 +299,122 @@ struct DocumentSessionTests {
         #expect(provisional.workspace.document.layers == layers)
         #expect(provisional.hasUnsavedChanges)
         #expect(provisional.status?.message.contains(cancel ? "已取消" : "画布发生变化") == true)
+    }
+
+    @Test func finderOpenBatchSurvivesColdLaunchAnUnreadableFileAndAnAlias() async throws {
+        let (documents, root) = try make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = documents.sessions[0]
+        original.model.addLayer()
+        let layerIDs = original.model.workspace.document.layers.map(\.id)
+        let alpha = root.appendingPathComponent("alpha.artflex")
+        let missing = root.appendingPathComponent("missing.artflex")
+        let beta = root.appendingPathComponent("beta.artflex")
+        try original.bootstrap.persistenceController.saveProject(to: alpha)
+        try original.bootstrap.persistenceController.saveProject(to: beta)
+        let alias = root.appendingPathComponent("alias.artflex")
+        try FileManager.default.linkItem(at: alpha, to: alias)
+
+        let delegate = ArtFlexApplicationDelegate()
+        delegate.documents = documents
+        delegate.application(NSApplication.shared, open: [alpha, missing, alias])
+        delegate.receiveExternalProjectOpenURL(beta)
+        #expect(documents.sessions.count == 1)
+
+        delegate.canvasDidBecomeReady(viewModel: original.model)
+        for _ in 0..<500 where documents.active.documentFileURL != beta ||
+            documents.active.status?.message.contains("missing.artflex") != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(documents.sessions.count == 3)
+        #expect(documents.sessions.compactMap { $0.model.documentFileURL?.lastPathComponent } == ["alpha.artflex", "beta.artflex"])
+        #expect(documents.active.documentFileURL == beta)
+        #expect(documents.active.status?.message.contains("missing.artflex") == true)
+        #expect(original.model.workspace.document.layers.map(\.id) == layerIDs)
+        #expect(original.model.hasUnsavedChanges)
+    }
+
+    @Test func queuedProjectOpensResumeWhenAFilePanelCloses() async throws {
+        let (documents, root) = try make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = documents.sessions[0]
+        let project = root.appendingPathComponent("waiting.artflex")
+        try original.bootstrap.persistenceController.saveProject(to: project)
+        var closePanel: (([URL]?) -> Void)?
+        original.bootstrap.filePanelService.selectURLsForTesting = { _, complete in closePanel = complete }
+        original.model.openProject()
+        let finish = try #require(closePanel)
+
+        documents.enqueueProjectOpens([project])
+        #expect(documents.sessions.count == 1)
+        #expect(original.model.status?.message.contains("打开队列") == true)
+        finish(nil)
+        for _ in 0..<300 where documents.active.documentFileURL != project {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(documents.sessions.count == 2)
+        #expect(documents.active.documentFileURL == project)
+    }
+
+    @Test func mainWindowCloseUsesTheQuitDecisionAndCancellationLeavesDrawingActive() async throws {
+        let (documents, root) = try make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = documents.sessions[0]
+        original.model.addLayer()
+        let mainWindow = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        mainWindow.identifier = NSUserInterfaceItemIdentifier("main")
+        let panel = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        panel.identifier = NSUserInterfaceItemIdentifier("ReferenceImageFloatingPanel")
+        let delegate = ArtFlexApplicationDelegate()
+        delegate.documents = documents
+        delegate.viewModel = original.model
+        let app = NSApplication.shared
+        var requests = 0
+        var decisions: [Bool] = []
+        delegate.requestApplicationTermination = { [weak delegate] window in
+            requests += 1
+            #expect(window === mainWindow)
+            #expect(delegate?.applicationShouldTerminate(app) == .terminateLater)
+        }
+        delegate.terminationReplyHandler = { _, allowed in decisions.append(allowed) }
+        var prompts = 0
+        original.bootstrap.filePanelService.confirmForTesting = { reply in
+            prompts += 1
+            reply(.alertThirdButtonReturn)
+        }
+        var closePanel: (([URL]?) -> Void)?
+        original.bootstrap.filePanelService.selectURLsForTesting = { _, complete in closePanel = complete }
+        original.model.openProject()
+        let finishPanel = try #require(closePanel)
+
+        #expect(delegate.windowShouldClose(panel))
+        #expect(!delegate.windowShouldClose(mainWindow))
+        for _ in 0..<100 where decisions.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(decisions == [false])
+        #expect(prompts == 0)
+        #expect(original.model.isSessionActive)
+        finishPanel(nil)
+
+        #expect(!delegate.windowShouldClose(mainWindow))
+        #expect(!delegate.windowShouldClose(mainWindow))
+        for _ in 0..<100 where decisions.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(decisions == [false, false])
+        #expect(requests == 2)
+        #expect(prompts == 1)
+        #expect(original.model.isSessionActive)
+        #expect(original.model.hasUnsavedChanges)
+
+        let oldCount = original.model.workspace.document.layers.count
+        original.model.addLayer()
+        #expect(original.model.workspace.document.layers.count == oldCount + 1)
+        original.bootstrap.filePanelService.confirmForTesting = { $0(.alertSecondButtonReturn) }
+        #expect(!delegate.windowShouldClose(mainWindow))
+        for _ in 0..<100 where decisions.count < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(decisions == [false, false, true])
+        #expect(requests == 3)
+        #expect(!original.model.isSessionActive)
     }
 
     @Test func layerTransferPreservesSourceAndSupportsDestinationUndo() async throws {

@@ -184,10 +184,7 @@ struct ProjectPersistenceIntegrationTests {
                 == [savedSnapshot, replacementSnapshot]
         )
 
-        let firstBackupURL = recoveryRoot.appendingPathComponent(
-            "Autosave-1.artflex",
-            isDirectory: true
-        )
+        let firstBackupURL = try #require(RecoveryCatalog.candidates(in: recoveryRoot).dropFirst().first)
         #expect(FileManager.default.fileExists(atPath: firstBackupURL.path))
 
         var thirdSnapshot = replacementSnapshot
@@ -207,19 +204,18 @@ struct ProjectPersistenceIntegrationTests {
         )
         try controller.installRecoveryProject(from: thirdStagingURL)
 
-        let secondBackupURL = recoveryRoot.appendingPathComponent(
-            "Autosave-2.artflex",
-            isDirectory: true
-        )
+        let backups = RecoveryCatalog.candidates(in: recoveryRoot).dropFirst()
+        let newestBackupURL = try #require(backups.first)
+        let secondBackupURL = try #require(backups.dropFirst().first)
         #expect(FileManager.default.fileExists(atPath: firstBackupURL.path))
         #expect(FileManager.default.fileExists(atPath: secondBackupURL.path))
 
         // A corrupt newest generation must not hide the verified older generation.
         try Data([0xff]).write(to: controller.recoveryProjectURL, options: .atomic)
-        #expect(controller.bestAvailableRecoveryProjectURL() == firstBackupURL)
+        #expect(controller.bestAvailableRecoveryProjectURL() == newestBackupURL)
 
         // Even two torn generations must still expose the last complete fallback.
-        try Data([0xfe]).write(to: firstBackupURL, options: .atomic)
+        try Data([0xfe]).write(to: newestBackupURL, options: .atomic)
         #expect(controller.bestAvailableRecoveryProjectURL() == secondBackupURL)
         try controller.discardRecoveryProject()
         #expect(!controller.hasRecoveryProject)
@@ -262,10 +258,7 @@ struct ProjectPersistenceIntegrationTests {
         }
 
         let expectedNames = (2...10).reversed().map { "恢复代数 \($0)" }
-        let candidates = [controller.recoveryProjectURL] + (1...8).map {
-            controller.recoveryProjectURL.deletingLastPathComponent()
-                .appendingPathComponent("Autosave-\($0).artflex")
-        }
+        let candidates = RecoveryCatalog.candidates(in: controller.recoveryProjectURL.deletingLastPathComponent())
         let names = try candidates.map {
             try controller.inspectProject(from: $0).workspace.document.metadata.name
         }

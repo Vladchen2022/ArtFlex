@@ -4,6 +4,233 @@ import Testing
 @testable import ArtFlex
 
 struct LayerMergeControllerTests {
+    @Test(arguments: [ArtPixelFormat.rgba8, .rgba16Float])
+    @MainActor
+    func mergingDownInTranslucentGroupPreservesOverlapAndUndo(format: ArtPixelFormat) throws {
+        let harness = try ConvenienceHarness(colorStandard: format == .rgba16Float ? .highPrecision : .stageOneDefault)
+        defer { harness.cleanUp() }
+        let vm = harness.vm
+        let layers = vm.workspace.document.paintLayers
+        try harness.fill(layers[0].id, color: .init(red: 1, green: 0, blue: 0, alpha: 1))
+        try harness.fill(layers[1].id, color: .init(red: 0, green: 0, blue: 1, alpha: 1))
+        vm.addLayerGroup(containing: Set(layers.map(\.id)))
+        let group = try #require(vm.workspace.document.layers.first(where: \.isGroup)?.id)
+        harness.bootstrap.workspaceStore.updateDocument { $0.setLayerOpacity(group, opacity: 0.5) }
+        let before = try vm.makeVisibleCompositeSnapshot()
+
+        vm.mergeActiveLayerDown()
+
+        #expect(vm.status?.kind == .success)
+        #expect(vm.workspace.document.paintLayers.count == 1)
+        let result = try #require(vm.workspace.document.layer(layers[0].id))
+        #expect(result.parentID == group)
+        #expect(result.bakedGroupOpacities == [group: 0.5])
+        #expect(try vm.makeVisibleCompositeSnapshot() == before)
+        let mergedPixels = try vm.makeVisibleCompositeTexture()
+        let overlap = try harness.bootstrap.textureSerializer.samplePixel(texture: mergedPixels, x: 0, y: 0)
+        #expect(abs(overlap.alpha - 0.75) < 0.005)
+        vm.undo()
+        #expect(vm.workspace.document.paintLayers.allSatisfy { $0.parentID == group && $0.bakedGroupOpacities == nil })
+        #expect(try vm.makeVisibleCompositeSnapshot() == before)
+        vm.redo()
+        #expect(vm.workspace.document.layer(result.id)?.bakedGroupOpacities == [group: 0.5])
+        #expect(try vm.makeVisibleCompositeSnapshot() == before)
+    }
+
+    @Test @MainActor
+    func repeatedMergeBakesCurrentGroupOpacityOnceAndSurvivesArchiveAndImport() throws {
+        let harness = try ConvenienceHarness()
+        defer { harness.cleanUp() }
+        let vm = harness.vm
+        let store = harness.bootstrap.workspaceStore
+        let originals = vm.workspace.document.paintLayers.map(\.id)
+        for id in originals { try harness.fill(id, color: .black) }
+        vm.addLayerGroup(containing: Set(originals))
+        let group = try #require(vm.workspace.document.layers.first(where: \.isGroup)?.id)
+        store.updateDocument { $0.setLayerOpacity(group, opacity: 0.5) }
+        vm.mergeActiveLayerDown()
+        vm.addLayer()
+        try harness.fill(harness.layerID, color: .black)
+        let before = try vm.makeVisibleCompositeSnapshot()
+        vm.mergeActiveLayerDown()
+        #expect(vm.workspace.document.paintLayers.count == 1)
+        #expect(try vm.makeVisibleCompositeSnapshot() == before)
+
+        let payload = try harness.bootstrap.persistenceController.captureProjectPayload()
+        let archive = harness.root.appendingPathComponent("Flattened.artflex", isDirectory: true)
+        let manifest = try ProjectArchiveV2Writer().write(payload, to: archive)
+        #expect(manifest.minimumReaderVersion == ProjectArchiveV2Manifest.bakedGroupOpacityReaderVersion)
+        let reopened = try ProjectArchiveV2Reader().read(from: archive)
+        let id = vm.workspace.document.activeLayerID
+        #expect(reopened.package.document.layer(id)?.bakedGroupOpacities == [group: 0.5])
+        #expect(reopened.package.document.effectiveLayerOpacity(id) == 1)
+        #expect(OpenRasterCodec.unsupportedLayers(reopened.package.document).count == 1)
+
+        var edited = reopened.package.document
+        edited.setLayerOpacity(group, opacity: 0.25)
+        #expect(edited.effectiveLayerOpacity(id) == 0.5)
+        edited.setLayerOpacity(group, opacity: 0.75)
+        #expect(edited.effectiveLayerOpacity(id) == 1)
+        edited.setParent([id], groupID: nil)
+        #expect(edited.effectiveLayerOpacity(id) == 1)
+        edited.setParent([id], groupID: group)
+        #expect(edited.duplicateActiveLayer()?.bakedGroupOpacities == [group: 0.5])
+        _ = edited.removeGroupKeepingChildren(group)
+        #expect(!edited.hasBakedGroupOpacity)
+
+        var destination = ArtDocument.stageOneDefault()
+        destination.canvasSize = reopened.package.document.canvasSize
+        let imported = try LayerSubsetImport.prepare(source: reopened, selected: [id],
+            destination: destination, name: "导入组")
+        let importedLayer = try #require(imported.document.layer(imported.document.activeLayerID))
+        let importedGroup = try #require(importedLayer.parentID)
+        #expect(importedGroup != group)
+        #expect(importedLayer.bakedGroupOpacities == [importedGroup: 0.5])
+        #expect(imported.document.effectiveLayerOpacity(importedLayer.id) == 1)
+
+        // A stored branch has its own reader floor. The unaffected main drawing
+        // remains readable by older versions that can preserve the opaque asset.
+        let branch = try IdeationBranchArchive.encode(payload, name: "保留半透明组合并", limits: .standard)
+        var host = payload
+        _ = host.package.document.removeGroupKeepingChildren(group)
+        host.package.document.storedBranches = [branch]
+        let hostURL = harness.root.appendingPathComponent("Host.artflex", isDirectory: true)
+        let hostManifest = try ProjectArchiveV2Writer().write(host, to: hostURL)
+        #expect(hostManifest.minimumReaderVersion < ProjectArchiveV2Manifest.bakedGroupOpacityReaderVersion)
+        let hostPayload = try ProjectArchiveV2Reader().read(from: hostURL)
+        let stored = try #require(hostPayload.package.document.storedBranches?.first)
+        let branchURL = harness.root.appendingPathComponent("Embedded.artflex")
+        try stored.project.decoded(maximumBytes: ProjectArchiveReadLimits.standard.maximumUncompressedAssetBytes)
+            .write(to: branchURL)
+        try ProjectArchiveFlatContainer().withExtractedPackage(from: branchURL, limits: .standard) { packageURL in
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let manifestURL = packageURL.appendingPathComponent(ProjectArchiveV2Manifest.manifestFilename)
+            let branchManifest = try decoder.decode(ProjectArchiveV2Manifest.self, from: Data(contentsOf: manifestURL))
+            #expect(branchManifest.minimumReaderVersion == ProjectArchiveV2Manifest.bakedGroupOpacityReaderVersion)
+        }
+        let openedBranch = try IdeationBranchArchive.decode(stored, limits: .standard)
+        #expect(openedBranch.package.document.layer(id)?.bakedGroupOpacities == [group: 0.5])
+    }
+
+    @Test @MainActor
+    func groupOpacityGestureTargetsGroupAndRecordsOneUndo() throws {
+        let harness = try ConvenienceHarness()
+        defer { harness.cleanUp() }
+        let vm = harness.vm
+        let active = harness.layerID
+        vm.addLayerGroup(containing: [active])
+        let group = try #require(vm.workspace.document.layers.first(where: \.isGroup)?.id)
+        let initialHistoryID = harness.bootstrap.historyController.currentStateID
+
+        vm.beginLayerOpacityChange(group)
+        vm.setLayerOpacity(0.8, for: group)
+        vm.setLayerOpacity(0.5, for: group)
+        vm.endLayerOpacityChange(group)
+
+        #expect(vm.workspace.document.layer(group)?.opacity == 0.5)
+        #expect(vm.workspace.document.layer(active)?.opacity == 1)
+        #expect(vm.workspace.document.effectiveLayerOpacity(active) == 0.5)
+        #expect(vm.workspace.document.activeLayerID == active)
+        vm.undo()
+        #expect(vm.workspace.document.layer(group)?.opacity == 1)
+        #expect(harness.bootstrap.historyController.currentStateID == initialHistoryID)
+        vm.setLayerOpacity(2, for: group)
+        vm.setLayerOpacity(.nan, for: group)
+        #expect(vm.canRedo)
+        vm.redo()
+        #expect(vm.workspace.document.layer(group)?.opacity == 0.5)
+    }
+
+    @Test @MainActor
+    func zeroOpacityOuterGroupDoesNotDiscardPixelsDuringMergeDown() throws {
+        let harness = try ConvenienceHarness()
+        defer { harness.cleanUp() }
+        let vm = harness.vm
+        let store = harness.bootstrap.workspaceStore
+        let layers = vm.workspace.document.paintLayers.map(\.id)
+        for id in layers { try harness.fill(id, color: .black) }
+        vm.addLayerGroup(containing: Set(layers))
+        let inner = try #require(vm.workspace.document.layers.first(where: \.isGroup)?.id)
+        var outerID: LayerID?
+        store.updateDocument { document in
+            let parent = document.addGroup()
+            _ = document.setParent([inner], groupID: parent.id)
+            document.setLayerOpacity(inner, opacity: 0.5)
+            outerID = parent.id
+        }
+        let outer = try #require(outerID)
+        let visible = try vm.makeVisibleCompositeSnapshot()
+        store.updateDocument { $0.setLayerOpacity(outer, opacity: 0) }
+        let hidden = try vm.makeVisibleCompositeSnapshot()
+
+        vm.mergeActiveLayerDown()
+
+        #expect(vm.workspace.document.paintLayers.first?.parentID == inner)
+        #expect(vm.workspace.document.paintLayers.first?.bakedGroupOpacities == [inner: 0.5])
+        #expect(try vm.makeVisibleCompositeSnapshot() == hidden)
+        store.updateDocument { $0.setLayerOpacity(outer, opacity: 1) }
+        #expect(try vm.makeVisibleCompositeSnapshot() == visible)
+    }
+
+    @Test
+    func groupMergeRejectsInterleavedPaintAndExternalClipDependencies() throws {
+        var document = ArtDocument.stageOneDefault()
+        let original = document.paintLayers.map(\.id)
+        let upper = try #require(original.last)
+        let extra = document.addLayer()
+        let group = document.addGroup(containing: Set(original))
+        document.setLayerOpacity(group.id, opacity: 0.5)
+        document.setActiveLayer(upper)
+        let movedBetween = document.moveLayer(extra.id, toIndex: 1)
+        #expect(movedBetween)
+        let interleaved = try #require(document.activeMergeDownContext)
+        #expect(throws: CanvasResourceError.self) {
+            try LayerMergeDownPlan(document: document, context: interleaved)
+        }
+
+        let movedAbove = document.moveLayer(extra.id, toIndex: 2)
+        let reparented = document.setParent([extra.id], groupID: group.id)
+        let didClip = document.toggleLayerClipping(extra.id)
+        #expect(movedAbove && reparented && didClip)
+        let clipped = try #require(document.activeMergeDownContext)
+        #expect(throws: CanvasResourceError.self) {
+            try LayerMergeDownPlan(document: document, context: clipped)
+        }
+    }
+
+
+    @Test @MainActor
+    func unsafeBackdropMergePreservesLayersAndRedo() throws {
+        let harness = try ConvenienceHarness()
+        defer { harness.cleanUp() }
+        let vm = harness.vm
+        let bottom = try #require(vm.workspace.document.paintLayers.first?.id)
+        try harness.fill(bottom, color: .white)
+        let lower = harness.layerID
+        try harness.fill(lower, color: .black)
+        vm.addLayer()
+        let upper = harness.layerID
+        try harness.fill(upper, color: .white)
+        vm.setLayerBlendMode(upper, blendMode: .multiply)
+        vm.addLayerGroup(containing: [lower, upper])
+        let group = try #require(vm.workspace.document.layers.first(where: \.isGroup)?.id)
+        harness.bootstrap.workspaceStore.updateDocument { $0.setLayerOpacity(group, opacity: 0.5) }
+        vm.addLayer()
+        vm.undo()
+        try #require(vm.canRedo)
+        let before = try vm.makeVisibleCompositeSnapshot()
+        let historyID = harness.bootstrap.historyController.currentStateID
+
+        vm.mergeActiveLayerDown()
+
+        #expect(vm.status?.message.contains("依赖下方内容") == true)
+        #expect(vm.workspace.document.paintLayers.count == 3)
+        #expect(try vm.makeVisibleCompositeSnapshot() == before)
+        #expect(harness.bootstrap.historyController.currentStateID == historyID)
+        #expect(vm.canRedo)
+    }
+
     @Test(arguments: [false, true])
     @MainActor
     func failedMergeKeepsLayerPixelsAndRedo(visible: Bool) throws {

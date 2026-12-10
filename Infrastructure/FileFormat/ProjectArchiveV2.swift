@@ -106,7 +106,8 @@ struct ProjectArchiveCanvasSnapshotEntry: Codable, Sendable, Equatable {
 struct ProjectArchiveV2Manifest: Codable, Sendable, Equatable {
     static let formatIdentifier = "com.vladchen.artflex.project"
     static let currentFormatVersion = 2
-    static let currentReaderVersion = 5
+    static let bakedGroupOpacityReaderVersion = 6
+    static let currentReaderVersion = bakedGroupOpacityReaderVersion
     static let manifestFilename = "manifest.json"
     static let projectStatePath = "project.json"
     static let previewPath = "preview.png"
@@ -694,6 +695,9 @@ final class ProjectArchiveV2Writer {
             }
             if !editableSources.isEmpty { manifest.minimumReaderVersion = 4 }
             if payload.package.document.colorStandard.colorSpace == .extendedSRGB { manifest.minimumReaderVersion = 5 }
+            if payload.package.document.hasBakedGroupOpacity {
+                manifest.minimumReaderVersion = ProjectArchiveV2Manifest.bakedGroupOpacityReaderVersion
+            }
             let manifestData = try Self.makeEncoder().encode(manifest)
             guard manifestData.count <= limits.maximumManifestBytes else {
                 throw ProjectArchiveV2Error.manifestTooLarge(manifestData.count)

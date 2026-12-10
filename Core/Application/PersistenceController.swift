@@ -73,6 +73,7 @@ struct OpenProjectResult: Sendable {
     var resourceReservation: WorkingResourceBudget.Reservation? = nil
     var fileRevision: ProjectFileRevision? = nil
     var preparedTextures: PreparedProjectTextures? = nil
+    var restoredOlderRecovery = false
 
     init(
         workspace: WorkspaceState,
@@ -157,6 +158,7 @@ enum PersistenceError: LocalizedError {
     case missingLayerTexture(LayerID)
     case invalidProject(String)
     case legacyFormatCannotStoreAssets
+    case legacyFormatCannotStoreBakedGroupOpacity
 
     var errorDescription: String? {
         switch self {
@@ -166,6 +168,8 @@ enum PersistenceError: LocalizedError {
             return "工程文件无效：\(reason)"
         case .legacyFormatCannotStoreAssets:
             return "旧版 JSON 工程无法保存参考图或画布快照，请另存为 .artflex 工程"
+        case .legacyFormatCannotStoreBakedGroupOpacity:
+            return "旧版 JSON 工程无法保留合并图层的组透明度，请另存为 .artflex 工程"
         }
     }
 }
@@ -199,7 +203,8 @@ final class PersistenceController {
     private let savedResourceCache: ProjectSavedResourceCache
     var cachedSaveResourceByteCount: Int { savedResourceCache.residentBytes }
     func purgeSaveResourceCache() { savedResourceCache.purge() }
-    let recoveryProjectURL: URL
+    private let recoveryGenerations: RecoveryGenerationStore
+    var recoveryProjectURL: URL { recoveryGenerations.currentURL }
     let versionBackupRootURL: URL
 
     init(
@@ -226,10 +231,7 @@ final class PersistenceController {
         self.archiveReader = ProjectArchiveV2Reader(limits: archiveReadLimits)
         self.flatContainer = ProjectArchiveFlatContainer()
         let rootURL = recoveryRootURL ?? Self.defaultRecoveryRootURL()
-        self.recoveryProjectURL = rootURL.appendingPathComponent(
-            "Autosave.artflex",
-            isDirectory: true
-        )
+        self.recoveryGenerations = RecoveryGenerationStore(root: rootURL)
         self.versionBackupRootURL = versionBackupRootURL
             ?? rootURL.deletingLastPathComponent()
                 .appendingPathComponent("VersionBackups", isDirectory: true)
@@ -454,6 +456,9 @@ final class PersistenceController {
         } else {
             guard payload.referenceImages.isEmpty, payload.savedSnapshots.isEmpty else {
                 throw PersistenceError.legacyFormatCannotStoreAssets
+            }
+            guard !payload.package.document.hasBakedGroupOpacity else {
+                throw PersistenceError.legacyFormatCannotStoreBakedGroupOpacity
             }
 
             let encoder = JSONEncoder()
@@ -758,7 +763,7 @@ final class PersistenceController {
     func invalidateIncrementalRecoveryBase() { incrementalRecoveryNeedsFullCapture = true }
 
     func makeRecoveryStagingURL() throws -> URL {
-        let root = recoveryProjectURL.deletingLastPathComponent()
+        let root = recoveryGenerations.root
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root.appendingPathComponent(
             "Pending-\(UUID().uuidString).artflex",
@@ -766,63 +771,21 @@ final class PersistenceController {
         )
     }
 
-    /// The expensive archive write targets a unique staging package. Installing it is one local
-    /// filesystem rename, so a stale async autosave can be discarded before it reaches Autosave.
+    /// The archive write targets a unique staging package. A stale async
+    /// autosave is rejected before it can replace the current recovery.
     func installRecoveryProject(from stagingURL: URL) throws {
-        guard isOwnedRecoveryStagingURL(stagingURL) else {
-            throw PersistenceError.invalidProject("自动恢复暂存路径无效")
-        }
-        let fileManager = FileManager.default
-        if fileManager.fileExists(atPath: recoveryProjectURL.path) {
-            let backupURLs = recoveryBackupProjectURLs
-            if let oldestBackupURL = backupURLs.last,
-               fileManager.fileExists(atPath: oldestBackupURL.path) {
-                try fileManager.removeItem(at: oldestBackupURL)
-            }
-            if backupURLs.count >= 2 {
-                for destinationIndex in stride(
-                    from: backupURLs.count - 1,
-                    through: 1,
-                    by: -1
-                ) {
-                    let sourceURL = backupURLs[destinationIndex - 1]
-                    let destinationURL = backupURLs[destinationIndex]
-                    guard fileManager.fileExists(atPath: sourceURL.path) else { continue }
-                    if fileManager.fileExists(atPath: destinationURL.path) {
-                        try fileManager.removeItem(at: destinationURL)
-                    }
-                    try fileManager.moveItem(at: sourceURL, to: destinationURL)
-                }
-            }
-            _ = try fileManager.replaceItemAt(
-                recoveryProjectURL,
-                withItemAt: stagingURL,
-                backupItemName: backupURLs[0].lastPathComponent,
-                options: [.withoutDeletingBackupItem]
-            )
-        } else {
-            try fileManager.moveItem(at: stagingURL, to: recoveryProjectURL)
-        }
+        try recoveryGenerations.install(from: stagingURL)
         incrementalRecoveryNeedsFullCapture = false
     }
 
     func discardRecoveryStagingProject(at stagingURL: URL) {
-        guard isOwnedRecoveryStagingURL(stagingURL) else { return }
+        guard recoveryGenerations.ownsStaging(stagingURL),
+              recoveryGenerations.protectedStagingURL?.lastPathComponent != stagingURL.lastPathComponent else { return }
         try? FileManager.default.removeItem(at: stagingURL)
     }
 
-    private func isOwnedRecoveryStagingURL(_ url: URL) -> Bool {
-        let root = recoveryProjectURL.deletingLastPathComponent().standardizedFileURL
-        let candidate = url.standardizedFileURL
-        return candidate.deletingLastPathComponent() == root
-            && candidate.lastPathComponent.hasPrefix("Pending-")
-            && candidate.pathExtension.lowercased() == "artflex"
-    }
-
     var hasRecoveryProject: Bool {
-        recoveryProjectCandidates.contains {
-            FileManager.default.fileExists(atPath: $0.path)
-        }
+        !recoveryGenerations.candidates.isEmpty
     }
 
     func bestAvailableRecoveryProjectURL() -> URL? {
@@ -831,7 +794,7 @@ final class PersistenceController {
 
     /// Finds the newest generation that passes inspection. Full verification happens on open.
     private func bestAvailableRecoveryInspection() -> (url: URL, inspection: ProjectOpenInspection)? {
-        for candidate in recoveryProjectCandidates where FileManager.default.fileExists(atPath: candidate.path) {
+        for candidate in recoveryGenerations.candidates {
             if let inspection = try? inspectProject(from: candidate, verifyRecoveryTileFiles: true) {
                 return (candidate, inspection)
             }
@@ -851,7 +814,8 @@ final class PersistenceController {
         } else { preview = nil }
         return .init(name: inspection.workspace.document.metadata.name,
             modified: try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-            canvasSize: inspection.workspace.document.canvasSize, previewPNGData: preview)
+            canvasSize: inspection.workspace.document.canvasSize, previewPNGData: preview,
+            isOlderGeneration: url.lastPathComponent != RecoveryGenerationStore.currentFilename)
     }
 
     func openBestAvailableRecoveryProject(
@@ -860,13 +824,11 @@ final class PersistenceController {
         context: ProjectReadContext? = nil, stager: ProjectOpenTextureStager? = nil
     ) throws -> (url: URL, result: OpenProjectResult) {
         var lastError: Error?
-        for candidate in sourceRoot.map(RecoveryCatalog.candidates(in:)) ?? recoveryProjectCandidates where
-            FileManager.default.fileExists(atPath: candidate.path) {
+        for candidate in sourceRoot.map(RecoveryCatalog.candidates(in:)) ?? recoveryGenerations.candidates {
             do {
-                return (
-                    candidate,
-                    try openProject(from: candidate, preflight: preflight, context: context, stager: stager)
-                )
+                var result = try openProject(from: candidate, preflight: preflight, context: context, stager: stager)
+                result.restoredOlderRecovery = candidate.lastPathComponent != RecoveryGenerationStore.currentFilename
+                return (candidate, result)
             } catch {
                 try context?.check()
                 lastError = error
@@ -876,31 +838,23 @@ final class PersistenceController {
     }
 
     func discardRecoveryProject() throws {
-        for candidate in recoveryProjectCandidates where
-            FileManager.default.fileExists(atPath: candidate.path) {
-            try FileManager.default.removeItem(at: candidate)
-        }
+        try recoveryGenerations.discardAll()
     }
 
-    private var recoveryBackupProjectURLs: [URL] {
-        let root = recoveryProjectURL.deletingLastPathComponent()
-        return (1...Self.recoveryBackupGenerationCount).map { generation in
-            root.appendingPathComponent("Autosave-\(generation).artflex", isDirectory: true)
-        }
-    }
-
-    private var recoveryProjectCandidates: [URL] {
-        [recoveryProjectURL] + recoveryBackupProjectURLs
-    }
-
-    func inspectProject(from fileURL: URL, verifyRecoveryTileFiles: Bool = false) throws -> ProjectOpenInspection {
+    func inspectProject(
+        from fileURL: URL,
+        verifyRecoveryTileFiles: Bool = false,
+        context: ProjectReadContext? = nil
+    ) throws -> ProjectOpenInspection {
+        try context?.check()
         if IncrementalRecoveryArchive.exists(at: fileURL) {
             return try IncrementalRecoveryArchive.inspect(at: fileURL, limits: archiveReadLimits,
-                                                          verifyTileFiles: verifyRecoveryTileFiles)
+                                                          verifyTileFiles: verifyRecoveryTileFiles, context: context)
         }
         if Self.shouldUseV2Archive(for: fileURL) {
-            let inspection = try withV2PackageDirectory(for: fileURL) {
-                try archiveReader.inspect(from: $0)
+            let reader = context.map { ProjectArchiveV2Reader(limits: archiveReadLimits, context: $0) } ?? archiveReader
+            let inspection = try withV2PackageDirectory(for: fileURL, context: context) {
+                try reader.inspect(from: $0)
             }
             return ProjectOpenInspection(
                 workspace: inspection.workspace,
@@ -1080,9 +1034,11 @@ final class PersistenceController {
             return
         }
         let cutoff = now.addingTimeInterval(-max(staleAfter, 0))
+        let protectedName = RecoveryGenerationStore(root: rootURL).protectedStagingURL?.lastPathComponent
         for candidate in candidates where
             candidate.lastPathComponent.hasPrefix("Pending-")
                 || candidate.lastPathComponent.hasPrefix(".Pending-") {
+            guard candidate.lastPathComponent != protectedName else { continue }
             let values = try? candidate.resourceValues(forKeys: [
                 .contentModificationDateKey,
                 .creationDateKey

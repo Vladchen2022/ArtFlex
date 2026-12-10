@@ -20,6 +20,7 @@ enum OpenRasterCodec {
             if layer.adjustment != nil { return "\(layer.name)：调整图层" }
             if layer.mask != nil { return "\(layer.name)：图层蒙版" }
             if layer.clipTargetLayerID != nil { return "\(layer.name)：剪贴关系" }
+            if layer.bakedGroupOpacities?.isEmpty == false { return "\(layer.name)：合并时保留的组透明度" }
             if layer.isGroup && layer.blendMode != .normal { return "\(layer.name)：组混合" }
             return nil
         }

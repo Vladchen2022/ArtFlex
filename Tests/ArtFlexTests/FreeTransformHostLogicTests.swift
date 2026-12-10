@@ -30,7 +30,7 @@ struct FreeTransformHostLogicTests {
 
         let entries = try CanvasCompositeInputPlan.make(
             document: document,
-            allowsMissingTextures: true,
+            orderedLayers: [lower, upper],
             textureForLayer: { textures[$0] },
             enabledMaskTextureForLayer: { _ in nil }
         ).entries

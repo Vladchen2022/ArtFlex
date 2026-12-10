@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local, traceable builds and reversible installs; no network service or dependency."""
 import argparse
+import ctypes
 import datetime
 import hashlib
 import json
@@ -64,6 +65,16 @@ def verify_app(app):
     subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True)
     return data
 
+def swap_installed_bundles(first, second):
+    # Darwin's RENAME_SWAP atomically exchanges two entries on the same volume.
+    rename = ctypes.CDLL(None, use_errno=True).renamex_np
+    rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    rename_swap = 0x00000002
+    if rename(os.fsencode(first), os.fsencode(second), rename_swap) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(second))
+
 def install(source, target, legacy_verified=False):
     source, target = source.resolve(), target.absolute()
     assert source != target and target.suffix == '.app', 'Choose a different .app destination'
@@ -81,7 +92,9 @@ def install(source, target, legacy_verified=False):
     stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
     backup = backup_root / (stamp + '-' + target.name)
     staging = Path(tempfile.mkdtemp(prefix='.artflex-install-', dir=target.parent)) / target.name
-    moved = False
+    exchanged = False
+    published = False
+    keep_staging = False
     try:
         subprocess.run(['ditto', str(source), str(staging)], check=True)
         verify(staging)
@@ -91,19 +104,31 @@ def install(source, target, legacy_verified=False):
             backup_hash = tree_digest(backup)
             assert tree_digest(target) == backup_hash, 'Backup differs from installed application'
             backup.with_suffix('.json').write_text(json.dumps({'backup': str(backup), 'target': str(target), 'sha256': backup_hash}, indent=2))
-            old = staging.parent / 'previous.app'
-            os.rename(target, old)
-            moved = True
-        os.rename(staging, target)
+            swap_installed_bundles(staging, target)
+            exchanged = True
+        else:
+            os.rename(staging, target)
+        published = True
         verify(target)
-        print(json.dumps({'installed': str(target), 'backup': str(backup) if moved else None}, ensure_ascii=False))
+        print(json.dumps({
+            'installed': str(target),
+            'backup': str(backup) if exchanged else None,
+            'rollback_record': str(backup.with_suffix('.json')) if exchanged else None
+        }, ensure_ascii=False))
     except BaseException:
-        if moved:
-            if target.exists(): shutil.rmtree(target)
-            os.rename(staging.parent / 'previous.app', target)
+        if published:
+            try:
+                if exchanged:
+                    swap_installed_bundles(staging, target)
+                else:
+                    os.rename(target, staging)
+            except OSError as error:
+                keep_staging = True
+                raise RuntimeError(f'Cannot restore the installation. Staging preserved at {staging.parent}') from error
         raise
     finally:
-        shutil.rmtree(staging.parent)
+        if not keep_staging:
+            shutil.rmtree(staging.parent, ignore_errors=True)
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)

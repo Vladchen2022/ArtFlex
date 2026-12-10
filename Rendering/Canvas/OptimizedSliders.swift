@@ -297,14 +297,12 @@ struct LayerOpacitySlider: View {
             Slider(
                 value: Binding(
                     get: { Double(localOpacity) },
-                    set: { localOpacity = Float($0) }
+                    set: { changeOpacity(to: Float($0)) }
                 ),
                 in: 0...1,
                 onEditingChanged: handleEditingChanged
             )
-            .onChange(of: localOpacity) { _, newValue in
-                handleOpacityChanged(newValue)
-            }
+            .accessibilityLabel(layer.isGroup ? "图层组不透明度" : "图层不透明度")
             
             Text("\(Int(localOpacity * 100))%")
                 .font(.system(size: 10, weight: .medium).monospacedDigit())
@@ -323,20 +321,26 @@ struct LayerOpacitySlider: View {
         
         if editing {
             localOpacity = layer.opacity
+            lastUpdateTime = .distantPast
         } else {
             // 拖动结束时提交最终值
             onCommit(localOpacity)
         }
     }
     
-    private func handleOpacityChanged(_ newValue: Float) {
-        guard isEditing else { return }
+    private func changeOpacity(to opacity: Float) {
+        localOpacity = opacity
+        guard isEditing else {
+            // Keyboard and accessibility adjustments may not start a drag.
+            onCommit(opacity)
+            return
+        }
         
         // 使用节流更新预览
         let now = Date()
         if now.timeIntervalSince(lastUpdateTime) >= throttleInterval {
             lastUpdateTime = now
-            onPreview(newValue)
+            onPreview(opacity)
         }
     }
 }

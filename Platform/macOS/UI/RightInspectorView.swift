@@ -4017,7 +4017,24 @@ struct RightInspectorView: View {
 
     private var layerPropertiesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let activeLayer {
+            if let group = selectedLayerGroup {
+                Text("图层组不透明度")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.62))
+                layerOpacityEditor(for: group)
+                let document = viewModel.workspace.document
+                if document.hasBakedGroupOpacity {
+                    let descendants = document.descendantLayerIDs(of: group.id)
+                    if document.layers.contains(where: {
+                        descendants.contains($0.id) && $0.bakedGroupOpacities?[group.id] != nil
+                    }) {
+                        Text("合并图层保留合并时的组透明效果。调低仍会变淡，调高无法还原合并前的图层。")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Color.white.opacity(0.62))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } else if let activeLayer {
                 if !activeLayer.isAdjustmentLayer {
                     HStack(spacing: 8) {
                         Text("混合")
@@ -4053,18 +4070,7 @@ struct RightInspectorView: View {
                     }
                 }
 
-                LayerOpacitySlider(
-                    layer: activeLayer,
-                    onPreview: { newOpacity in
-                        viewModel.beginActiveLayerOpacityChange()
-                        viewModel.setActiveLayerOpacity(newOpacity)
-                    },
-                    onCommit: { newOpacity in
-                        viewModel.beginActiveLayerOpacityChange()
-                        viewModel.setActiveLayerOpacity(newOpacity)
-                        viewModel.endActiveLayerOpacityChange()
-                    }
-                )
+                layerOpacityEditor(for: activeLayer)
 
                 if activeLayer.isAdjustmentLayer {
                     activeCurveAdjustmentLayerEditor
@@ -4151,8 +4157,8 @@ struct RightInspectorView: View {
 
                 HStack(spacing: 8) {
                     layerActionButton(systemImage: "plus.square", tooltip: "新建图层") {
-                        if let selectedLayerGroupID {
-                            viewModel.addLayer(toGroup: selectedLayerGroupID)
+                        if let group = selectedLayerGroup {
+                            viewModel.addLayer(toGroup: group.id)
                         } else {
                             viewModel.addLayer()
                         }
@@ -4161,26 +4167,26 @@ struct RightInspectorView: View {
                     layerActionButton(systemImage: "slider.horizontal.3", tooltip: "新建曲线调整层") {
                         viewModel.addCurveAdjustmentLayer()
                     }
+                    .disabled(selectedLayerGroup != nil)
 
                     layerActionButton(systemImage: "folder.badge.plus", tooltip: "新建图层组") {
                         viewModel.addLayerGroup()
                     }
 
                     layerActionButton(systemImage: "doc.on.doc", tooltip: "复制图层") {
-                        if selectedLayerGroupID == nil {
-                            viewModel.duplicateActiveLayer()
-                        }
+                        viewModel.duplicateActiveLayer()
                     }
+                    .disabled(selectedLayerGroup != nil)
 
                     layerActionButton(
-                        systemImage: selectedLayerGroupID == nil ? "trash" : "folder.badge.minus",
-                        tooltip: selectedLayerGroupID == nil ? "删除图层" : "解散图层组",
+                        systemImage: selectedLayerGroup == nil ? "trash" : "folder.badge.minus",
+                        tooltip: selectedLayerGroup == nil ? "删除图层" : "解散图层组",
                         tint: Color.red.opacity(0.95)
                     ) {
-                        if let selectedLayerGroupID {
+                        if let group = selectedLayerGroup {
                             self.selectedLayerGroupID = nil
-                            collapsedLayerGroupIDs.remove(selectedLayerGroupID)
-                            viewModel.ungroupLayerGroup(selectedLayerGroupID)
+                            collapsedLayerGroupIDs.remove(group.id)
+                            viewModel.ungroupLayerGroup(group.id)
                         } else {
                             viewModel.removeActiveLayer()
                         }
@@ -4191,7 +4197,7 @@ struct RightInspectorView: View {
                     layerActionButton(systemImage: "arrow.down.doc", tooltip: "向下合并") {
                         viewModel.mergeActiveLayerDown()
                     }
-                    .disabled(!viewModel.canMergeDown)
+                    .disabled(selectedLayerGroup != nil || !viewModel.canMergeDown)
 
                     layerActionButton(systemImage: "square.stack.3d.down.right", tooltip: "合并可见图层") {
                         viewModel.mergeVisibleLayers()
@@ -4200,6 +4206,12 @@ struct RightInspectorView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .onChange(of: viewModel.workspace.document.activeLayerID) { _, _ in
+                selectedLayerGroupID = nil
+            }
+            .onChange(of: viewModel.activeMaskEditingLayerID) { _, layerID in
+                if layerID != nil { selectedLayerGroupID = nil }
+            }
         }
     }
 
@@ -4561,8 +4573,9 @@ struct RightInspectorView: View {
     }
 
     private func layerRow(_ layer: LayerRecord, depth: Int) -> some View {
-        let isActive = layer.isPaintLayer && layer.id == viewModel.workspace.document.activeLayerID
-        let isSelectedGroup = layer.isGroup && selectedLayerGroupID == layer.id
+        let selectedGroup = selectedLayerGroup?.id
+        let isActive = selectedGroup == nil && layer.isPaintLayer && layer.id == viewModel.workspace.document.activeLayerID
+        let isSelectedGroup = selectedGroup == layer.id
         let isEditing = editingLayerID == layer.id
 
         return HStack(spacing: 7) {
@@ -4595,7 +4608,10 @@ struct RightInspectorView: View {
                     }
                     .frame(width: 28, height: 28)
             } else {
-                Button { viewModel.selectLayerContent(layer.id) } label: {
+                Button {
+                    selectedLayerGroupID = nil
+                    viewModel.selectLayerContent(layer.id)
+                } label: {
                     layerThumbnailView(for: layer)
                         .overlay(RoundedRectangle(cornerRadius: 5).stroke(
                             isActive && viewModel.activeMaskEditingLayerID != layer.id ? Color.accentColor : .clear, lineWidth: 2))
@@ -4898,18 +4914,7 @@ struct RightInspectorView: View {
                         .foregroundStyle(Color.secondary)
                 }
 
-                LayerOpacitySlider(
-                    layer: activeLayer,
-                    onPreview: { newOpacity in
-                        viewModel.beginActiveLayerOpacityChange()
-                        viewModel.setActiveLayerOpacity(newOpacity)
-                    },
-                    onCommit: { newOpacity in
-                        viewModel.beginActiveLayerOpacityChange()
-                        viewModel.setActiveLayerOpacity(newOpacity)
-                        viewModel.endActiveLayerOpacityChange()
-                    }
-                )
+                layerOpacityEditor(for: activeLayer)
             }
         } else {
             Text("没有可调整的不透明度图层")
@@ -4921,6 +4926,23 @@ struct RightInspectorView: View {
     private var activeLayerOpacityButtonTooltip: String {
         guard let activeLayer else { return "图层不透明度" }
         return "图层不透明度 \(Int(activeLayer.opacity * 100))%"
+    }
+
+    private func layerOpacityEditor(for layer: LayerRecord) -> some View {
+        LayerOpacitySlider(
+            layer: layer,
+            onPreview: { value in
+                viewModel.beginLayerOpacityChange(layer.id)
+                viewModel.setLayerOpacity(value, for: layer.id)
+            },
+            onCommit: { value in
+                viewModel.beginLayerOpacityChange(layer.id)
+                viewModel.setLayerOpacity(value, for: layer.id)
+                viewModel.endLayerOpacityChange(layer.id)
+            }
+        )
+        .id(layer.id)
+        .onDisappear { viewModel.endLayerOpacityChange(layer.id) }
     }
 
     @ViewBuilder
@@ -6199,6 +6221,12 @@ struct RightInspectorView: View {
         viewModel.workspace.document.layers.first {
             $0.id == viewModel.workspace.document.activeLayerID
         }
+    }
+
+    private var selectedLayerGroup: LayerRecord? {
+        guard let id = selectedLayerGroupID,
+              let layer = viewModel.workspace.document.layer(id), layer.isGroup else { return nil }
+        return layer
     }
 
     private var displayLayerEntries: [LayerPanelEntry] {

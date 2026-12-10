@@ -7,6 +7,7 @@ struct CanvasCompositeInputPlan {
     struct Entry {
         let layerID: LayerID
         let input: CanvasLayerCompositeInput
+        let resources: [LayerResourceKey]
     }
 
     let entries: [Entry]
@@ -18,48 +19,63 @@ struct CanvasCompositeInputPlan {
     static func make(
         document: ArtDocument,
         orderedLayers: [LayerRecord]? = nil,
-        allowsMissingTextures: Bool = false,
         textureForLayer: (LayerID) -> MTLTexture?,
         enabledMaskTextureForLayer: (LayerID) -> MTLTexture?
     ) throws -> CanvasCompositeInputPlan {
         let states = document.effectiveLayerStates()
-        let visiblePaintLayers = document.layers.filter { $0.isPaintLayer && states[$0.id]?.isVisible == true }
-        var visibleTextures: [LayerID: MTLTexture] = [:]
-        var enabledMasks: [LayerID: MTLTexture] = [:]
-        for layer in visiblePaintLayers {
-            if let texture = textureForLayer(layer.id) {
-                visibleTextures[layer.id] = texture
-            }
-            if layer.mask?.isEnabled == true,
-               let mask = enabledMaskTextureForLayer(layer.id) {
-                enabledMasks[layer.id] = mask
-            }
+        var visibleByID: [LayerID: LayerRecord] = [:]
+        var visibleLayers: [LayerRecord] = []
+        for layer in document.layers where layer.isPaintLayer && states[layer.id]?.isVisible == true {
+            // A clip base always precedes the layer it clips. A hidden base also hides
+            // any clips that depend on that layer further up the stack.
+            if let baseID = layer.clipTargetLayerID, visibleByID[baseID] == nil { continue }
+            visibleByID[layer.id] = layer
+            visibleLayers.append(layer)
         }
 
-        let renderableLayers = orderedLayers?.filter { $0.isPaintLayer && states[$0.id]?.isVisible == true }
-            ?? visiblePaintLayers
-        let entries = try renderableLayers.compactMap { layer -> Entry? in
-            guard let texture = visibleTextures[layer.id] else {
-                if allowsMissingTextures {
-                    return nil
+        struct Resources {
+            let texture: MTLTexture
+            let mask: MTLTexture?
+            let keys: [LayerResourceKey]
+        }
+        var resolved: [LayerID: Resources] = [:]
+        func resources(for layer: LayerRecord) throws -> Resources {
+            if let existing = resolved[layer.id] { return existing }
+            guard let texture = textureForLayer(layer.id) else {
+                throw CanvasResourceError(message: "无法读取图层“\(layer.name)”的像素")
+            }
+            var mask: MTLTexture?
+            var keys = [LayerResourceKey(layerID: layer.id, kind: .content)]
+            if layer.mask?.isEnabled == true {
+                guard let enabled = enabledMaskTextureForLayer(layer.id),
+                      enabled.width == texture.width, enabled.height == texture.height,
+                      enabled.pixelFormat == .r8Unorm else {
+                    throw CanvasResourceError(message: "无法读取图层“\(layer.name)”的有效蒙版")
                 }
-                throw CocoaError(.fileReadCorruptFile)
+                mask = enabled
+                keys.append(.init(layerID: layer.id, kind: .mask))
             }
-            if let clipTargetLayerID = layer.clipTargetLayerID,
-               visibleTextures[clipTargetLayerID] == nil {
-                return nil
-            }
+            let result = Resources(texture: texture, mask: mask, keys: keys)
+            resolved[layer.id] = result
+            return result
+        }
+
+        let entries = try (orderedLayers ?? visibleLayers).compactMap { requested -> Entry? in
+            guard let layer = visibleByID[requested.id], let state = states[layer.id] else { return nil }
+            let own = try resources(for: layer)
+            let clip = try layer.clipTargetLayerID.flatMap { visibleByID[$0] }.map { try resources(for: $0) }
             return Entry(
                 layerID: layer.id,
                 input: CanvasLayerCompositeInput(
-                    texture: texture,
-                    opacity: states[layer.id]?.opacity ?? 0,
+                    texture: own.texture,
+                    opacity: state.opacity,
                     blendMode: layer.blendMode,
-                    clipMaskTexture: layer.clipTargetLayerID.flatMap { visibleTextures[$0] },
-                    clipLayerMaskTexture: layer.clipTargetLayerID.flatMap { enabledMasks[$0] },
-                    layerMaskTexture: enabledMasks[layer.id],
+                    clipMaskTexture: clip?.texture,
+                    clipLayerMaskTexture: clip?.mask,
+                    layerMaskTexture: own.mask,
                     curveAdjustmentLUTs: layer.adjustment?.curveLUTs
-                )
+                ),
+                resources: own.keys + (clip?.keys ?? [])
             )
         }
         return CanvasCompositeInputPlan(entries: entries)

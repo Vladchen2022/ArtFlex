@@ -13,6 +13,7 @@ enum AppBootstrapError: LocalizedError {
 
 final class AppSharedMetalServices {
     let canvasPresenter: StageOneCanvasPresenter
+    let canvasCompositeRenderer: CanvasCompositeRenderer
     let patternPlacementRenderer: PatternPlacementRenderer
     let linearGradientRenderer: LinearGradientRenderer
     let sectorGradientRenderer: SectorGradientRenderer
@@ -33,7 +34,9 @@ final class AppSharedMetalServices {
     let layerMaskStrokeRenderer: LayerMaskStrokeRenderer
 
     init(metalContext: MetalDeviceContext, textureAuditStore: PerformanceAuditStore = .shared) throws {
-        self.canvasPresenter = try StageOneCanvasPresenter(device: metalContext.device)
+        let canvasPresenter = try StageOneCanvasPresenter(device: metalContext.device)
+        self.canvasPresenter = canvasPresenter
+        self.canvasCompositeRenderer = CanvasCompositeRenderer(metal: metalContext, presenter: canvasPresenter)
         self.patternPlacementRenderer = try PatternPlacementRenderer(device: metalContext.device)
         self.linearGradientRenderer = LinearGradientRenderer(device: metalContext.device)
         self.sectorGradientRenderer = SectorGradientRenderer(device: metalContext.device)
@@ -94,6 +97,7 @@ struct AppBootstrap {
     let layerSurfaceStore: StageOneLayerSurfaceStore
     let sharedMetalServices: AppSharedMetalServices
     let canvasPresenter: StageOneCanvasPresenter
+    let canvasCompositeRenderer: CanvasCompositeRenderer
     let patternPlacementRenderer: PatternPlacementRenderer
     let interactionController: CanvasInteractionController
     let strokeEngine: MetalStrokeEngine
@@ -115,7 +119,6 @@ struct AppBootstrap {
     let textureSerializer: LayerTextureSerializer
     let pngExporter: PNGExporter
     let rasterExporter: RasterExporter
-    let exportController: ExportController
     let persistenceController: PersistenceController
     let historyController: HistoryController
     let filePanelService: FilePanelService
@@ -171,6 +174,7 @@ struct AppBootstrap {
         self.layerSurfaceStore = layerSurfaceStore
         self.sharedMetalServices = resolvedSharedMetalServices
         self.canvasPresenter = resolvedSharedMetalServices.canvasPresenter
+        self.canvasCompositeRenderer = resolvedSharedMetalServices.canvasCompositeRenderer
         self.patternPlacementRenderer = resolvedSharedMetalServices.patternPlacementRenderer
         self.interactionController = CanvasInteractionController(workspaceStore: workspaceStore)
         self.strokeEngine = try MetalStrokeEngine(
@@ -197,11 +201,6 @@ struct AppBootstrap {
         self.layerMergeController = resolvedSharedMetalServices.layerMergeController
         self.pixelClipboardController = resolvedSharedMetalServices.pixelClipboardController
         self.layerMaskStrokeRenderer = resolvedSharedMetalServices.layerMaskStrokeRenderer
-        self.exportController = ExportController(
-            workspaceStore: workspaceStore,
-            layerSurfaceStore: layerSurfaceStore,
-            pngExporter: pngExporter
-        )
         let testPersistenceRoot = Self.testPersistenceRootURL()
         let isolatedDefaults = testPersistenceRoot.flatMap(Self.isolatedUserDefaults(for:))
         self.persistenceController = PersistenceController(

@@ -38,9 +38,13 @@ struct LayerSubsetImport {
         var document = destination
         document.layers.append(group)
         for layer in sourceDocument.layers where included.contains(layer.id) {
+            let baked = layer.bakedGroupOpacities?.reduce(into: [LayerID: Float]()) { result, entry in
+                if let remappedID = ids[entry.key] { result[remappedID] = entry.value }
+            }
             document.layers.append(.init(id: ids[layer.id]!, name: layer.name, kind: layer.kind,
                 parentID: layer.parentID.flatMap { ids[$0] } ?? group.id, isVisible: layer.isVisible, isLocked: layer.isLocked,
-                locksTransparentPixels: layer.locksTransparentPixels, opacity: layer.opacity, blendMode: layer.blendMode,
+                locksTransparentPixels: layer.locksTransparentPixels, opacity: layer.opacity,
+                bakedGroupOpacities: baked?.isEmpty == false ? baked : nil, blendMode: layer.blendMode,
                 clipTargetLayerID: layer.clipTargetLayerID.flatMap { ids[$0] }, isReference: layer.isReference,
                 mask: layer.mask, adjustment: layer.adjustment, editableContent: layer.editableContent))
         }

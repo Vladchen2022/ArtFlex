@@ -1,23 +1,28 @@
 import Foundation
 
 struct ExternalProjectOpenRequestBuffer {
-    private(set) var pendingURL: URL?
+    private(set) var urls: [URL] = []
 
-    mutating func receive(_ urls: [URL], isHandlerReady: Bool) -> URL? {
-        guard let projectURL = urls.lazy.compactMap(FilePanelService.normalizedProjectOpenURL).first else {
-            return nil
+    @discardableResult
+    mutating func append(_ incoming: [URL]) -> Bool {
+        var paths = Set(urls.map(\.path))
+        var accepted = false
+        for url in incoming where url.isFileURL {
+            guard let project = FilePanelService.normalizedProjectOpenURL(url) else { continue }
+            accepted = true
+            if paths.insert(project.path).inserted {
+                urls.append(project)
+            }
         }
-        if isHandlerReady {
-            return projectURL
-        }
-        // ArtFlex currently presents one document window. If Finder sends more
-        // requests during launch, the most recent explicit request should win.
-        pendingURL = projectURL
-        return nil
+        return accepted
     }
 
-    mutating func takePendingURL() -> URL? {
-        defer { pendingURL = nil }
-        return pendingURL
+    mutating func takeNext() -> URL? {
+        urls.isEmpty ? nil : urls.removeFirst()
+    }
+
+    mutating func takeAll() -> [URL] {
+        defer { urls.removeAll() }
+        return urls
     }
 }

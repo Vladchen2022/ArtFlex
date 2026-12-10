@@ -5,4 +5,5 @@ struct RecoveryProjectSummary: Sendable {
     var modified: Date?
     var canvasSize: CanvasSize
     var previewPNGData: Data?
+    var isOlderGeneration: Bool
 }

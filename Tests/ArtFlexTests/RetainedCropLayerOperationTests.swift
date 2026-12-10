@@ -3,6 +3,24 @@ import Testing
 @testable import ArtFlex
 
 struct RetainedCropLayerOperationTests {
+    @Test(arguments: [ArtPixelFormat.rgba8, .rgba16Float])
+    @MainActor
+    func groupedMergeBakesSameOpacityInRetainedPixels(format: ArtPixelFormat) async throws {
+        let (bootstrap, vm) = try makeWorkspace(format: format)
+        let originalLayers = vm.workspace.document.paintLayers.map(\.id)
+        vm.addLayerGroup(containing: Set(originalLayers))
+        let group = try #require(vm.workspace.document.layers.first(where: \.isGroup)?.id)
+        bootstrap.workspaceStore.updateDocument { $0.setLayerOpacity(group, opacity: 0.5) }
+        let before = try vm.makeVisibleCompositeSnapshot()
+        try await crop(vm)
+        vm.mergeActiveLayerDown()
+        #expect(vm.workspace.document.paintLayers.count == 1)
+        #expect(vm.workspace.document.paintLayers.first?.bakedGroupOpacities == [group: 0.5])
+        vm.expandRetainedCanvas()
+        try await vm.waitForDocumentPreparation()
+        #expect(try vm.makeVisibleCompositeSnapshot() == before)
+    }
+
     @Test @MainActor func croppedLayerMergeMatchesUncroppedMergeAndUndoInBothPrecisions() async throws {
         for format in [ArtPixelFormat.rgba8, .rgba16Float] {
             for visible in [false, true] {

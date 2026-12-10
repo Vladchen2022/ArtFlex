@@ -3166,25 +3166,35 @@ final class MetalCanvasCoordinator: NSObject, MTKViewDelegate, StrokeCaptureDele
             } else if !hasActivePreview {
                 transformLayerCompositor?.discardPreviewTarget()
             }
-            let canonicalEntries = (try? CanvasCompositeInputPlan.make(
-                document: snapshot.renderSnapshot.document,
-                allowsMissingTextures: true,
-                textureForLayer: { resolvedTextureByLayerID[$0] },
-                enabledMaskTextureForLayer: layerSurfaceStore.readMaskTexture(for:)
-            ).entries) ?? []
-            let canonicalInputByLayerID: [LayerID: CanvasLayerCompositeInput] = Dictionary(
-                uniqueKeysWithValues: canonicalEntries.map { ($0.layerID, $0.input) }
-            )
+            func keepPreviousFrame(_ message: String) {
+                commandBuffer.commit()
+                if !hasReportedCompositionFailure {
+                    hasReportedCompositionFailure = true
+                    onRenderingFailure(message)
+                }
+            }
+            let plan: CanvasCompositeInputPlan
+            do {
+                plan = try CanvasCompositeInputPlan.make(
+                    document: snapshot.renderSnapshot.document,
+                    textureForLayer: { resolvedTextureByLayerID[$0] },
+                    enabledMaskTextureForLayer: layerSurfaceStore.readMaskTexture(for:)
+                )
+            } catch {
+                keepPreviousFrame("\(error.localizedDescription)，已保留上一帧")
+                return
+            }
+            let canonicalByLayerID = Dictionary(plan.entries.map { ($0.layerID, $0) }, uniquingKeysWith: { first, _ in first })
             typealias VisibleLayerEntry = (
                 surfaceID: LayerSurfaceID,
                 layerID: LayerID,
                 input: CanvasLayerCompositeInput
             )
             var orderedVisibleLayers: [VisibleLayerEntry] = snapshot.layerSurfaces.compactMap { surface in
-                guard surface.isVisible, let input = canonicalInputByLayerID[surface.layerID] else {
+                guard let entry = canonicalByLayerID[surface.layerID] else {
                     return nil
                 }
-                return (surface.surfaceID, surface.layerID, input)
+                return (surface.surfaceID, surface.layerID, entry.input)
             }
             if let reference = paintingReferenceScene {
                 if paintingReferenceUnderlay == nil {
@@ -3213,33 +3223,24 @@ final class MetalCanvasCoordinator: NSObject, MTKViewDelegate, StrokeCaptureDele
             func compositeInputs(_ entries: [VisibleLayerEntry]) -> [CanvasLayerCompositeInput] {
                 entries.map(\.input)
             }
+            func revisions(for resources: [LayerResourceKey]) -> [LayerChangeCursor] {
+                resources.map { layerSurfaceStore.changeJournal(for: $0).cursor }
+            }
             func encodeLayers(_ layers: [VisibleLayerEntry]) -> Bool {
                 var hint: CanvasCompositePrefixCacheHint?
                 if paintingReferenceScene == nil,
-                   let prefixCount = layers.firstIndex(where: { $0.layerID == activeLayerID }), prefixCount > 0,
-                   !layers.prefix(prefixCount).contains(where: {
-                       snapshot.renderSnapshot.document.layer($0.layerID)?.clipTargetLayerID == activeLayerID
-                   }) {
-                    var tokens: [LayerChangeCursor] = []
-                    for entry in layers.prefix(prefixCount) {
-                        tokens.append(layerSurfaceStore.changeJournal(for: .init(layerID: entry.layerID, kind: .content)).cursor)
-                        tokens.append(layerSurfaceStore.changeJournal(for: .init(layerID: entry.layerID, kind: .mask)).cursor)
-                        if let clip = snapshot.renderSnapshot.document.layer(entry.layerID)?.clipTargetLayerID {
-                            tokens.append(layerSurfaceStore.changeJournal(for: .init(layerID: clip, kind: .content)).cursor)
-                            tokens.append(layerSurfaceStore.changeJournal(for: .init(layerID: clip, kind: .mask)).cursor)
-                        }
+                   let prefixCount = layers.firstIndex(where: { $0.layerID == activeLayerID }), prefixCount > 0 {
+                    let resources = layers.prefix(prefixCount).flatMap { canonicalByLayerID[$0.layerID]?.resources ?? [] }
+                    if !resources.contains(where: { $0.layerID == activeLayerID }) {
+                        hint = CanvasCompositePrefixCacheHint(count: prefixCount, revisionTokens: revisions(for: resources))
                     }
-                    hint = CanvasCompositePrefixCacheHint(count: prefixCount, revisionTokens: tokens)
                 }
                 var regionalResult: Bool?
                 if CanvasRegionalComposite.isEnabled, paintingReferenceScene == nil,
                    !hasActivePreview, !hasGradientPreview, !hasPatternPlacementPreview,
                    let changed = liveFlushMetrics?.changedRegion {
-                    let revisions = layers.flatMap { entry in
-                        [layerSurfaceStore.changeJournal(for: .init(layerID: entry.layerID, kind: .content)).cursor,
-                         layerSurfaceStore.changeJournal(for: .init(layerID: entry.layerID, kind: .mask)).cursor]
-                    }
-                    regionalResult = regionalComposite.encode(inputs: compositeInputs(layers), revisions: revisions,
+                    let resources = layers.flatMap { canonicalByLayerID[$0.layerID]?.resources ?? [] }
+                    regionalResult = regionalComposite.encode(inputs: compositeInputs(layers), revisions: revisions(for: resources),
                         changedRegion: changed, canvasSize: canvasSize, presenter: canvasPresenter,
                         sampling: displaySamplingMode, into: descriptor, command: commandBuffer,
                         budget: metalContext.workingResourceBudget)
@@ -3250,11 +3251,7 @@ final class MetalCanvasCoordinator: NSObject, MTKViewDelegate, StrokeCaptureDele
                 guard encoded else {
                     // Complete offscreen work and release its resources, but keep the last
                     // successfully presented frame instead of showing incorrect blending.
-                    commandBuffer.commit()
-                    if !hasReportedCompositionFailure {
-                        hasReportedCompositionFailure = true
-                        onRenderingFailure("无法准备完整图层显示，已保留上一帧；请保存工程后释放内存")
-                    }
+                    keepPreviousFrame("无法准备完整图层显示，已保留上一帧；请保存工程后释放内存")
                     return false
                 }
                 return true

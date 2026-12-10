@@ -490,8 +490,7 @@ final class WorkspaceViewModel: ObservableObject {
         isRasterExportCancelling = true
     }
     private var rasterExportBoundsRequest: UUID?
-    private var isAdjustingLayerOpacity = false
-    private var activeLayerOpacityChangeDidMutate = false
+    private var layerOpacityEdit: (layerID: LayerID, didMutate: Bool)?
     private var transformState: TransformInteractionState {
         get { editingSessions.transformState }
         set { editingSessions.transformState = newValue }
@@ -6948,13 +6947,17 @@ final class WorkspaceViewModel: ObservableObject {
 
         do {
             let prepared = try prepareLayerDocument()
+            let plan = try LayerMergeDownPlan(document: prepared.document, context: context)
             guard prepared.document.completeMergeDown(
                 using: context,
-                mergedVisibility: context.source.isVisible || context.destination.isVisible
+                mergedVisibility: context.source.isVisible || context.destination.isVisible,
+                bakedGroupOpacities: plan.bakedGroupOpacities
             ) else { return }
-            guard try commitLayerMerge(prepared, layers: [context.destination, context.source],
-                                       target: context.destination.id, keepsTargetGroup: true) else { return }
-            showStatus(.init(kind: .success, message: "已向下合并图层"))
+            guard try commitLayerMerge(prepared, documentToComposite: plan.documentToComposite,
+                                       layers: [context.destination, context.source], target: context.destination.id,
+                                       operationKind: "layer.mergeDown") else { return }
+            let message = plan.bakedGroupOpacities == nil ? "已向下合并图层" : "已向下合并图层，保留合并时的组透明效果"
+            showStatus(.init(kind: .success, message: message))
         } catch {
             showStatus(.init(kind: .error, message: error.localizedDescription))
         }
@@ -6979,9 +6982,10 @@ final class WorkspaceViewModel: ObservableObject {
 
         do {
             let prepared = try prepareLayerDocument()
+            let documentToComposite = prepared.document
             guard prepared.document.completeMergeVisible(using: context, mergedVisibility: true) else { return }
-            guard try commitLayerMerge(prepared, layers: context.visibleLayers,
-                                       target: context.target.id, keepsTargetGroup: false) else { return }
+            guard try commitLayerMerge(prepared, documentToComposite: documentToComposite, layers: context.visibleLayers,
+                                       target: context.target.id, operationKind: "layer.mergeVisible") else { return }
             showStatus(.init(kind: .success, message: "已合并可见图层"))
         } catch {
             showStatus(.init(kind: .error, message: error.localizedDescription))
@@ -6990,28 +6994,21 @@ final class WorkspaceViewModel: ObservableObject {
 
     private func commitLayerMerge(
         _ prepared: LayerDocumentPreparation,
+        documentToComposite: ArtDocument,
         layers: [LayerRecord],
         target: LayerID,
-        keepsTargetGroup: Bool
+        operationKind: String
     ) throws -> Bool {
-        var compositeDocument = bootstrap.workspaceStore.state.document
         guard let targetIndex = prepared.document.layers.firstIndex(where: { $0.id == target }),
               let targetSurfaceID = prepared.surfaces.surfaceID(for: target) else {
             throw CanvasResourceError(message: "无法访问合并纹理")
         }
 
-        // Merge Down combines siblings inside their group. Toggling the group
-        // back on must still reveal their pixels, even if it is currently hidden.
-        if keepsTargetGroup {
-            for index in compositeDocument.layers.indices where compositeDocument.layers[index].isGroup {
-                compositeDocument.layers[index].isVisible = true
-            }
-        }
         prepared.document.cropRetention = try RetainedCropLayerOperations.merged(
-            document: compositeDocument, layers: layers, target: target, metal: bootstrap.metalContext,
+            document: documentToComposite, layers: layers, target: target, metal: bootstrap.metalContext,
             serializer: bootstrap.textureSerializer, merger: bootstrap.layerMergeController
         )
-        let composite = try makeCompositeTexture(layers: layers, document: compositeDocument, waitUntilCompleted: true)
+        let composite = try makeCompositeTexture(layers: layers, document: documentToComposite, waitUntilCompleted: true)
         prepared.document.layers[targetIndex].mask = nil
         prepared.document.layers[targetIndex].adjustment = nil
         prepared.surfaces.swapTexture(for: targetSurfaceID, with: composite)
@@ -7019,7 +7016,7 @@ final class WorkspaceViewModel: ObservableObject {
 
         let mergedLayerIDs = layers.map(\.id)
         guard checkpointHistoryIfPossible(
-            operationKind: keepsTargetGroup ? "layer.mergeDown" : "layer.mergeVisible", candidateChangedLayerIDs: mergedLayerIDs,
+            operationKind: operationKind, candidateChangedLayerIDs: mergedLayerIDs,
             topologyOperation: true, captureMode: .topologyDelta(changedLayerIDs: mergedLayerIDs)
         ) else { return false }
 
@@ -7317,42 +7314,49 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func setActiveLayerOpacity(_ opacity: Float) {
-        _ = flushBrushEditingBoundary(reason: "setActiveLayerOpacity")
-        let activeLayerID = workspace.document.activeLayerID
-        guard
-            let currentOpacity = workspace.document.layers.first(where: { $0.id == activeLayerID })?.opacity,
-            abs(currentOpacity - opacity) > 0.0001
-        else {
-            return
+        setLayerOpacity(opacity, for: workspace.document.activeLayerID)
+    }
+
+    func setLayerOpacity(_ opacity: Float, for layerID: LayerID) {
+        guard opacity.isFinite else { return }
+        let opacity = min(max(opacity, 0), 1)
+        guard let current = workspace.document.layer(layerID)?.opacity, abs(current - opacity) > 0.0001 else { return }
+        if let editingID = layerOpacityEdit?.layerID, editingID != layerID {
+            endLayerOpacityChange(editingID)
         }
-        if isAdjustingLayerOpacity, !activeLayerOpacityChangeDidMutate {
-            guard checkpointHistoryIfPossible(captureMode: .metadataOnly) else { return }
-        } else if !isAdjustingLayerOpacity {
+        _ = flushBrushEditingBoundary(reason: "setLayerOpacity")
+        if layerOpacityEdit?.didMutate != true {
             guard checkpointHistoryIfPossible(captureMode: .metadataOnly) else { return }
         }
         bootstrap.workspaceStore.updateDocument { document in
-            document.setLayerOpacity(activeLayerID, opacity: opacity)
+            document.setLayerOpacity(layerID, opacity: opacity)
         }
         refreshLightweight()
-        if isAdjustingLayerOpacity {
-            activeLayerOpacityChangeDidMutate = true
+        if layerOpacityEdit != nil {
+            layerOpacityEdit?.didMutate = true
         } else {
             noteCanvasContentChanged(changedLayerIDs: [])
         }
     }
 
     func beginActiveLayerOpacityChange() {
-        guard !isAdjustingLayerOpacity else { return }
-        isAdjustingLayerOpacity = true
-        activeLayerOpacityChangeDidMutate = false
+        beginLayerOpacityChange(workspace.document.activeLayerID)
     }
 
     func endActiveLayerOpacityChange() {
-        guard isAdjustingLayerOpacity else { return }
-        let didMutate = activeLayerOpacityChangeDidMutate
-        isAdjustingLayerOpacity = false
-        activeLayerOpacityChangeDidMutate = false
-        if didMutate {
+        endLayerOpacityChange()
+    }
+
+    func beginLayerOpacityChange(_ layerID: LayerID) {
+        guard layerOpacityEdit?.layerID != layerID else { return }
+        endLayerOpacityChange()
+        layerOpacityEdit = (layerID, false)
+    }
+
+    func endLayerOpacityChange(_ layerID: LayerID? = nil) {
+        guard let edit = layerOpacityEdit, layerID == nil || edit.layerID == layerID else { return }
+        layerOpacityEdit = nil
+        if edit.didMutate {
             noteCanvasContentChanged(changedLayerIDs: [])
         }
     }
@@ -13092,6 +13096,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func undo() {
+        endLayerOpacityChange()
         if isPreparingDocumentEdit { cancelDocumentPreparation(); return }
         if let draft = editableLayerDraft { draft.cancel(); editableLayerDraft = nil; return }
         if branches.importDraft != nil { branches.importDraft = nil; return }
@@ -13449,6 +13454,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func redo() {
+        endLayerOpacityChange()
         if isPreparingDocumentEdit { cancelDocumentPreparation(); return }
         if let draft = editableLayerDraft { draft.cancel(); editableLayerDraft = nil; return }
         if branches.importDraft != nil { branches.importDraft = nil; return }
@@ -13578,13 +13584,12 @@ final class WorkspaceViewModel: ObservableObject {
         let documentRevision = documentChangeRevision
         let documentID = workspace.document.metadata.drawingStatsID
         do {
-            let composite = try makeVisibleCompositeTexture(waitUntilCompleted: false, includesLiveBrushContent: true)
+            let composite = try submitComposite(document: bootstrap.workspaceStore.state.document, includesLiveBrushContent: true)
             let detector = WorkspaceUncheckedBox(bootstrap.layerContentBoundsDetector)
             let queue = WorkspaceUncheckedBox(bootstrap.metalContext.commandQueue)
-            let texture = WorkspaceUncheckedBox(composite)
             Task { [weak self] in
                 let detected = await Task.detached(priority: .utility) {
-                    Result { try detector.value.detect(texture: texture.value, commandQueue: queue.value) }
+                    Result { try detector.value.detect(texture: composite.completedTexture(), commandQueue: queue.value) }
                 }.value
                 guard let self, self.rasterExportBoundsRequest == request,
                       self.isRasterExportSheetPresented else { return }
@@ -13675,11 +13680,13 @@ final class WorkspaceViewModel: ObservableObject {
         rasterExportTask = Task { @MainActor [weak self] in
             await Task.yield()
             guard let self else { return }
-            let composite: MTLTexture
+            let composite: CanvasCompositeSubmission
             do {
                 // Same visible-layer plan as recording; include the most recent adjustable stroke
                 // without forcing a synchronous history commit merely to export an image.
-                composite = try self.makeVisibleCompositeTexture(waitUntilCompleted: false, includesLiveBrushContent: true)
+                composite = try self.submitComposite(
+                    document: self.bootstrap.workspaceStore.state.document, includesLiveBrushContent: true
+                )
             } catch {
                 self.rasterExportTask = nil
                 self.isRasterExporting = false
@@ -13690,12 +13697,11 @@ final class WorkspaceViewModel: ObservableObject {
                 return
             }
 
-            let texture = WorkspaceUncheckedBox(composite)
             let serializer = WorkspaceUncheckedBox(self.bootstrap.textureSerializer)
             let exportResult = await Task.detached(priority: .userInitiated) {
                 Result {
                     try cancellation.check()
-                    let snapshot = try serializer.value.snapshot(texture: texture.value)
+                    let snapshot = try serializer.value.snapshot(texture: composite.completedTexture())
                     return try exporter.export(
                         snapshot: snapshot,
                         options: options,
@@ -13726,10 +13732,7 @@ final class WorkspaceViewModel: ObservableObject {
     func exportPNG(to fileURL: URL) throws {
         _ = flushBrushEditingBoundary(reason: "exportPNG")
         let compositeTexture = try makeVisibleCompositeTexture()
-        try bootstrap.exportController.exportPNG(
-            texture: compositeTexture,
-            request: ExportRequest(fileURL: fileURL)
-        )
+        try bootstrap.pngExporter.export(texture: compositeTexture, to: fileURL)
     }
 
     func toggleWorkspaceChromeVisibility() {
@@ -14634,7 +14637,7 @@ final class WorkspaceViewModel: ObservableObject {
     func cancelProjectOpen() { projectOpenCoordinator.cancel() }
 
     private func loadProjectInBackground(from url: URL?, isRecovery: Bool,
-        recoverySourceRoot: URL? = nil, onSuccess: (() -> Void)? = nil,
+        recoverySourceRoot: URL? = nil,
         onFailure: ((WorkspaceStatus) -> Void)? = nil) {
         let registry = bootstrap.documentFiles
         let claim: UUID?
@@ -14675,7 +14678,6 @@ final class WorkspaceViewModel: ObservableObject {
                 }
                 do {
                     try self.applyOpenedProjectResult(opened, sourceURL: sourceURL, isRecovery: isRecovery)
-                    onSuccess?()
                 }
                 catch {
                     let status = WorkspaceStatus(kind: .error, message: error.localizedDescription)
@@ -14759,14 +14761,17 @@ final class WorkspaceViewModel: ObservableObject {
         persistBrushLibrary()
         syncTimelapseDocumentContext()
         syncDrawingStatsDocumentContext()
-        showStatus(.init(
-            kind: .success,
-            message: isRecovery
-                ? "已恢复自动保存工程，请另存为正式工程"
-                : result.storageFormat == .legacyJSON
-                    ? "已打开旧版工程，保存时请另存为 .artflex：\(sourceURL.lastPathComponent)"
-                    : "已打开工程：\(sourceURL.lastPathComponent)"
-        ))
+        let message: String
+        if isRecovery {
+            message = result.restoredOlderRecovery
+                ? "已恢复较早的自动保存版本，请检查画稿内容后另存为正式工程"
+                : "已恢复自动保存工程，请另存为正式工程"
+        } else if result.storageFormat == .legacyJSON {
+            message = "已打开旧版工程，保存时请另存为 .artflex：\(sourceURL.lastPathComponent)"
+        } else {
+            message = "已打开工程：\(sourceURL.lastPathComponent)"
+        }
+        showStatus(.init(kind: result.restoredOlderRecovery ? .info : .success, message: message))
         refresh()
         refreshProcessResourceUsage()
     }
@@ -16493,35 +16498,20 @@ final class WorkspaceViewModel: ObservableObject {
         waitUntilCompleted: Bool,
         includesLiveBrushContent: Bool = false
     ) throws -> MTLTexture {
-        let state = bootstrap.workspaceStore.state
-        try bootstrap.layerSurfaceStore.requireTextures(
-            for: state.document,
-            metal: bootstrap.metalContext
-        )
-
-        let visibleLayers = state.document.layers.filter {
-            $0.isPaintLayer && state.document.isLayerEffectivelyVisible($0.id)
-        }
-        return try makeCompositeTexture(
-            layers: visibleLayers,
-            document: state.document,
+        try makeCompositeTexture(
+            document: bootstrap.workspaceStore.state.document,
             waitUntilCompleted: waitUntilCompleted,
             includesLiveBrushContent: includesLiveBrushContent
         )
     }
 
     private func makeReferenceCompositeTextureIfNeeded() throws -> MTLTexture? {
-        let state = bootstrap.workspaceStore.state
-        let referenceLayers = state.document.layers.filter {
-            $0.isPaintLayer && $0.isReference && state.document.isLayerEffectivelyVisible($0.id)
+        let document = bootstrap.workspaceStore.state.document
+        let referenceLayers = document.layers.filter {
+            $0.isPaintLayer && $0.isReference && document.isLayerEffectivelyVisible($0.id)
         }
         guard !referenceLayers.isEmpty else { return nil }
-        try bootstrap.layerSurfaceStore.requireTextures(for: state.document, metal: bootstrap.metalContext)
-        return try makeCompositeTexture(
-            layers: referenceLayers,
-            document: state.document,
-            waitUntilCompleted: true
-        )
+        return try makeCompositeTexture(layers: referenceLayers, document: document, waitUntilCompleted: true)
     }
 
     private func makeFillTopologyReference(
@@ -16541,77 +16531,38 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     private func makeCompositeTexture(
-        layers: [LayerRecord],
+        layers: [LayerRecord]? = nil,
         document: ArtDocument,
         waitUntilCompleted: Bool,
         includesLiveBrushContent: Bool = false
     ) throws -> MTLTexture {
-        guard let firstLayer = layers.first,
-              let firstSurfaceID = bootstrap.layerSurfaceStore.surfaceID(for: firstLayer.id),
-              let firstTexture = bootstrap.layerSurfaceStore.readTexture(for: firstSurfaceID)
-        else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
+        let composite = try submitComposite(
+            layers: layers, document: document, includesLiveBrushContent: includesLiveBrushContent
+        )
+        return waitUntilCompleted ? try composite.completedTexture() : composite.texture
+    }
 
-        let textureEntries = try CanvasCompositeInputPlan.make(
+    private func submitComposite(
+        layers: [LayerRecord]? = nil,
+        document: ArtDocument,
+        includesLiveBrushContent: Bool
+    ) throws -> CanvasCompositeSubmission {
+        let plan = try CanvasCompositeInputPlan.make(
             document: document,
             orderedLayers: layers,
             textureForLayer: { layerID in
-                // Recent adjustable strokes intentionally remain outside the formal
-                // layer. Recording must include them without forcing a history commit.
-                if includesLiveBrushContent,
-                   let live = bootstrap.strokeEngine.displayTexture(for: layerID) {
+                // Recording may include adjustable strokes without committing them to history.
+                if includesLiveBrushContent, let live = bootstrap.strokeEngine.displayTexture(for: layerID) {
                     return live
                 }
                 return bootstrap.layerSurfaceStore.surfaceID(for: layerID)
                     .flatMap(bootstrap.layerSurfaceStore.readTexture(for:))
             },
             enabledMaskTextureForLayer: bootstrap.layerSurfaceStore.readMaskTexture(for:)
-        ).inputs
-
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: firstTexture.pixelFormat,
-            width: firstTexture.width,
-            height: firstTexture.height,
-            mipmapped: false
         )
-        descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
-        descriptor.storageMode = .private
-
-        guard let targetTexture = bootstrap.metalContext.device.makeTexture(descriptor: descriptor) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-
-        let renderPassDescriptor = MTLRenderPassDescriptor()
-        renderPassDescriptor.colorAttachments[0].texture = targetTexture
-        renderPassDescriptor.colorAttachments[0].loadAction = .clear
-        renderPassDescriptor.colorAttachments[0].storeAction = .store
-        renderPassDescriptor.colorAttachments[0].clearColor = MTLClearColor(
-            red: 0,
-            green: 0,
-            blue: 0,
-            alpha: 0
+        return try bootstrap.canvasCompositeRenderer.submit(
+            plan, size: document.canvasSize, pixelFormat: document.colorStandard.pixelFormat.encoding.metalPixelFormat
         )
-        guard let commandBuffer = bootstrap.metalContext.commandQueue.makeCommandBuffer() else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        guard bootstrap.canvasPresenter.encode(
-            layerInputs: textureEntries,
-            into: renderPassDescriptor,
-            commandBuffer: commandBuffer
-        ) else {
-            commandBuffer.commit()
-            throw PersistenceError.invalidProject("无法准备完整图层合成，已停止操作，未替换画布内容")
-        }
-        commandBuffer.commit()
-        if waitUntilCompleted {
-            commandBuffer.waitUntilCompleted()
-            guard commandBuffer.status == .completed else {
-                throw commandBuffer.error ?? CocoaError(.fileWriteUnknown)
-            }
-        }
-
-        return targetTexture
     }
 
     func makeVisibleCompositeSnapshot() throws -> LayerTextureSnapshot {
@@ -20175,6 +20126,7 @@ extension WorkspaceViewModel {
 // Session ownership stays outside the large editor; only editing boundaries live here.
 extension WorkspaceViewModel {
     func prepareForDocumentTabSwitch() -> Bool {
+        endLayerOpacityChange()
         momentaryTools.restore()
         editingSessions.layerPickContext = nil
         guard canBeginDocumentPersistence(action: "切换文档"),
@@ -20191,10 +20143,8 @@ extension WorkspaceViewModel {
     func loadProjectForDocumentSession(from url: URL, onFailure: @escaping (WorkspaceStatus) -> Void) {
         loadProjectInBackground(from: url, isRecovery: false, onFailure: onFailure)
     }
-    func loadRecoveryForDocumentSession(from root: URL, onSuccess: @escaping () -> Void,
-                                       onFailure: @escaping (WorkspaceStatus) -> Void) {
-        loadProjectInBackground(from: nil, isRecovery: true, recoverySourceRoot: root,
-                                onSuccess: onSuccess, onFailure: onFailure)
+    func loadRecoveryForDocumentSession(from root: URL, onFailure: @escaping (WorkspaceStatus) -> Void) {
+        loadProjectInBackground(from: nil, isRecovery: true, recoverySourceRoot: root, onFailure: onFailure)
     }
     func finishDocumentSessionClose() {
         isSessionActive = false

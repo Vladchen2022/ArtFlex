@@ -22,7 +22,8 @@ struct IncrementalRecoveryTests {
         try controller.installRecoveryProject(from: stage)
         let current = try controller.openProject(from: controller.recoveryProjectURL)
         #expect(current.layerSnapshots == old.layerSnapshots)
-        #expect(try controller.openProject(from: root.appendingPathComponent("Autosave-1.artflex")).layerSnapshots == old.layerSnapshots)
+        let backup = try #require(RecoveryCatalog.candidates(in: root).dropFirst().first)
+        #expect(try controller.openProject(from: backup).layerSnapshots == old.layerSnapshots)
         let badStage = try controller.makeRecoveryStagingURL()
         try Data([0]).write(to: badStage)
         #expect(throws: (any Error).self) {
@@ -71,7 +72,7 @@ struct IncrementalRecoveryTests {
         let restored = try controller.openProject(from: controller.recoveryProjectURL)
         let saved = try #require(restored.layerSnapshots.first { $0.layerID == layerID })
         #expect(saved.texture.pixelData[(50 * 1200 + 100) * 4] == 127)
-        let backup = root.appendingPathComponent("Autosave-1.artflex")
+        let backup = try #require(RecoveryCatalog.candidates(in: root).dropFirst().first)
         let older = try controller.openProject(from: backup)
         #expect(older.layerSnapshots.allSatisfy { $0.texture.pixelData.allSatisfy { $0 == 0 } })
         try FileManager.default.removeItem(at: backup)
@@ -112,6 +113,7 @@ struct IncrementalRecoveryTests {
                                into: texture, destinationX: 0, destinationY: 0)
         try saveGeneration(named: "较新画稿")
         #expect(try controller.recoverySummary().name == "较新画稿")
+        #expect(try !controller.recoverySummary().isOlderGeneration)
 
         let newest = controller.recoveryProjectURL
         let manifest = try IncrementalRecoveryArchive.manifest(at: newest, limits: .standard)
@@ -120,11 +122,20 @@ struct IncrementalRecoveryTests {
         let original = try Data(contentsOf: tileURL)
         try FileManager.default.removeItem(at: tileURL)
         #expect(try controller.recoverySummary().name == "较早画稿")
-        #expect(try controller.openBestAvailableRecoveryProject().result.workspace.document.metadata.name == "较早画稿")
+        #expect(try controller.recoverySummary().isOlderGeneration)
+        let restored = try controller.openBestAvailableRecoveryProject().result
+        #expect(restored.workspace.document.metadata.name == "较早画稿")
+        #expect(restored.restoredOlderRecovery)
 
         try Data(original.dropLast()).write(to: tileURL, options: .atomic)
         #expect(try controller.recoverySummary().name == "较早画稿")
+        var corrupted = original
+        corrupted[0] ^= 0xff
+        try corrupted.write(to: tileURL, options: .atomic)
+        #expect(try controller.recoverySummary().name == "较新画稿")
+        #expect(try controller.openBestAvailableRecoveryProject().result.restoredOlderRecovery)
         try original.write(to: tileURL, options: .atomic)
         #expect(try controller.recoverySummary().name == "较新画稿")
+        #expect(try !controller.openBestAvailableRecoveryProject().result.restoredOlderRecovery)
     }
 }

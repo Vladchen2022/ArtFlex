@@ -34,6 +34,9 @@ struct RecoveryProjectPopover: View {
             if access.inspecting { ProgressView("正在读取恢复信息…") }
             else if let summary = access.recovery {
                 Text(summary.name).fontWeight(.medium)
+                if summary.isOlderGeneration {
+                    Text("可恢复较早的版本").font(.caption).foregroundStyle(.orange)
+                }
                 if let date = summary.modified { Text(date, format: .dateTime.year().month().day().hour().minute()).foregroundStyle(.secondary) }
                 Text("\(summary.canvasSize.width) × \(summary.canvasSize.height)")
                 if let data = summary.previewPNGData, let image = NSImage(data: data) {

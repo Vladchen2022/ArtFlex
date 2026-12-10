@@ -114,25 +114,23 @@ private struct ArtFlexLaunchFailureView: View {
 
 @MainActor
 final class ArtFlexApplicationDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    weak var documents: DocumentSessionController?
+    weak var documents: DocumentSessionController? {
+        didSet {
+            DispatchQueue.main.async { [weak self] in
+                self?.openPendingExternalProjectsIfNeeded()
+            }
+        }
+    }
     private func confirmDocumentsClose(_ completion: @escaping (Bool) -> Void) {
         if let documents { documents.confirmCloseAll(completion: completion) }
         else if let viewModel { viewModel.confirmCloseOrQuitIfNeeded(completion: completion) }
         else { completion(true) }
     }
-    weak var viewModel: WorkspaceViewModel? {
-        didSet {
-            guard viewModel != nil else { return }
-            DispatchQueue.main.async { [weak self] in
-                self?.openPendingExternalProjectIfNeeded()
-            }
-        }
-    }
+    weak var viewModel: WorkspaceViewModel?
     private var isApprovingTermination = false
     var terminationReplyHandler: (NSApplication, Bool) -> Void = { $0.reply(toApplicationShouldTerminate: $1) }
+    var requestApplicationTermination: (NSWindow) -> Void = { NSApp.terminate($0) }
     private var isTerminationRequestPending = false
-    private var isWindowCloseRequestPending = false
-    private weak var approvedClosingWindow: NSWindow?
     private var isCanvasReady = false
     private var externalProjectOpenRequests = ExternalProjectOpenRequestBuffer()
 
@@ -159,7 +157,7 @@ final class ArtFlexApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         self.viewModel = viewModel
         isCanvasReady = true
         DispatchQueue.main.async { [weak self] in
-            self?.openPendingExternalProjectIfNeeded()
+            self?.openPendingExternalProjectsIfNeeded()
         }
     }
 
@@ -169,7 +167,7 @@ final class ArtFlexApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         applyApplicationIconIfAvailable()
 
         DispatchQueue.main.async {
-            if let window = NSApp.windows.first {
+            if let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" }) {
                 Self.applyWindowChrome(to: window)
                 window.delegate = self
                 window.makeKeyAndOrderFront(nil)
@@ -203,38 +201,19 @@ final class ArtFlexApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
                 isTerminationRequestPending = false
                 isApprovingTermination = allowed
                 terminationReplyHandler(sender, allowed)
+                if !allowed { openPendingExternalProjectsIfNeeded() }
             }
         }
         return .terminateLater
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if isReferenceImageFloatingPanel(sender) {
+        guard sender.identifier?.rawValue == "main", viewModel != nil, !isApprovingTermination else {
             return true
         }
-
-        if isApprovingTermination {
-            return true
-        }
-        if approvedClosingWindow === sender {
-            approvedClosingWindow = nil
-            return true
-        }
-
-        guard viewModel != nil else {
-            return true
-        }
-
-        guard !isWindowCloseRequestPending, !isTerminationRequestPending else { return false }
-        isWindowCloseRequestPending = true
-        DispatchQueue.main.async { [self, weak sender] in
-            confirmDocumentsClose { [self] allowed in
-                isWindowCloseRequestPending = false
-                guard allowed, let sender else { return }
-                approvedClosingWindow = sender
-                sender.performClose(nil)
-            }
-        }
+        // Closing the single project window follows the same save/discard/cancel
+        // decision as Quit. An accepted decision never leaves disposed tabs behind.
+        if !isTerminationRequestPending { requestApplicationTermination(sender) }
         return false
     }
 
@@ -242,37 +221,19 @@ final class ArtFlexApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         viewModel?.pauseDrawingStatsTracking()
     }
 
-    private func openPendingExternalProjectIfNeeded() {
-        guard viewModel != nil, isCanvasReady else { return }
-        guard let projectURL = externalProjectOpenRequests.takePendingURL() else {
-            return
-        }
-        openExternalProject(projectURL)
+    private func openPendingExternalProjectsIfNeeded() {
+        guard isCanvasReady, !isTerminationRequestPending, !isApprovingTermination,
+              let documents, !externalProjectOpenRequests.urls.isEmpty else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.windows.first { $0.identifier?.rawValue == "main" }?.makeKeyAndOrderFront(nil)
+        documents.enqueueProjectOpens(externalProjectOpenRequests.takeAll())
     }
 
     @discardableResult
     private func receiveExternalProjectOpenRequest(_ urls: [URL]) -> Bool {
-        let projectURLs = urls.compactMap(FilePanelService.normalizedProjectOpenURL)
-        guard !projectURLs.isEmpty else { return false }
-        guard let projectURL = externalProjectOpenRequests.receive(
-            projectURLs,
-            isHandlerReady: viewModel != nil && isCanvasReady
-        ) else {
-            // A valid cold-launch request has been queued until the Metal canvas exists.
-            return true
-        }
-        openExternalProject(projectURL)
+        guard externalProjectOpenRequests.append(urls) else { return false }
+        openPendingExternalProjectsIfNeeded()
         return true
-    }
-
-    private func openExternalProject(_ url: URL) {
-        guard let viewModel else {
-            _ = externalProjectOpenRequests.receive([url], isHandlerReady: false)
-            return
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.windows.first?.makeKeyAndOrderFront(nil)
-        viewModel.openProjectFromExternalURL(url)
     }
 
     @MainActor
@@ -281,10 +242,6 @@ final class ArtFlexApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         window.titlebarAppearsTransparent = true
         window.backgroundColor = chromeColor
         window.isOpaque = true
-    }
-
-    private func isReferenceImageFloatingPanel(_ window: NSWindow) -> Bool {
-        window.identifier?.rawValue == "ReferenceImageFloatingPanel"
     }
 
     @MainActor

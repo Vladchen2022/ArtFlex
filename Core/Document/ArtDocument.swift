@@ -141,6 +141,10 @@ struct ArtDocument: Codable, Sendable, Equatable {
         layers.filter(\.isPaintLayer)
     }
 
+    var hasBakedGroupOpacity: Bool {
+        layers.contains { $0.bakedGroupOpacities?.isEmpty == false }
+    }
+
     var drawablePaintLayers: [LayerRecord] {
         layers.filter { $0.isPaintLayer && !$0.isAdjustmentLayer }
     }
@@ -181,7 +185,11 @@ struct ArtDocument: Codable, Sendable, Equatable {
                   let parent = lookup(id), parent.isGroup else { return .unavailable }
             state.isVisible = state.isVisible && parent.isVisible
             state.isLocked = state.isLocked || parent.isLocked
-            state.opacity *= parent.opacity
+            if let baked = layer.bakedGroupOpacities?[id] {
+                state.opacity *= min(parent.opacity / baked, 1)
+            } else {
+                state.opacity *= parent.opacity
+            }
             parentID = parent.parentID
         }
         state.opacity = min(max(state.opacity, 0), 1)
@@ -255,6 +263,7 @@ struct ArtDocument: Codable, Sendable, Equatable {
             layers[index].parentID = parentID
         }
         layers.remove(at: groupIndex)
+        removeBakedGroupReferences([groupID])
         reconcileLayerClipping()
         return true
     }
@@ -294,6 +303,7 @@ struct ArtDocument: Codable, Sendable, Equatable {
         guard remainingPaintCount >= 1 else { return [] }
 
         layers.removeAll { removalIDs.contains($0.id) }
+        if !groupIDs.isEmpty { removeBakedGroupReferences(removalIDs) }
         cropRetention?.tiles.removeAll { removalIDs.contains($0.key.layerID) }
         for index in layers.indices {
             if layers[index].parentID.map(removalIDs.contains) == true {
@@ -351,6 +361,14 @@ struct ArtDocument: Codable, Sendable, Equatable {
         reconcileLayerClipping()
         if !validPaintIDs.contains(activeLayerID), let fallback = layers.last(where: \.isPaintLayer) {
             activeLayerID = fallback.id
+        }
+    }
+
+    private mutating func removeBakedGroupReferences(_ removedIDs: Set<LayerID>) {
+        for index in layers.indices {
+            guard let baked = layers[index].bakedGroupOpacities else { continue }
+            let remaining = baked.filter { !removedIDs.contains($0.key) }
+            layers[index].bakedGroupOpacities = remaining.isEmpty ? nil : remaining
         }
     }
 
@@ -532,6 +550,7 @@ struct ArtDocument: Codable, Sendable, Equatable {
             isLocked: false,
             locksTransparentPixels: source.locksTransparentPixels,
             opacity: source.opacity,
+            bakedGroupOpacities: source.bakedGroupOpacities,
             blendMode: source.blendMode,
             clipTargetLayerID: source.clipTargetLayerID,
             isReference: source.isReference,
@@ -580,7 +599,8 @@ struct ArtDocument: Codable, Sendable, Equatable {
     mutating func completeMergeDown(
         using context: MergeDownContext,
         mergedVisibility: Bool,
-        mergedOpacity: Float = 1
+        mergedOpacity: Float = 1,
+        bakedGroupOpacities: [LayerID: Float]? = nil
     ) -> Bool {
         guard
             let sourceIndex = layers.firstIndex(where: { $0.id == context.source.id }),
@@ -595,6 +615,7 @@ struct ArtDocument: Codable, Sendable, Equatable {
 
         layers[destinationIndex].isVisible = mergedVisibility
         layers[destinationIndex].opacity = min(max(mergedOpacity, 0), 1)
+        layers[destinationIndex].bakedGroupOpacities = bakedGroupOpacities
         layers[destinationIndex].blendMode = .normal
         layers[destinationIndex].clipTargetLayerID = nil
         layers[destinationIndex].editableContent = nil
@@ -630,6 +651,7 @@ struct ArtDocument: Codable, Sendable, Equatable {
 
         layers[targetIndex].isVisible = mergedVisibility
         layers[targetIndex].opacity = min(max(mergedOpacity, 0), 1)
+        layers[targetIndex].bakedGroupOpacities = nil
         // This layer already includes the appearance of every visible group.
         layers[targetIndex].parentID = nil
         layers[targetIndex].blendMode = .normal

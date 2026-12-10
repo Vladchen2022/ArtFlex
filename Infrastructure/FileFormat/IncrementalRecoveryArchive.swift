@@ -155,9 +155,11 @@ enum IncrementalRecoveryArchive {
     }
 
     static func inspect(at url: URL, limits: ProjectArchiveReadLimits,
-                        verifyTileFiles: Bool = false) throws -> ProjectOpenInspection {
+                        verifyTileFiles: Bool = false,
+                        context: ProjectReadContext? = nil) throws -> ProjectOpenInspection {
+        try context?.check()
         let manifest = try manifest(at: url, limits: limits)
-        let inspection = try inspect(at: url, manifest: manifest, limits: limits)
+        let inspection = try inspect(at: url, manifest: manifest, limits: limits, context: context)
         guard verifyTileFiles else { return inspection }
         let directory = url.appendingPathComponent("tiles")
         let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
@@ -166,6 +168,7 @@ enum IncrementalRecoveryArchive {
         // Inspection checks each distinct file's metadata. Pixel reads still verify its checksum.
         var storedSizes: [String: Int] = [:]
         for resource in manifest.resources {
+            try context?.check()
             for tile in resource.tiles {
                 let filename = tile.filename
                 let size = try storedSizes[filename] ?? regularFileSize(
@@ -178,8 +181,10 @@ enum IncrementalRecoveryArchive {
     }
 
     private static func inspect(at url: URL, manifest: IncrementalRecoveryManifest,
-                                limits: ProjectArchiveReadLimits) throws -> ProjectOpenInspection {
-        let metadata = try ProjectArchiveV2Reader(limits: limits).inspect(from: url.appendingPathComponent("metadata"))
+                                limits: ProjectArchiveReadLimits,
+                                context: ProjectReadContext? = nil) throws -> ProjectOpenInspection {
+        let metadata = try ProjectArchiveV2Reader(limits: limits, context: context)
+            .inspect(from: url.appendingPathComponent("metadata"))
         let doc = metadata.workspace.document
         var expected = Set(doc.paintLayers.map { LayerResourceKey(layerID: $0.id, kind: .content) })
         for layer in doc.paintLayers where layer.mask != nil { expected.insert(.init(layerID: layer.id, kind: .mask)) }

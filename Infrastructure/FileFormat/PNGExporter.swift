@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import ImageIO
 import Metal
@@ -57,7 +58,7 @@ final class PNGExporter {
     }
 
     func export(snapshot: LayerTextureSnapshot, to fileURL: URL) throws {
-        let outputBytes = makeFlattenedRGBABytes(snapshot: snapshot)
+        let outputBytes = try makeFlattenedRGBABytes(snapshot: snapshot)
         try writePNG(
             rgbaBytes: outputBytes,
             width: snapshot.width,
@@ -77,10 +78,12 @@ final class PNGExporter {
         }
 
         let snapshot = try serializer.snapshot(texture: texture)
-        return makeFlattenedRGBABytes(snapshot: snapshot)
+        return try makeFlattenedRGBABytes(snapshot: snapshot)
     }
 
-    private func makeFlattenedRGBABytes(snapshot: LayerTextureSnapshot) -> [UInt8] {
+    private func makeFlattenedRGBABytes(snapshot input: LayerTextureSnapshot) throws -> [UInt8] {
+        let encoding = input.encoding == .grayscale8 ? .premultipliedBGRA8SRGB : input.encoding
+        let snapshot = try input.converted(to: encoding)
         let auditEnabled = PerformanceAuditStore.shared.isRecordingEnabled
         let startedAt = auditEnabled ? DispatchTime.now().uptimeNanoseconds : 0
         defer {
@@ -181,6 +184,8 @@ final class PNGExporter {
         let bytesPerRow = width * 4
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
         let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
+        let preparedURL = fileURL.deletingLastPathComponent().appendingPathComponent(".artflex-export-\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: preparedURL) }
 
         guard
             let provider = CGDataProvider(data: Data(rgbaBytes) as CFData),
@@ -198,7 +203,7 @@ final class PNGExporter {
                 intent: .defaultIntent
             ),
             let destination = CGImageDestinationCreateWithURL(
-                fileURL as CFURL,
+                preparedURL as CFURL,
                 UTType.png.identifier as CFString,
                 1,
                 nil
@@ -209,8 +214,18 @@ final class PNGExporter {
 
         CGImageDestinationAddImage(destination, image, nil)
 
-        if !CGImageDestinationFinalize(destination) {
+        guard CGImageDestinationFinalize(destination) else {
             throw CocoaError(.fileWriteUnknown)
+        }
+        // Publish the completed file in one rename. An encoding or publication error
+        // leaves any previous export untouched without keeping a second PNG in RAM.
+        try preparedURL.withUnsafeFileSystemRepresentation { source in
+            try fileURL.withUnsafeFileSystemRepresentation { target in
+                guard let source, let target else { throw CocoaError(.fileWriteInvalidFileName) }
+                guard Darwin.rename(source, target) == 0 else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+            }
         }
     }
 }
