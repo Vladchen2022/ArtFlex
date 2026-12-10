@@ -241,6 +241,7 @@ struct ArtDocument: Codable, Sendable, Equatable {
         for index in layers.indices where validChildIDs.contains(layers[index].id) {
             layers[index].parentID = group.id
         }
+        reconcileLayerClipping()
         return group
     }
 
@@ -254,6 +255,7 @@ struct ArtDocument: Codable, Sendable, Equatable {
             layers[index].parentID = parentID
         }
         layers.remove(at: groupIndex)
+        reconcileLayerClipping()
         return true
     }
 
@@ -326,10 +328,6 @@ struct ArtDocument: Codable, Sendable, Equatable {
             if let parentID = layers[index].parentID, !validGroupIDs.contains(parentID) {
                 layers[index].parentID = nil
             }
-            if let clipTargetLayerID = layers[index].clipTargetLayerID,
-               (!layers[index].isPaintLayer || layers[index].isAdjustmentLayer || !validPaintIDs.contains(clipTargetLayerID)) {
-                layers[index].clipTargetLayerID = nil
-            }
         }
 
         let indices = Dictionary(layers.enumerated().lazy.map { ($0.element.id, $0.offset) },
@@ -350,18 +348,27 @@ struct ArtDocument: Codable, Sendable, Equatable {
             if invalid { layers[index].parentID = nil }
         }
 
+        reconcileLayerClipping()
+        if !validPaintIDs.contains(activeLayerID), let fallback = layers.last(where: \.isPaintLayer) {
+            activeLayerID = fallback.id
+        }
+    }
+
+    /// A clipping base must remain below its layer and in the same group.
+    mutating func reconcileLayerClipping() {
+        guard layers.contains(where: { $0.clipTargetLayerID != nil }) else { return }
+        let indices = Dictionary(layers.enumerated().lazy.map { ($0.element.id, $0.offset) },
+                                 uniquingKeysWith: { first, _ in first })
         for index in layers.indices where layers[index].clipTargetLayerID != nil {
             guard let targetID = layers[index].clipTargetLayerID,
+                  layers[index].isPaintLayer, !layers[index].isAdjustmentLayer,
                   let targetIndex = indices[targetID],
                   targetIndex < index,
+                  layers[targetIndex].isPaintLayer,
                   layers[targetIndex].parentID == layers[index].parentID else {
                 layers[index].clipTargetLayerID = nil
                 continue
             }
-        }
-
-        if !validPaintIDs.contains(activeLayerID), let fallback = layers.last(where: \.isPaintLayer) {
-            activeLayerID = fallback.id
         }
     }
 
@@ -424,6 +431,7 @@ struct ArtDocument: Codable, Sendable, Equatable {
             layers[index].parentID = groupID
             changed = true
         }
+        if changed { reconcileLayerClipping() }
         return changed
     }
 
@@ -432,6 +440,7 @@ struct ArtDocument: Codable, Sendable, Equatable {
         guard index < layers.count - 1 else { return false }
 
         layers.swapAt(index, index + 1)
+        reconcileLayerClipping()
         return true
     }
 
@@ -440,6 +449,7 @@ struct ArtDocument: Codable, Sendable, Equatable {
         guard index > 0 else { return false }
 
         layers.swapAt(index, index - 1)
+        reconcileLayerClipping()
         return true
     }
 
@@ -455,6 +465,7 @@ struct ArtDocument: Codable, Sendable, Equatable {
 
         let layer = layers.remove(at: sourceIndex)
         layers.insert(layer, at: clampedTargetIndex)
+        reconcileLayerClipping()
         return true
     }
 
@@ -478,6 +489,7 @@ struct ArtDocument: Codable, Sendable, Equatable {
         }
 
         layers = reorderedLayers
+        reconcileLayerClipping()
         return true
     }
 
@@ -590,6 +602,7 @@ struct ArtDocument: Codable, Sendable, Equatable {
         for index in layers.indices where layers[index].clipTargetLayerID == context.source.id {
             layers[index].clipTargetLayerID = context.destination.id
         }
+        reconcileLayerClipping()
         activeLayerID = context.destination.id
         return true
     }
@@ -617,12 +630,15 @@ struct ArtDocument: Codable, Sendable, Equatable {
 
         layers[targetIndex].isVisible = mergedVisibility
         layers[targetIndex].opacity = min(max(mergedOpacity, 0), 1)
+        // This layer already includes the appearance of every visible group.
+        layers[targetIndex].parentID = nil
         layers[targetIndex].blendMode = .normal
         layers[targetIndex].clipTargetLayerID = nil
         layers[targetIndex].editableContent = nil
         for index in layers.indices where layers[index].clipTargetLayerID.map(visibleLayerIDs.contains) == true {
             layers[index].clipTargetLayerID = context.target.id
         }
+        reconcileLayerClipping()
         activeLayerID = context.target.id
         return true
     }

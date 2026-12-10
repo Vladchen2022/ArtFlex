@@ -6946,65 +6946,14 @@ final class WorkspaceViewModel: ObservableObject {
             return
         }
 
-        guard
-            let sourceSurfaceID = bootstrap.layerSurfaceStore.surfaceID(for: context.source.id),
-            let destinationSurfaceID = bootstrap.layerSurfaceStore.surfaceID(for: context.destination.id),
-            let sourceTexture = bootstrap.layerSurfaceStore.readTexture(for: sourceSurfaceID),
-            let destinationTexture = bootstrap.layerSurfaceStore.texture(for: destinationSurfaceID)
-        else {
-            showStatus(.init(kind: .error, message: "无法访问合并纹理"))
-            return
-        }
-
-        guard checkpointHistoryIfPossible(
-            operationKind: "layer.mergeDown",
-            candidateChangedLayerIDs: [context.source.id, context.destination.id],
-            topologyOperation: true,
-            captureMode: .topologyDelta(
-                changedLayerIDs: [context.source.id, context.destination.id]
-            )
-        ) else { return }
-
         do {
-            let retained = try RetainedCropLayerOperations.merged(document: workspace.document,
-                layers: [context.destination, context.source], target: context.destination.id,
-                metal: bootstrap.metalContext, serializer: bootstrap.textureSerializer,
-                merger: bootstrap.layerMergeController)
-            try bootstrap.layerMergeController.merge(
-                sourceTexture: sourceTexture,
-                sourceOpacity: workspace.document.effectiveLayerOpacity(context.source.id),
-                sourceVisible: context.source.isVisible,
-                sourceBlendMode: context.source.blendMode,
-                sourceClipsDestination: context.source.clipTargetLayerID == context.destination.id,
-                sourceMaskTexture: context.source.mask?.isEnabled == true
-                    ? bootstrap.layerSurfaceStore.readMaskTexture(for: context.source.id)
-                    : nil,
-                sourceCurveAdjustmentLUTs: context.source.adjustment?.curveLUTs,
-                into: destinationTexture,
-                destinationOpacity: workspace.document.effectiveLayerOpacity(context.destination.id),
-                destinationVisible: context.destination.isVisible,
-                destinationBlendMode: context.destination.blendMode,
-                destinationMaskTexture: context.destination.mask?.isEnabled == true
-                    ? bootstrap.layerSurfaceStore.readMaskTexture(for: context.destination.id)
-                    : nil
-            )
-
-            bootstrap.workspaceStore.updateDocument { document in
-                _ = document.completeMergeDown(
-                    using: context,
-                    mergedVisibility: context.source.isVisible || context.destination.isVisible,
-                    mergedOpacity: 1
-                )
-                if let destinationIndex = document.layers.firstIndex(where: { $0.id == context.destination.id }) {
-                    document.layers[destinationIndex].mask = nil
-                    document.layers[destinationIndex].adjustment = nil
-                }
-                document.cropRetention = retained
-            }
-            bootstrap.layerSurfaceStore.removeMaskTexture(for: context.destination.id)
-
-            refresh()
-            noteCanvasContentChanged()
+            let prepared = try prepareLayerDocument()
+            guard prepared.document.completeMergeDown(
+                using: context,
+                mergedVisibility: context.source.isVisible || context.destination.isVisible
+            ) else { return }
+            guard try commitLayerMerge(prepared, layers: [context.destination, context.source],
+                                       target: context.destination.id, keepsTargetGroup: true) else { return }
             showStatus(.init(kind: .success, message: "已向下合并图层"))
         } catch {
             showStatus(.init(kind: .error, message: error.localizedDescription))
@@ -7028,83 +6977,56 @@ final class WorkspaceViewModel: ObservableObject {
             return
         }
 
-        var textureByLayerID: [LayerID: MTLTexture] = [:]
-        var enabledMaskTextureByLayerID: [LayerID: MTLTexture] = [:]
-        for layer in context.visibleLayers {
-            guard let surfaceID = bootstrap.layerSurfaceStore.surfaceID(for: layer.id),
-                  let texture = bootstrap.layerSurfaceStore.readTexture(for: surfaceID) else { continue }
-            textureByLayerID[layer.id] = texture
-            if layer.mask?.isEnabled == true,
-               let maskTexture = bootstrap.layerSurfaceStore.readMaskTexture(for: layer.id) {
-                enabledMaskTextureByLayerID[layer.id] = maskTexture
-            }
-        }
-        let textureEntries: [CanvasLayerCompositeInput] = context.visibleLayers.compactMap { layer -> CanvasLayerCompositeInput? in
-            guard
-                let surfaceID = bootstrap.layerSurfaceStore.surfaceID(for: layer.id),
-                let texture = bootstrap.layerSurfaceStore.readTexture(for: surfaceID)
-            else {
-                return nil
-            }
-
-            return CanvasLayerCompositeInput(
-                texture: texture,
-                opacity: layerStates[layer.id]?.opacity ?? 0,
-                blendMode: layer.blendMode,
-                clipMaskTexture: layer.clipTargetLayerID.flatMap { textureByLayerID[$0] },
-                clipLayerMaskTexture: layer.clipTargetLayerID.flatMap { enabledMaskTextureByLayerID[$0] },
-                layerMaskTexture: enabledMaskTextureByLayerID[layer.id],
-                curveAdjustmentLUTs: layer.adjustment?.curveLUTs
-            )
-        }
-
-        guard
-            textureEntries.count == context.visibleLayers.count,
-            let targetSurfaceID = bootstrap.layerSurfaceStore.surfaceID(for: context.target.id),
-            let targetTexture = bootstrap.layerSurfaceStore.texture(for: targetSurfaceID)
-        else {
-            showStatus(.init(kind: .error, message: "无法访问合并纹理"))
-            return
-        }
-
-        let mergedLayerIDs = context.visibleLayers.map(\.id)
-        guard checkpointHistoryIfPossible(
-            operationKind: "layer.mergeVisible",
-            candidateChangedLayerIDs: mergedLayerIDs,
-            topologyOperation: true,
-            captureMode: .topologyDelta(changedLayerIDs: mergedLayerIDs)
-        ) else { return }
-
         do {
-            let retained = try RetainedCropLayerOperations.merged(document: workspace.document,
-                layers: context.visibleLayers, target: context.target.id,
-                metal: bootstrap.metalContext, serializer: bootstrap.textureSerializer,
-                merger: bootstrap.layerMergeController)
-            try bootstrap.layerMergeController.mergeVisible(
-                layers: textureEntries,
-                into: targetTexture
-            )
-
-            bootstrap.workspaceStore.updateDocument { document in
-                _ = document.completeMergeVisible(
-                    using: context,
-                    mergedVisibility: true,
-                    mergedOpacity: 1
-                )
-                if let targetIndex = document.layers.firstIndex(where: { $0.id == context.target.id }) {
-                    document.layers[targetIndex].mask = nil
-                    document.layers[targetIndex].adjustment = nil
-                }
-                document.cropRetention = retained
-            }
-            bootstrap.layerSurfaceStore.removeMaskTexture(for: context.target.id)
-
-            refresh()
-            noteCanvasContentChanged()
+            let prepared = try prepareLayerDocument()
+            guard prepared.document.completeMergeVisible(using: context, mergedVisibility: true) else { return }
+            guard try commitLayerMerge(prepared, layers: context.visibleLayers,
+                                       target: context.target.id, keepsTargetGroup: false) else { return }
             showStatus(.init(kind: .success, message: "已合并可见图层"))
         } catch {
             showStatus(.init(kind: .error, message: error.localizedDescription))
         }
+    }
+
+    private func commitLayerMerge(
+        _ prepared: LayerDocumentPreparation,
+        layers: [LayerRecord],
+        target: LayerID,
+        keepsTargetGroup: Bool
+    ) throws -> Bool {
+        var compositeDocument = bootstrap.workspaceStore.state.document
+        guard let targetIndex = prepared.document.layers.firstIndex(where: { $0.id == target }),
+              let targetSurfaceID = prepared.surfaces.surfaceID(for: target) else {
+            throw CanvasResourceError(message: "无法访问合并纹理")
+        }
+
+        // Merge Down combines siblings inside their group. Toggling the group
+        // back on must still reveal their pixels, even if it is currently hidden.
+        if keepsTargetGroup {
+            for index in compositeDocument.layers.indices where compositeDocument.layers[index].isGroup {
+                compositeDocument.layers[index].isVisible = true
+            }
+        }
+        prepared.document.cropRetention = try RetainedCropLayerOperations.merged(
+            document: compositeDocument, layers: layers, target: target, metal: bootstrap.metalContext,
+            serializer: bootstrap.textureSerializer, merger: bootstrap.layerMergeController
+        )
+        let composite = try makeCompositeTexture(layers: layers, document: compositeDocument, waitUntilCompleted: true)
+        prepared.document.layers[targetIndex].mask = nil
+        prepared.document.layers[targetIndex].adjustment = nil
+        prepared.surfaces.swapTexture(for: targetSurfaceID, with: composite)
+        prepared.surfaces.removeMaskTexture(for: target)
+
+        let mergedLayerIDs = layers.map(\.id)
+        guard checkpointHistoryIfPossible(
+            operationKind: keepsTargetGroup ? "layer.mergeDown" : "layer.mergeVisible", candidateChangedLayerIDs: mergedLayerIDs,
+            topologyOperation: true, captureMode: .topologyDelta(changedLayerIDs: mergedLayerIDs)
+        ) else { return false }
+
+        publishLayerDocument(prepared)
+        refresh()
+        noteCanvasContentChanged()
+        return true
     }
 
     func stampVisibleLayers() {
@@ -7308,18 +7230,10 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func toggleLayerClipping(_ layerID: LayerID) {
-        guard !isSimplePainting else { return }
-        guard checkpointHistoryIfPossible(captureMode: .metadataOnly) else { return }
-        var changed = false
-        bootstrap.workspaceStore.updateDocument { document in
-            changed = document.toggleLayerClipping(layerID)
-        }
-        refreshLightweight()
-        guard changed else {
-            showStatus(.init(kind: .info, message: "当前图层下方没有可用的剪贴目标"))
-            return
-        }
-        noteCanvasContentChanged(changedLayerIDs: [])
+        guard !isSimplePainting,
+              commitLayerMetadataChange(unchangedMessage: "当前图层下方没有可用的剪贴目标", {
+                  $0.toggleLayerClipping(layerID)
+              }) else { return }
         let enabled = workspace.document.layer(layerID)?.clipTargetLayerID != nil
         showStatus(.init(kind: .info, message: enabled ? "已创建剪贴图层" : "已解除剪贴图层"))
     }
@@ -7335,16 +7249,8 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func moveLayers(_ layerIDs: Set<LayerID>, toGroup groupID: LayerID?) {
-        guard checkpointHistoryIfPossible(captureMode: .metadataOnly) else { return }
-        var changed = false
-        bootstrap.workspaceStore.updateDocument { document in
-            changed = document.setParent(layerIDs, groupID: groupID)
-        }
-        refreshLightweight()
-        if changed {
-            noteCanvasContentChanged(changedLayerIDs: [])
-            showStatus(.init(kind: .success, message: groupID == nil ? "已移出图层组" : "已移入图层组"))
-        }
+        guard commitLayerMetadataChange({ $0.setParent(layerIDs, groupID: groupID) }) else { return }
+        showStatus(.init(kind: .success, message: groupID == nil ? "已移出图层组" : "已移入图层组"))
     }
 
     func setLayerVisibility(_ layerID: LayerID, isVisible: Bool) {
@@ -7451,84 +7357,54 @@ final class WorkspaceViewModel: ObservableObject {
         }
     }
 
-    func moveActiveLayerUp() {
-        guard checkpointHistoryIfPossible(captureMode: .metadataOnly) else { return }
-        var moved = false
-        bootstrap.workspaceStore.updateDocument { document in
-            moved = document.moveActiveLayerUp()
+    private func commitLayerMetadataChange(
+        unchangedMessage: String? = nil,
+        _ change: (inout ArtDocument) -> Bool
+    ) -> Bool {
+        _ = flushBrushEditingBoundary(reason: "commitLayerMetadataChange")
+        var candidate = bootstrap.workspaceStore.state.document
+        guard change(&candidate) else {
+            if let unchangedMessage { showStatus(.init(kind: .info, message: unchangedMessage)) }
+            return false
         }
+        guard checkpointHistoryIfPossible(captureMode: .metadataOnly) else { return false }
+        bootstrap.workspaceStore.updateDocument { $0 = candidate }
         refreshLightweight()
-        showStatus(
-            .init(
-                kind: .info,
-                message: moved ? "已上移图层" : "图层已经在最上方"
-            )
-        )
-        if moved {
-            noteCanvasContentChanged(changedLayerIDs: [])
-        }
+        noteCanvasContentChanged(changedLayerIDs: [])
+        return true
+    }
+
+    func moveActiveLayerUp() {
+        guard commitLayerMetadataChange(unchangedMessage: "图层已经在最上方", {
+            $0.moveActiveLayerUp()
+        }) else { return }
+        showStatus(.init(kind: .info, message: "已上移图层"))
     }
 
     func moveActiveLayerDown() {
-        guard checkpointHistoryIfPossible(captureMode: .metadataOnly) else { return }
-        var moved = false
-        bootstrap.workspaceStore.updateDocument { document in
-            moved = document.moveActiveLayerDown()
-        }
-        refreshLightweight()
-        showStatus(
-            .init(
-                kind: .info,
-                message: moved ? "已下移图层" : "图层已经在最下方"
-            )
-        )
-        if moved {
-            noteCanvasContentChanged(changedLayerIDs: [])
-        }
+        guard commitLayerMetadataChange(unchangedMessage: "图层已经在最下方", {
+            $0.moveActiveLayerDown()
+        }) else { return }
+        showStatus(.init(kind: .info, message: "已下移图层"))
     }
 
     func moveLayer(_ layerID: LayerID, toDisplayIndex displayIndex: Int) {
-        guard checkpointHistoryIfPossible(captureMode: .metadataOnly) else { return }
-        var moved = false
-        bootstrap.workspaceStore.updateDocument { document in
-            let targetDocumentIndex = max(0, min(document.layers.count - 1, (document.layers.count - 1) - displayIndex))
-            moved = document.moveLayer(layerID, toIndex: targetDocumentIndex)
-        }
-        refreshLightweight()
-        if moved {
-            noteCanvasContentChanged(changedLayerIDs: [])
-            showStatus(.init(kind: .success, message: "已调整图层顺序"))
-        }
+        guard commitLayerMetadataChange({ document in
+            let topIndex = max(0, document.layers.count - 1)
+            let target = topIndex - min(max(displayIndex, 0), topIndex)
+            return document.moveLayer(layerID, toIndex: target)
+        }) else { return }
+        showStatus(.init(kind: .success, message: "已调整图层顺序"))
     }
 
     func moveLayer(_ layerID: LayerID, toDisplayInsertionIndex insertionIndex: Int) {
-        guard checkpointHistoryIfPossible(captureMode: .metadataOnly) else { return }
-        var moved = false
-        bootstrap.workspaceStore.updateDocument { document in
-            moved = document.moveLayer(layerID, toDisplayInsertionIndex: insertionIndex)
-        }
-        refreshLightweight()
-        if moved {
-            noteCanvasContentChanged(changedLayerIDs: [])
-            showStatus(.init(kind: .success, message: "已调整图层顺序"))
-        }
+        guard commitLayerMetadataChange({ $0.moveLayer(layerID, toDisplayInsertionIndex: insertionIndex) }) else { return }
+        showStatus(.init(kind: .success, message: "已调整图层顺序"))
     }
 
     func renameLayer(_ layerID: LayerID, to name: String) {
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else {
-            return
-        }
-
-        guard checkpointHistoryIfPossible(captureMode: .metadataOnly) else { return }
-        var renamed = false
-        bootstrap.workspaceStore.updateDocument { document in
-            renamed = document.renameLayer(layerID, to: trimmedName)
-        }
-        refreshLightweight()
-        if renamed {
-            showStatus(.init(kind: .success, message: "已重命名图层"))
-        }
+        guard commitLayerMetadataChange({ $0.renameLayer(layerID, to: name) }) else { return }
+        showStatus(.init(kind: .success, message: "已重命名图层"))
     }
 
     func layerThumbnail(for layerID: LayerID, maxDimension: Int = 40) -> CGImage? {
@@ -8690,8 +8566,10 @@ final class WorkspaceViewModel: ObservableObject {
             baseShape: previousCommittedShape
         )
 
-        if combineMode == .replace, nextCommittedShape != previousCommittedShape {
-            checkpointSelectionChangeIfPossible(previousCommittedShape: previousCommittedShape)
+        if nextCommittedShape != previousCommittedShape,
+           !checkpointSelectionChangeIfPossible(previousCommittedShape: previousCommittedShape) {
+            polygonSelectionState = .init()
+            return
         }
 
         bootstrap.workspaceStore.updateSelection { selection in
@@ -8925,6 +8803,11 @@ final class WorkspaceViewModel: ObservableObject {
             combineMode: combineMode
         )
         guard !input.polygonShapes.isEmpty else {
+            if combineMode == .replace, previousCommittedShape != nil,
+               !checkpointSelectionChangeIfPossible(previousCommittedShape: previousCommittedShape) {
+                discardSelectionGesturePreview()
+                return
+            }
             activeLassoRawPoints = []
             activeLassoPreviewPoints = []
             activeLassoBounds = nil
@@ -8994,8 +8877,10 @@ final class WorkspaceViewModel: ObservableObject {
                 pathPoints: preferredShape.pathPoints
             )
 
-            if combineMode == .replace, immediateShape != previousCommittedShape {
-                checkpointSelectionChangeIfPossible(previousCommittedShape: previousCommittedShape)
+            if immediateShape != previousCommittedShape,
+               !checkpointSelectionChangeIfPossible(previousCommittedShape: previousCommittedShape) {
+                discardSelectionGesturePreview()
+                return
             }
 
             bootstrap.workspaceStore.updateSelection { selection in
@@ -9031,11 +8916,11 @@ final class WorkspaceViewModel: ObservableObject {
                         preferredDisplayShape: capturedPreferredShape
                     )
                 }.value
-                guard self.selectionEpoch == capturedEpoch else { return }
+                guard !Task.isCancelled, self.selectionEpoch == capturedEpoch,
+                      self.bootstrap.workspaceStore.state.selection.committedShape == immediateShape else { return }
+                self.activeRasterizationTask = nil
                 self.bootstrap.workspaceStore.updateSelection { selection in
-                    if selection.committedShape == immediateShape {
-                        selection.committedShape = rasterized
-                    }
+                    selection.committedShape = rasterized
                     selection.inProgressShape = nil
                     selection.anchorPoint = nil
                     selection.activeKind = nil
@@ -9055,28 +8940,11 @@ final class WorkspaceViewModel: ObservableObject {
         // lasso 的 add/subtract 也做两步异步
         if currentKind == .lasso, let preferredShape = input.preferredDisplayShape {
             // 增减选时用保存的 base 选区（在 handleSelectionMouseDown 时保存）
-            let baseShapeForCombine = (combineMode != .replace) ? pendingCombineBaseShape : nil
+            let baseShapeForCombine = pendingCombineBaseShape ?? previousCommittedShape
             pendingCombineBaseShape = nil
             let capturedCombineMode = combineMode
 
-            let immediateShape: SelectionShape?
-            if combineMode == .replace {
-                immediateShape = SelectionShape(
-                    kind: .lasso,
-                    bounds: preferredShape.bounds,
-                    pathPoints: preferredShape.pathPoints
-                )
-            } else {
-                // add/subtract 时先保持旧选区显示，等异步完成再更新
-                immediateShape = baseShapeForCombine
-            }
-
-            if combineMode == .replace, immediateShape != previousCommittedShape {
-                checkpointSelectionChangeIfPossible(previousCommittedShape: previousCommittedShape)
-            }
-
             bootstrap.workspaceStore.updateSelection { selection in
-                selection.committedShape = immediateShape
                 selection.inProgressShape = preferredShape
                 selection.anchorPoint = nil
                 selection.activeKind = nil
@@ -9090,7 +8958,7 @@ final class WorkspaceViewModel: ObservableObject {
             samePathCommittedDebugShape = nil
             refreshLightweight()
             recordDrawingActivityIfNeeded()
-            showStatus(.init(kind: .success, message: "已更新选区"))
+            showStatus(.init(kind: .info, message: "正在更新选区…"))
 
             let polygonShapes = input.polygonShapes
             let capturedPreferredShape = preferredShape
@@ -9112,19 +8980,24 @@ final class WorkspaceViewModel: ObservableObject {
                         baseShape: capturedBaseShape
                     )
                 }.value
-                guard self.selectionEpoch == capturedEpoch else { return }
+                guard !Task.isCancelled, self.selectionEpoch == capturedEpoch,
+                      self.bootstrap.workspaceStore.state.selection.committedShape == previousCommittedShape else { return }
+                self.activeRasterizationTask = nil
+                let nextShape = capturedCombineMode == .add ? result ?? baseShapeForCombine : result
+                if nextShape != previousCommittedShape,
+                   !self.checkpointSelectionChangeIfPossible(previousCommittedShape: previousCommittedShape) {
+                    self.discardSelectionGesturePreview()
+                    return
+                }
                 self.bootstrap.workspaceStore.updateSelection { selection in
-                    if capturedCombineMode == .add {
-                        selection.committedShape = result ?? capturedBaseShape
-                    } else {
-                        selection.committedShape = result
-                    }
+                    selection.committedShape = nextShape
                     selection.inProgressShape = nil
                     selection.anchorPoint = nil
                     selection.activeKind = nil
                     selection.activeCombineMode = .replace
                 }
                 self.refresh()
+                self.showStatus(.init(kind: .success, message: "已更新选区"))
             }
             relayIdeationOperation(.commitSelection(end: end, modifiers: .init(flags: modifiers)))
             return
@@ -9140,11 +9013,13 @@ final class WorkspaceViewModel: ObservableObject {
             )
         }
 
-        if combineMode == .replace, immediateShape != previousCommittedShape {
-            checkpointSelectionChangeIfPossible(previousCommittedShape: previousCommittedShape)
+        if combineMode == .replace, immediateShape != previousCommittedShape,
+           !checkpointSelectionChangeIfPossible(previousCommittedShape: previousCommittedShape) {
+            discardSelectionGesturePreview()
+            return
         }
 
-        let baseShapeForCombine = (combineMode != .replace) ? pendingCombineBaseShape : nil
+        let baseShapeForCombine = combineMode == .replace ? nil : (pendingCombineBaseShape ?? previousCommittedShape)
         pendingCombineBaseShape = nil
 
         bootstrap.workspaceStore.updateSelection { selection in
@@ -9170,7 +9045,9 @@ final class WorkspaceViewModel: ObservableObject {
 
         let capturedIsGeneratorArmed = isGeneratorRegionSelectionArmed
 
-        if immediateShape == nil {
+        if combineMode != .replace {
+            showStatus(.init(kind: .info, message: "正在更新选区…"))
+        } else if immediateShape == nil {
             showStatus(.init(kind: .info, message: "选区为空"))
         } else {
             recordDrawingActivityIfNeeded()
@@ -9199,14 +9076,18 @@ final class WorkspaceViewModel: ObservableObject {
                     baseShape: capturedBaseShape
                 )
             }.value
-            guard self.selectionEpoch == capturedEpoch else { return }
+            let expectedShape = capturedCombineMode == .replace ? immediateShape : baseShapeForCombine
+            guard !Task.isCancelled, self.selectionEpoch == capturedEpoch,
+                  self.bootstrap.workspaceStore.state.selection.committedShape == expectedShape else { return }
+            self.activeRasterizationTask = nil
+            let nextShape = capturedCombineMode == .add ? result ?? baseShapeForCombine : result
+            if capturedCombineMode != .replace, nextShape != previousCommittedShape,
+               !self.checkpointSelectionChangeIfPossible(previousCommittedShape: previousCommittedShape) {
+                self.discardSelectionGesturePreview()
+                return
+            }
             self.bootstrap.workspaceStore.updateSelection { selection in
-                selection.committedShape = switch capturedCombineMode {
-                case .replace, .subtract, .intersect:
-                    result
-                case .add:
-                    result ?? capturedBaseShape
-                }
+                selection.committedShape = nextShape
                 selection.inProgressShape = nil
                 selection.anchorPoint = nil
                 selection.activeKind = nil
@@ -9214,11 +9095,30 @@ final class WorkspaceViewModel: ObservableObject {
             }
             self.refreshLightweight()
 
+            if capturedCombineMode != .replace {
+                self.showStatus(.init(kind: .success, message: "已更新选区"))
+            }
+
             if capturedIsGeneratorArmed, result != nil {
                 self.isGeneratorRegionSelectionArmed = false
                 self.applyGeneratorToActiveLayer(clearSelectionAfterApply: true)
             }
         }
+    }
+
+    private func discardSelectionGesturePreview() {
+        pendingCombineBaseShape = nil
+        activeLassoRawPoints = []
+        activeLassoPreviewPoints = []
+        activeLassoBounds = nil
+        lassoSamplingDebugPoints = []
+        bootstrap.workspaceStore.updateSelection { selection in
+            selection.inProgressShape = nil
+            selection.anchorPoint = nil
+            selection.activeKind = nil
+            selection.activeCombineMode = .replace
+        }
+        refreshLightweight()
     }
 
     private func beginTextureFillGesture(at point: CanvasPoint) -> Bool {
@@ -9733,8 +9633,9 @@ final class WorkspaceViewModel: ObservableObject {
         cancelActiveRasterizationTask()
         selectionEpoch += 1
         let capturedEpoch = selectionEpoch
-        let historyBaseShape = workspace.selection.committedShape?.clamped(to: canvasSize)
-        let historyBaseMask = SelectionMaskRasterizer.boundedSelectionMask(for: historyBaseShape, canvasSize: canvasSize)
+        let historyBaseShape = bootstrap.workspaceStore.state.selection.committedShape
+        let baseShape = historyBaseShape?.clamped(to: canvasSize)
+        let historyBaseMask = SelectionMaskRasterizer.boundedSelectionMask(for: baseShape, canvasSize: canvasSize)
         let mode = resolvedMagicWandSelectionMode(modifiers: modifiers)
         let settings = smartSelectionSettings
         let capturedRevision = canvasContentRevision
@@ -9789,7 +9690,8 @@ final class WorkspaceViewModel: ObservableObject {
                 guard let self, self.selectionEpoch == capturedEpoch else { return }
                 self.activeRasterizationTask = nil
                 self.isRefiningSelection = false
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled,
+                      self.bootstrap.workspaceStore.state.selection.committedShape == historyBaseShape else { return }
                 guard self.canvasContentRevision == capturedRevision else {
                     self.showStatus(.init(kind: .info, message: "画布已变化，已取消过期魔棒结果"))
                     return
@@ -9809,12 +9711,11 @@ final class WorkspaceViewModel: ObservableObject {
                         incomingShape: incoming,
                         canvasSize: canvasSize,
                         mode: mode,
-                        baseShape: historyBaseShape,
+                        baseShape: baseShape,
                         baseMask: historyBaseMask
                     )
-                    if nextShape != historyBaseShape {
-                        self.checkpointSelectionChangeIfPossible(previousCommittedShape: historyBaseShape)
-                    }
+                    if nextShape != historyBaseShape,
+                       !self.checkpointSelectionChangeIfPossible(previousCommittedShape: historyBaseShape) { return }
                     self.bootstrap.workspaceStore.updateSelection { selection in
                         selection.committedShape = nextShape
                         selection.inProgressShape = nil
@@ -9986,13 +9887,6 @@ final class WorkspaceViewModel: ObservableObject {
                 selectionMoveBaseShape = nil
                 selectionMoveAccumulatedDelta = CanvasPoint(x: 0, y: 0)
                 selectionMovePreviewOffset = CanvasPoint(x: 0, y: 0)
-                bootstrap.workspaceStore.updateSelection { selection in
-                    selection.committedShape = nil
-                    selection.inProgressShape = nil
-                    selection.anchorPoint = nil
-                    selection.activeKind = nil
-                    selection.activeCombineMode = .replace
-                }
                 let kind = selectionKindForActiveTool()
                 beginSelection(kind: kind, at: point, modifiers: modifiers)
                 return .beginDrawing
@@ -10048,14 +9942,25 @@ final class WorkspaceViewModel: ObservableObject {
             selectionMovePreviewOffset = CanvasPoint(x: 0, y: 0)
             return
         }
-        let dx = selectionMoveAccumulatedDelta.x
-        let dy = selectionMoveAccumulatedDelta.y
+        let dx = base.kind == .mask ? selectionMoveAccumulatedDelta.x.rounded() : selectionMoveAccumulatedDelta.x
+        let dy = base.kind == .mask ? selectionMoveAccumulatedDelta.y.rounded() : selectionMoveAccumulatedDelta.y
         selectionMoveBaseShape = nil
         selectionMoveAccumulatedDelta = CanvasPoint(x: 0, y: 0)
         selectionMovePreviewOffset = CanvasPoint(x: 0, y: 0)
+        guard dx != 0 || dy != 0,
+              bootstrap.workspaceStore.state.selection.committedShape == base else {
+            refreshSelectionOverlayOnly()
+            return
+        }
         let moved = base.translatedBy(x: dx, y: dy)
+        let nextShape = moved.clamped(to: workspace.document.canvasSize).isEmpty ? nil : moved
+        guard nextShape != base,
+              checkpointSelectionChangeIfPossible(previousCommittedShape: base) else {
+            refreshSelectionOverlayOnly()
+            return
+        }
         bootstrap.workspaceStore.updateSelection { selection in
-            selection.committedShape = moved
+            selection.committedShape = nextShape
         }
         refreshLightweight()
         relayIdeationOperation(.commitSelectionMove)
@@ -10081,6 +9986,8 @@ final class WorkspaceViewModel: ObservableObject {
                 previousCommittedShape: workspace.selection.committedShape
             ) else { return }
         }
+        cancelActiveRasterizationTask()
+        selectionEpoch += 1
         activeLassoRawPoints = []
         activeLassoPreviewPoints = []
         lassoSamplingDebugPoints = []
@@ -10105,7 +10012,9 @@ final class WorkspaceViewModel: ObservableObject {
         ), previousSelection != fullCanvas else {
             return
         }
-        checkpointSelectionChangeIfPossible(previousCommittedShape: previousSelection)
+        guard checkpointSelectionChangeIfPossible(previousCommittedShape: previousSelection) else { return }
+        cancelActiveRasterizationTask()
+        selectionEpoch += 1
         bootstrap.workspaceStore.updateSelection { selection in
             selection.committedShape = fullCanvas
             selection.inProgressShape = nil
@@ -10186,7 +10095,7 @@ final class WorkspaceViewModel: ObservableObject {
             guard self.bootstrap.workspaceStore.state.selection.committedShape == capturedSelection else { return }
             guard let result else {
                 if request.kind == .contract, capturedSelection != nil {
-                    self.checkpointSelectionChangeIfPossible(previousCommittedShape: capturedSelection)
+                    guard self.checkpointSelectionChangeIfPossible(previousCommittedShape: capturedSelection) else { return }
                     self.bootstrap.workspaceStore.updateSelection { selection in
                         selection = .empty
                     }
@@ -10198,7 +10107,11 @@ final class WorkspaceViewModel: ObservableObject {
                 return
             }
 
-            self.checkpointSelectionChangeIfPossible(previousCommittedShape: capturedSelection)
+            guard result != capturedSelection else {
+                self.showStatus(.init(kind: .info, message: "选区无变化"))
+                return
+            }
+            guard self.checkpointSelectionChangeIfPossible(previousCommittedShape: capturedSelection) else { return }
             self.bootstrap.workspaceStore.updateSelection { selection in
                 selection.committedShape = result
                 selection.inProgressShape = nil
@@ -10261,7 +10174,11 @@ final class WorkspaceViewModel: ObservableObject {
 
             do {
                 let featheredSelection = try result.get()
-                self.checkpointSelectionChangeIfPossible(previousCommittedShape: capturedSelection)
+                guard featheredSelection != capturedSelection else {
+                    self.showStatus(.init(kind: .info, message: "选区无变化"))
+                    return
+                }
+                guard self.checkpointSelectionChangeIfPossible(previousCommittedShape: capturedSelection) else { return }
                 self.bootstrap.workspaceStore.updateSelection { selection in
                     selection.committedShape = featheredSelection
                     selection.inProgressShape = nil
@@ -14727,6 +14644,7 @@ final class WorkspaceViewModel: ObservableObject {
             showStatus(status); onFailure?(status); return
         }
         showStatus(.init(kind: .info, message: isRecovery ? "正在验证并恢复工程…" : "正在验证并打开工程…"))
+        let openedFromVersion = documentLifecycle.version
         let accepted = projectOpenCoordinator.start(from: url, isRecovery: isRecovery,
             persistence: bootstrap.persistenceController, policy: bootstrap.documentResourceBudgetPolicy,
             currentResidentBytes: currentProcessInteractiveResidentByteCount(), lifecycle: documentLifecycle,
@@ -14735,15 +14653,26 @@ final class WorkspaceViewModel: ObservableObject {
         ) { [weak self] result in
             defer { if let claim { registry.release(claim) } }
             guard let self else { return }
+            let conflict = WorkspaceStatus(kind: .info, message: onFailure == nil
+                ? "打开期间画布发生变化，已保留当前工程，请重新打开"
+                : "打开期间画布发生变化，请完成编辑后重新打开")
             switch result {
             case .documentChanged:
-                self.showStatus(.init(kind: .info, message: "打开期间当前画布发生变化，已保留当前工程；请重新打开"))
+                self.showStatus(conflict)
+                onFailure?(conflict)
             case .failed(let error):
                 let status = WorkspaceStatus(kind: error is CancellationError ? .info : .error,
-                    message: error is CancellationError ? "已取消打开，当前画稿未改变" : error.localizedDescription)
+                    message: error is CancellationError ? "已取消打开" : error.localizedDescription)
                 self.showStatus(status)
                 onFailure?(status)
             case .loaded(let sourceURL, let opened):
+                guard self.canBeginDocumentPersistence(action: "打开工程"),
+                      self.finishBrushWorkBeforePixelEdit(reason: "project.open"),
+                      self.documentLifecycle.version == openedFromVersion else {
+                    self.showStatus(conflict)
+                    onFailure?(conflict)
+                    return
+                }
                 do {
                     try self.applyOpenedProjectResult(opened, sourceURL: sourceURL, isRecovery: isRecovery)
                     onSuccess?()
@@ -16677,6 +16606,9 @@ final class WorkspaceViewModel: ObservableObject {
         commandBuffer.commit()
         if waitUntilCompleted {
             commandBuffer.waitUntilCompleted()
+            guard commandBuffer.status == .completed else {
+                throw commandBuffer.error ?? CocoaError(.fileWriteUnknown)
+            }
         }
 
         return targetTexture
@@ -16812,7 +16744,6 @@ final class WorkspaceViewModel: ObservableObject {
         showStatus(.init(kind: .success, message: "绘画里程碑：\(milestone.title)"))
     }
 
-    @discardableResult
     private func checkpointSelectionChangeIfPossible(previousCommittedShape: SelectionShape?) -> Bool {
         var workspaceSnapshot = workspace
         workspaceSnapshot.selection.committedShape = previousCommittedShape

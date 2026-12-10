@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import Testing
 @testable import ArtFlex
@@ -69,6 +70,22 @@ struct DocumentSessionTests {
         #expect(first.model.workspace.document.layers.count == count - 1)
         #expect(second.model.workspace.document.layers.count == count)
         #expect(first.model.workspace.document.metadata.drawingStatsID != second.model.workspace.document.metadata.drawingStatsID)
+    }
+
+    @Test func closingActiveTabPublishesAValidActiveDocument() throws {
+        let (documents, root) = try make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = documents.activeID
+        documents.create(name: "第二稿", size: .init(width: 32, height: 32), dpi: 300, format: .rgba8)
+        let second = documents.activeID
+        documents.sessions[1].bootstrap.filePanelService.confirmForTesting = { reply in reply(.alertSecondButtonReturn) }
+        var activeIsPresent: [Bool] = []
+        let observation = documents.$sessions.dropFirst().sink { sessions in
+            activeIsPresent.append(sessions.contains { $0.id == documents.activeID })
+        }
+        withExtendedLifetime(observation) { documents.close(second) }
+        #expect(activeIsPresent == [true])
+        #expect(documents.activeID == first)
     }
 
     @Test func documentsUseOneLiveLibraryAndUndoCannotRewindOtherDocumentsEdits() throws {
@@ -189,6 +206,26 @@ struct DocumentSessionTests {
         if cancel { #expect(documents.active.status?.message.contains("已取消") == true) }
     }
 
+    @Test(arguments: [false, true])
+    func interruptedOpenKeepsEditsMadeInProvisionalDocument(cancel: Bool) async throws {
+        let (documents, root) = try make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        documents.open(root.appendingPathComponent("missing.artflex"))
+        let provisional = documents.active
+        #expect(provisional.isProjectOpening)
+        provisional.addLayer()
+        let layers = provisional.workspace.document.layers
+        #expect(provisional.hasUnsavedChanges)
+        if cancel { provisional.cancelProjectOpen() }
+        for _ in 0..<300 where provisional.isProjectOpening { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!provisional.isProjectOpening)
+        #expect(documents.sessions.count == 2)
+        #expect(documents.active === provisional)
+        #expect(provisional.workspace.document.layers == layers)
+        #expect(provisional.hasUnsavedChanges)
+        #expect(provisional.status?.message.contains(cancel ? "已取消" : "画布发生变化") == true)
+    }
+
     @Test func layerTransferPreservesSourceAndSupportsDestinationUndo() async throws {
         let (documents, root) = try make()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -198,6 +235,13 @@ struct DocumentSessionTests {
         let second = documents.sessions[1]
         let sourceBefore = second.model.workspace.document.layers
         documents.copyActiveLayer(to: first.id)
+        #expect(documents.isTransferring)
+        var allowed: Bool?
+        documents.confirmCloseAll { allowed = $0 }
+        #expect(allowed == false)
+        documents.close(first.id)
+        #expect(documents.sessions.count == 2)
+        #expect(documents.activeID == second.id)
         for _ in 0..<500 where documents.isTransferring { try await Task.sleep(for: .milliseconds(10)) }
         #expect(!documents.isTransferring)
         #expect(second.model.workspace.document.layers == sourceBefore)
@@ -219,6 +263,42 @@ struct DocumentSessionTests {
         #expect(allowed == false)
         #expect(documents.sessions.count == 2)
         #expect(documents.sessions.allSatisfy { $0.model.hasUnsavedChanges })
+    }
+
+    @Test func quitConfirmationPreventsNewLayerTransfers() throws {
+        let (documents, root) = try make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = documents.sessions[0]
+        documents.create(name: "第二稿", size: .init(width: 32, height: 32), dpi: 300, format: .rgba8)
+        let second = documents.sessions[1]
+        var reply: ((NSApplication.ModalResponse) -> Void)?
+        second.bootstrap.filePanelService.confirmForTesting = { reply = $0 }
+        var allowed: Bool?
+        documents.confirmCloseAll { allowed = $0 }
+        #expect(documents.activeID == second.id)
+        #expect(allowed == nil)
+        let respond = try #require(reply)
+        documents.copyActiveLayer(to: first.id)
+        #expect(!documents.isTransferring)
+        respond(.alertThirdButtonReturn)
+        #expect(allowed == false)
+        #expect(documents.sessions.count == 2)
+    }
+
+    @Test func quitKeepsEditsCommittedWhileWaitingForSharedLibraryWrites() async throws {
+        let (documents, root) = try make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = documents.active
+        #expect(!model.hasUnsavedChanges)
+        var allowed: Bool?
+        documents.confirmCloseAll { allowed = $0 }
+        #expect(allowed == nil)
+        model.addLayer()
+        #expect(model.hasUnsavedChanges)
+        for _ in 0..<100 where allowed == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(allowed == false)
+        #expect(model.isSessionActive)
+        #expect(model.hasUnsavedChanges)
     }
 
     @Test func smallerDestinationRetainsOutsidePixelsAndLargerRestoresThem() throws {

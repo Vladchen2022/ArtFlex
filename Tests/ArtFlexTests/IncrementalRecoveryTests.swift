@@ -82,4 +82,49 @@ struct IncrementalRecoveryTests {
         try Data([255]).write(to: controller.recoveryProjectURL.appendingPathComponent("tiles").appendingPathComponent(file.filename), options: .atomic)
         #expect(throws: (any Error).self) { try controller.openProject(from: controller.recoveryProjectURL) }
     }
+
+    @Test @MainActor func recoverySummarySkipsGenerationWithMissingOrTruncatedTiles() throws {
+        let metal = try #require(MetalDeviceContext())
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ArtFlex-RecoverySummary-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        var workspace = WorkspaceState.stageOneDefault
+        workspace.document.canvasSize = .init(width: 16, height: 16)
+        let state = WorkspaceStore(state: workspace)
+        let surfaces = StageOneLayerSurfaceStore()
+        surfaces.prepareTextures(for: workspace.document, metal: metal)
+        let serializer = LayerTextureSerializer(metalContext: metal)
+        let controller = PersistenceController(workspaceStore: state, layerSurfaceStore: surfaces,
+            serializer: serializer, recoveryRootURL: root)
+
+        func saveGeneration(named name: String) throws {
+            state.updateDocument { $0.metadata.name = name }
+            let capture = try controller.freezeIncrementalRecovery()
+            let staging = try controller.makeRecoveryStagingURL()
+            try controller.writeIncrementalRecovery(capture, to: staging)
+            try controller.installRecoveryProject(from: staging)
+        }
+        try saveGeneration(named: "较早画稿")
+        let layerID = workspace.document.activeLayerID
+        let surfaceID = try #require(surfaces.surfaceID(for: layerID))
+        let pixel = PixelRegion(originX: 0, originY: 0, width: 1, height: 1)
+        let texture = try #require(surfaces.writableTexture(for: surfaceID, region: pixel))
+        try serializer.restore(snapshot: .init(width: 1, height: 1, bytesPerRow: 4, pixelData: Data([0, 0, 127, 255])),
+                               into: texture, destinationX: 0, destinationY: 0)
+        try saveGeneration(named: "较新画稿")
+        #expect(try controller.recoverySummary().name == "较新画稿")
+
+        let newest = controller.recoveryProjectURL
+        let manifest = try IncrementalRecoveryArchive.manifest(at: newest, limits: .standard)
+        let tile = try #require(manifest.resources.first { $0.key.layerID == layerID }?.tiles.first)
+        let tileURL = newest.appendingPathComponent("tiles").appendingPathComponent(tile.filename)
+        let original = try Data(contentsOf: tileURL)
+        try FileManager.default.removeItem(at: tileURL)
+        #expect(try controller.recoverySummary().name == "较早画稿")
+        #expect(try controller.openBestAvailableRecoveryProject().result.workspace.document.metadata.name == "较早画稿")
+
+        try Data(original.dropLast()).write(to: tileURL, options: .atomic)
+        #expect(try controller.recoverySummary().name == "较早画稿")
+        try original.write(to: tileURL, options: .atomic)
+        #expect(try controller.recoverySummary().name == "较新画稿")
+    }
 }

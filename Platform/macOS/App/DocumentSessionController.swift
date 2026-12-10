@@ -1,3 +1,4 @@
+import ArtFlexLifecycle
 import Combine
 import Foundation
 
@@ -116,15 +117,21 @@ final class DocumentSessionController: ObservableObject {
             let session = try makeSession()
             attach(session)
             guard activate(session.id) else { remove(session.id); return }
-            session.model.loadProjectForDocumentSession(from: url) { [weak self, weak model = session.model] status in
-                guard let self, self.sessions.contains(where: { $0.id == session.id }) else { return }
-                let wasActive = self.activeID == session.id
-                model?.finishDocumentSessionClose()
-                self.remove(session.id)
-                if wasActive { _ = self.activate(previousID) }
-                self.active.presentWorkspaceStatus(kind: status.kind, message: status.message)
+            session.model.loadProjectForDocumentSession(from: url) { [weak self, id = session.id] status in
+                self?.finishUnsuccessfulLoad(id, previousID: previousID, status: status)
             }
         } catch { active.presentWorkspaceStatus(kind: .error, message: error.localizedDescription) }
+    }
+
+    private func finishUnsuccessfulLoad(_ id: UUID, previousID: UUID, status: WorkspaceStatus) {
+        guard let model = sessions.first(where: { $0.id == id })?.model else { return }
+        guard model.prepareForDocumentTabSwitch(), !model.hasUnsavedChanges else {
+            model.presentWorkspaceStatus(kind: status.kind, message: "\(status.message)。已保留当前画稿。")
+            return
+        }
+        model.finishDocumentSessionClose()
+        remove(id, preferredActiveID: previousID)
+        active.presentWorkspaceStatus(kind: status.kind, message: status.message)
     }
 
     func importExchange(_ opened: OpenProjectResult, from url: URL) {
@@ -138,7 +145,8 @@ final class DocumentSessionController: ObservableObject {
     }
 
     func close(_ id: UUID) {
-        guard !isClosing, activate(id), let session = sessions.first(where: { $0.id == id }) else { return }
+        guard !isClosing, canCloseDocuments(), activate(id),
+              let session = sessions.first(where: { $0.id == id }) else { return }
         isClosing = true
         session.model.confirmCloseOrQuitIfNeeded { [weak self] allowed in
             guard let self else { return }
@@ -158,52 +166,82 @@ final class DocumentSessionController: ObservableObject {
         }
     }
 
-    private func remove(_ id: UUID) {
+    private func remove(_ id: UUID, preferredActiveID: UUID? = nil) {
+        let removesActive = activeID == id
+        if removesActive {
+            guard let replacement = sessions.first(where: { $0.id == preferredActiveID && $0.id != id })
+                    ?? sessions.first(where: { $0.id != id }) else { return }
+            activeID = replacement.id
+            replacement.model.isSessionActive = true
+            replacement.model.projectAccess.refreshRecent()
+        }
         sessions.removeAll { $0.id == id }; relays[id] = nil
         recoverySources[id] = nil
-        if activeID == id, let first = sessions.first {
-            activeID = first.id; first.model.isSessionActive = true
-            first.model.projectAccess.refreshRecent()
-            onActiveChange?(first.model)
-        }
+        if removesActive { onActiveChange?(active) }
         refreshRecoverable()
     }
 
     func confirmCloseAll(completion: @escaping (Bool) -> Void) {
-        guard !isClosing else { completion(false); return }
+        guard !isClosing, canCloseDocuments() else { completion(false); return }
         isClosing = true
         pendingQuitCompletion = completion
         let ids = sessions.map(\.id)
+        var approvedVersions: [UUID: DocumentVersion] = [:]
+
         func next(_ index: Int) {
             guard index < ids.count else {
+                let versions = approvedVersions
                 self.services.libraryServices.writes.drain { failure in
                     Task { @MainActor in
-                        self.isClosing = false
                         if let failure {
                             self.active.presentWorkspaceStatus(kind: .error, message: "素材库尚未保存，退出已取消：\(failure)")
-                            self.pendingQuitCompletion?(false)
-                        } else {
-                            self.sessions.forEach { $0.model.finishDocumentSessionClose() }
-                            self.pendingQuitCompletion?(true)
+                            self.finishCloseAll(false)
+                            return
                         }
-                        self.pendingQuitCompletion = nil
+                        guard self.sessions.count == versions.count,
+                              self.sessions.allSatisfy({ versions[$0.id] == $0.model.branchDocumentVersion }) else {
+                            self.active.presentWorkspaceStatus(kind: .info, message: "确认关闭后有画稿发生了变化，请检查画稿后再关闭")
+                            self.finishCloseAll(false)
+                            return
+                        }
+                        self.sessions.forEach { $0.model.finishDocumentSessionClose() }
+                        self.finishCloseAll(true)
                     }
                 }
                 return
             }
-            guard self.activate(ids[index]) else { self.isClosing = false; completion(false); return }
-            self.active.confirmCloseOrQuitIfNeeded { allowed in
-                guard allowed else { self.isClosing = false; completion(false); return }
+            let id = ids[index]
+            guard self.activate(id) else { self.finishCloseAll(false); return }
+            let model = self.active
+            model.confirmCloseOrQuitIfNeeded { allowed in
+                guard allowed else { self.finishCloseAll(false); return }
+                approvedVersions[id] = model.branchDocumentVersion
                 next(index + 1)
             }
         }
         next(0)
     }
 
+    private func finishCloseAll(_ allowed: Bool) {
+        let completion = pendingQuitCompletion
+        pendingQuitCompletion = nil
+        isClosing = false
+        completion?(allowed)
+    }
+
+    private func canCloseDocuments() -> Bool {
+        guard !isTransferring else {
+            active.presentWorkspaceStatus(kind: .info, message: "正在复制图层，请稍候再关闭")
+            return false
+        }
+        return true
+    }
+
     /// Full structural transfer uses the existing selective import transaction. It never mutates
     /// the source; mismatched canvas/working-space cases are rejected by the shared import policy.
     func copyActiveLayer(to destinationID: UUID) {
-        guard !isTransferring, let destination = sessions.first(where: { $0.id == destinationID }), destinationID != activeID else { return }
+        guard !isClosing, !isTransferring, let destination = sessions.first(where: { $0.id == destinationID }),
+              destinationID != activeID else { return }
         let source = active
         let selected = source.workspace.document.activeLayerID
         let version = destination.model.branchDocumentVersion
@@ -237,7 +275,8 @@ final class DocumentSessionController: ObservableObject {
             guard !sessions.contains(where: { RecoveryCatalog.identity($0.bootstrap.persistenceController.recoveryProjectURL.deletingLastPathComponent()) == key }),
                   !recoverySources.values.contains(where: { RecoveryCatalog.identity($0) == key }) else { return nil }
             let name = RecoveryCatalog.candidates(in: root).lazy.compactMap {
-                try? self.services.persistenceController.inspectProject(from: $0).workspace.document.metadata.name
+                try? self.services.persistenceController.inspectProject(from: $0, verifyRecoveryTileFiles: true)
+                    .workspace.document.metadata.name
             }.first ?? "未完成的画稿"
             return Recoverable(id: root, name: name)
         }
@@ -253,12 +292,8 @@ final class DocumentSessionController: ObservableObject {
             session.model.loadRecoveryForDocumentSession(from: entry.id) { [weak self] in
                 self?.recoverySources[session.id] = entry.id
                 self?.refreshRecoverable()
-            } onFailure: { [weak self, weak model = session.model] status in
-                guard let self else { return }
-                model?.finishDocumentSessionClose()
-                self.remove(session.id)
-                _ = self.activate(previousID)
-                self.active.presentWorkspaceStatus(kind: status.kind, message: status.message)
+            } onFailure: { [weak self, id = session.id] status in
+                self?.finishUnsuccessfulLoad(id, previousID: previousID, status: status)
             }
         } catch { active.presentWorkspaceStatus(kind: .error, message: error.localizedDescription) }
     }

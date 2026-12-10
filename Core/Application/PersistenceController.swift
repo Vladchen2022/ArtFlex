@@ -825,20 +825,24 @@ final class PersistenceController {
         }
     }
 
-    /// Returns the newest complete recovery generation. A torn or manually damaged newest
-    /// generation no longer hides older valid work.
     func bestAvailableRecoveryProjectURL() -> URL? {
-        recoveryProjectCandidates.first { candidate in
-            guard FileManager.default.fileExists(atPath: candidate.path) else { return false }
-            return (try? inspectProject(from: candidate)) != nil
+        bestAvailableRecoveryInspection()?.url
+    }
+
+    /// Finds the newest generation that passes inspection. Full verification happens on open.
+    private func bestAvailableRecoveryInspection() -> (url: URL, inspection: ProjectOpenInspection)? {
+        for candidate in recoveryProjectCandidates where FileManager.default.fileExists(atPath: candidate.path) {
+            if let inspection = try? inspectProject(from: candidate, verifyRecoveryTileFiles: true) {
+                return (candidate, inspection)
+            }
         }
+        return nil
     }
 
     func recoverySummary() throws -> RecoveryProjectSummary {
-        guard let url = bestAvailableRecoveryProjectURL() else {
+        guard let (url, inspection) = bestAvailableRecoveryInspection() else {
             throw PersistenceError.invalidProject("没有可读取的恢复副本")
         }
-        let inspection = try inspectProject(from: url)
         let preview: Data?
         if IncrementalRecoveryArchive.exists(at: url) {
             preview = try? archiveReader.previewData(from: url.appendingPathComponent("metadata"))
@@ -889,9 +893,10 @@ final class PersistenceController {
         [recoveryProjectURL] + recoveryBackupProjectURLs
     }
 
-    func inspectProject(from fileURL: URL) throws -> ProjectOpenInspection {
+    func inspectProject(from fileURL: URL, verifyRecoveryTileFiles: Bool = false) throws -> ProjectOpenInspection {
         if IncrementalRecoveryArchive.exists(at: fileURL) {
-            return try IncrementalRecoveryArchive.inspect(at: fileURL, limits: archiveReadLimits)
+            return try IncrementalRecoveryArchive.inspect(at: fileURL, limits: archiveReadLimits,
+                                                          verifyTileFiles: verifyRecoveryTileFiles)
         }
         if Self.shouldUseV2Archive(for: fileURL) {
             let inspection = try withV2PackageDirectory(for: fileURL) {

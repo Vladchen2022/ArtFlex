@@ -4,6 +4,105 @@ import Testing
 @testable import ArtFlex
 
 struct LayerMergeControllerTests {
+    @Test(arguments: [false, true])
+    @MainActor
+    func failedMergeKeepsLayerPixelsAndRedo(visible: Bool) throws {
+        let harness = try ConvenienceHarness()
+        defer { harness.cleanUp() }
+        let vm = harness.vm
+        let active = harness.layerID
+        try harness.fill(active, color: .black)
+        vm.setLayerBlendMode(active, blendMode: .multiply)
+        vm.addLayer()
+        vm.undo()
+        try #require(vm.canRedo)
+        let before = vm.workspace.document
+        let pixels = try harness.snapshot(active)
+        let historyID = harness.bootstrap.historyController.currentStateID
+        let presenter = harness.bootstrap.canvasPresenter
+        presenter.debugPreventsCompositeTextureAllocation = true
+        defer { presenter.debugPreventsCompositeTextureAllocation = false }
+
+        if visible { vm.mergeVisibleLayers() } else { vm.mergeActiveLayerDown() }
+
+        #expect(vm.status?.kind == .error)
+        #expect(vm.workspace.document == before)
+        #expect(try harness.snapshot(active) == pixels)
+        #expect(harness.bootstrap.historyController.currentStateID == historyID)
+        #expect(vm.canRedo)
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor
+    func mergingWithHiddenClipBaseDoesNotRevealClippedPixels(visible: Bool) throws {
+        let harness = try ConvenienceHarness()
+        defer { harness.cleanUp() }
+        let vm = harness.vm
+        let bottom = try #require(vm.workspace.document.paintLayers.first?.id)
+        let clipBase = harness.layerID
+        try harness.fill(bottom, color: .white)
+        try harness.fill(clipBase, color: .white)
+        vm.addLayer()
+        let clipped = harness.layerID
+        try harness.fill(clipped, color: .black)
+        vm.toggleLayerClipping(clipped)
+        try #require(vm.workspace.document.layer(clipped)?.clipTargetLayerID == clipBase)
+        vm.setLayerVisibility(clipBase, isVisible: false)
+        let before = try vm.makeVisibleCompositeSnapshot()
+
+        if visible { vm.mergeVisibleLayers() } else { vm.mergeActiveLayerDown() }
+
+        #expect(vm.workspace.document.activeLayerID == (visible ? clipped : clipBase))
+        #expect(vm.workspace.document.paintLayers.count == 2)
+        #expect(try vm.makeVisibleCompositeSnapshot() == before)
+        vm.undo()
+        #expect(vm.workspace.document.layer(clipped)?.clipTargetLayerID == clipBase)
+        #expect(try vm.makeVisibleCompositeSnapshot() == before)
+    }
+
+    @Test @MainActor
+    func mergingVisibleLayersBakesGroupOpacityOnlyOnce() throws {
+        let harness = try ConvenienceHarness()
+        defer { harness.cleanUp() }
+        let vm = harness.vm
+        let layerIDs = vm.workspace.document.paintLayers.map(\.id)
+        for id in layerIDs { try harness.fill(id, color: .black) }
+        vm.addLayerGroup(containing: Set(layerIDs))
+        let group = try #require(vm.workspace.document.layers.first(where: \.isGroup)?.id)
+        harness.bootstrap.workspaceStore.updateDocument { document in
+            document.setLayerOpacity(group, opacity: 0.5)
+        }
+        let before = try vm.makeVisibleCompositeSnapshot()
+
+        vm.mergeVisibleLayers()
+
+        #expect(vm.workspace.document.paintLayers.count == 1)
+        #expect(vm.workspace.document.paintLayers.first?.parentID == nil)
+        #expect(try vm.makeVisibleCompositeSnapshot() == before)
+        vm.undo()
+        #expect(vm.workspace.document.paintLayers.allSatisfy { $0.parentID == group })
+        #expect(try vm.makeVisibleCompositeSnapshot() == before)
+    }
+
+    @Test @MainActor
+    func mergingDownInsideHiddenGroupPreservesItsDrawing() throws {
+        let harness = try ConvenienceHarness()
+        defer { harness.cleanUp() }
+        let vm = harness.vm
+        let layerIDs = vm.workspace.document.paintLayers.map(\.id)
+        try harness.fill(try #require(layerIDs.last), color: .black)
+        vm.addLayerGroup(containing: Set(layerIDs))
+        let group = try #require(vm.workspace.document.layers.first(where: \.isGroup)?.id)
+        let before = try vm.makeVisibleCompositeSnapshot()
+
+        vm.setLayerVisibility(group, isVisible: false)
+        vm.mergeActiveLayerDown()
+        #expect(vm.workspace.document.paintLayers.count == 1)
+        #expect(vm.workspace.document.paintLayers.first?.parentID == group)
+        vm.setLayerVisibility(group, isVisible: true)
+        #expect(try vm.makeVisibleCompositeSnapshot() == before)
+    }
+
     @Test @MainActor
     func lockedGroupBlocksBothMergeCommandsBeforeEditing() throws {
         let harness = try ConvenienceHarness()

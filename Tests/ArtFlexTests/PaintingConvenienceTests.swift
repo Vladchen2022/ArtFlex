@@ -187,6 +187,38 @@ struct PaintingConvenienceTests {
     }
 }
 
+struct LayerMetadataHistoryTests {
+    @Test @MainActor
+    func rejectedLayerEditsKeepRedoAndDocumentVersion() throws {
+        let harness = try ConvenienceHarness()
+        defer { harness.cleanUp() }
+        let vm = harness.vm
+        let top = harness.layerID
+        let bottom = try #require(vm.workspace.document.paintLayers.first)
+        vm.addLayer()
+        vm.undo()
+        try #require(vm.canRedo)
+        let historyID = harness.bootstrap.historyController.currentStateID
+        let version = vm.branchDocumentVersion
+
+        vm.moveActiveLayerUp()
+        vm.moveLayer(top, toDisplayIndex: Int.min)
+        vm.selectLayer(bottom.id)
+        vm.moveActiveLayerDown()
+        vm.moveLayer(bottom.id, toDisplayInsertionIndex: vm.workspace.document.layers.count)
+        vm.moveLayers([bottom.id], toGroup: nil)
+        vm.toggleLayerClipping(bottom.id)
+        vm.renameLayer(bottom.id, to: " \(bottom.name) ")
+
+        #expect(vm.canRedo)
+        #expect(harness.bootstrap.historyController.currentStateID == historyID)
+        #expect(vm.branchDocumentVersion == version)
+        #expect(vm.workspace.document.paintLayers.map(\.id) == [bottom.id, top])
+        vm.redo()
+        #expect(vm.workspace.document.paintLayers.count == 3)
+    }
+}
+
 @MainActor
 struct ConvenienceHarness {
     let bootstrap: AppBootstrap

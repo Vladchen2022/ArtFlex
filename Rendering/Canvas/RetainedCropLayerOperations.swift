@@ -9,9 +9,14 @@ enum RetainedCropLayerOperations {
         guard var result = document.cropRetention else { return nil }
         let ids = Set(layers.map(\.id))
         let source = result.tiles.filter { ids.contains($0.key.layerID) }
+        let retainedClipBaseIDs = Set(layers.compactMap(\.clipTargetLayerID)).subtracting(ids)
+        let clipBases = document.layers.filter { retainedClipBaseIDs.contains($0.id) }
+        let inputLayers = layers + clipBases
+        let byKey = Dictionary(grouping: result.tiles.filter {
+            ids.contains($0.key.layerID) || retainedClipBaseIDs.contains($0.key.layerID)
+        }, by: \.key)
         result.tiles.removeAll { ids.contains($0.key.layerID) }
         guard !source.isEmpty else { return result }
-        let byKey = Dictionary(grouping: source, by: \.key)
         let visible = PixelRegion(originX: 0, originY: 0, width: document.canvasSize.width, height: document.canvasSize.height)
         let extent = result.fullBounds
         guard let grid = TileGrid(canvasSize: .init(width: extent.width, height: extent.height)) else {
@@ -27,7 +32,7 @@ enum RetainedCropLayerOperations {
             for area in local.translatedBy(x: extent.originX, y: extent.originY).subtracting(visible) {
                 var textures: [LayerID: MTLTexture] = [:]
                 var masks: [LayerID: MTLTexture] = [:]
-                for layer in layers {
+                for layer in inputLayers {
                     let key = LayerResourceKey(layerID: layer.id, kind: .content)
                     let pixels = try snapshot(tiles: byKey[key] ?? [], area: area, encoding: encoding, blank: 0)
                     guard let texture = store.makeTexture(width: area.width, height: area.height,
@@ -43,15 +48,11 @@ enum RetainedCropLayerOperations {
                         masks[layer.id] = mask
                     }
                 }
-                let inputs = layers.compactMap { layer -> CanvasLayerCompositeInput? in
-                    guard let texture = textures[layer.id] else { return nil }
-                    return .init(texture: texture,
-                        opacity: layer.isVisible ? document.effectiveLayerOpacity(layer.id) : 0,
-                        blendMode: layer.blendMode,
-                        clipMaskTexture: layer.clipTargetLayerID.flatMap { textures[$0] },
-                        clipLayerMaskTexture: layer.clipTargetLayerID.flatMap { masks[$0] },
-                        layerMaskTexture: masks[layer.id], curveAdjustmentLUTs: layer.adjustment?.curveLUTs)
-                }
+                let inputs = try CanvasCompositeInputPlan.make(
+                    document: document, orderedLayers: layers,
+                    textureForLayer: { textures[$0] }, enabledMaskTextureForLayer: { masks[$0] }
+                ).inputs
+                guard !inputs.isEmpty else { continue }
                 guard let output = textures[target] else { throw CocoaError(.fileWriteUnknown) }
                 try merger.mergeVisible(layers: inputs, into: output)
                 let pixels = try serializer.snapshot(texture: output)

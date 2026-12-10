@@ -7,6 +7,94 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct WorkspaceTransactionRegressionTests {
+    @Test
+    func selectionMovesAreUndoableAndAnOffCanvasMoveClearsTheSelection() async throws {
+        let h = try TransactionHarness()
+        defer { h.cleanUp() }
+        let model = h.viewModel
+        h.makeRectangleSelection()
+        try await h.waitUntil { model.workspace.selection.committedShape?.maskData != nil }
+        let original = try #require(model.workspace.selection.committedShape)
+        let contentID = h.bootstrap.historyController.currentContentStateID
+        let start = CanvasPoint(x: 20, y: 20)
+
+        guard case .beginMoving = model.handleSelectionMouseDown(at: start, modifiers: []) else {
+            Issue.record("Expected selection drag to start")
+            return
+        }
+        let historyBefore = h.bootstrap.historyController.currentStateID
+        model.moveSelectionPreview(by: 0.25, deltaY: 0)
+        model.commitSelectionMove()
+        #expect(h.bootstrap.historyController.currentStateID == historyBefore)
+        #expect(model.workspace.selection.committedShape == original)
+
+        guard case .beginMoving = model.handleSelectionMouseDown(at: start, modifiers: []) else {
+            Issue.record("Expected selection drag to start")
+            return
+        }
+        model.moveSelectionPreview(by: 4, deltaY: 0)
+        model.commitSelectionMove()
+        let moved = original.translatedBy(x: 4, y: 0)
+        #expect(model.workspace.selection.committedShape == moved)
+        model.undo()
+        try await h.waitUntil { !model.isHistoryNavigating }
+        #expect(model.workspace.selection.committedShape == original)
+        model.redo()
+        try await h.waitUntil { !model.isHistoryNavigating }
+        #expect(model.workspace.selection.committedShape == moved)
+
+        guard case .beginMoving = model.handleSelectionMouseDown(at: start, modifiers: []) else {
+            Issue.record("Expected selection drag to start")
+            return
+        }
+        model.moveSelectionPreview(by: 64, deltaY: 0)
+        model.commitSelectionMove()
+        #expect(model.workspace.selection.committedShape == nil)
+        model.undo()
+        try await h.waitUntil { !model.isHistoryNavigating }
+        #expect(model.workspace.selection.committedShape == moved)
+        #expect(h.bootstrap.historyController.currentContentStateID == contentID)
+    }
+
+    @Test
+    func failedSelectionCheckpointPreservesTheSelectionAcrossAllAndAsyncEdits() async throws {
+        let h = try TransactionHarness()
+        defer { h.cleanUp() }
+        let model = h.viewModel
+        h.makeRectangleSelection()
+        try await h.waitUntil { model.workspace.selection.committedShape?.maskData != nil }
+        let original = try #require(model.workspace.selection.committedShape)
+        let history = h.bootstrap.historyController.currentStateID
+
+        h.bootstrap.historyController.debugPreventsCheckpointCapture = true
+        defer { h.bootstrap.historyController.debugPreventsCheckpointCapture = false }
+
+        model.selectAllCanvas()
+        #expect(model.status?.kind == .error)
+        #expect(model.workspace.selection.committedShape == original)
+
+        model.expandSelection(radiusPixels: 3)
+        try await h.waitUntil { !model.isRefiningSelection }
+        #expect(model.status?.kind == .error)
+        #expect(model.workspace.selection.committedShape == original)
+
+        model.selectTool(.lassoSelection)
+        let start = CanvasPoint(x: 36, y: 12)
+        guard case .beginDrawing = model.handleSelectionMouseDown(at: start, modifiers: [.shift]) else {
+            Issue.record("Expected modified lasso to start")
+            return
+        }
+        model.updateSelection(to: .init(x: 50, y: 12), modifiers: [.shift])
+        model.updateSelection(to: .init(x: 50, y: 33), modifiers: [.shift])
+        model.updateSelection(to: .init(x: 36, y: 33), modifiers: [.shift])
+        model.commitSelection(at: start, modifiers: [.shift])
+        try await h.waitUntil { model.selectionOverlayProxy.inProgressShape == nil }
+        #expect(model.status?.kind == .error)
+        #expect(model.workspace.selection.committedShape == original)
+        #expect(model.selectionOverlayProxy.displayShape == original)
+        #expect(h.bootstrap.historyController.currentStateID == history)
+    }
+
     @Test(arguments: ["allocation", "commands", "history"])
     func layerPreparationFailurePreservesPixelsTopologyHistoryAndDirtyState(failure: String) throws {
         for operation in ["add", "mask", "import"] {

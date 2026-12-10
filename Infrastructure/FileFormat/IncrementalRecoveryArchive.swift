@@ -154,8 +154,31 @@ enum IncrementalRecoveryArchive {
         _ = try inspect(at: url, limits: limits)
     }
 
-    static func inspect(at url: URL, limits: ProjectArchiveReadLimits) throws -> ProjectOpenInspection {
+    static func inspect(at url: URL, limits: ProjectArchiveReadLimits,
+                        verifyTileFiles: Bool = false) throws -> ProjectOpenInspection {
         let manifest = try manifest(at: url, limits: limits)
+        let inspection = try inspect(at: url, manifest: manifest, limits: limits)
+        guard verifyTileFiles else { return inspection }
+        let directory = url.appendingPathComponent("tiles")
+        let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true else { throw CocoaError(.fileReadCorruptFile) }
+
+        // Inspection checks each distinct file's metadata. Pixel reads still verify its checksum.
+        var storedSizes: [String: Int] = [:]
+        for resource in manifest.resources {
+            for tile in resource.tiles {
+                let filename = tile.filename
+                let size = try storedSizes[filename] ?? regularFileSize(
+                    directory.appendingPathComponent(filename), maximumBytes: limits.maximumStoredAssetBytes)
+                guard size == tile.storedBytes else { throw CocoaError(.fileReadCorruptFile) }
+                storedSizes[filename] = size
+            }
+        }
+        return inspection
+    }
+
+    private static func inspect(at url: URL, manifest: IncrementalRecoveryManifest,
+                                limits: ProjectArchiveReadLimits) throws -> ProjectOpenInspection {
         let metadata = try ProjectArchiveV2Reader(limits: limits).inspect(from: url.appendingPathComponent("metadata"))
         let doc = metadata.workspace.document
         var expected = Set(doc.paintLayers.map { LayerResourceKey(layerID: $0.id, kind: .content) })
@@ -175,8 +198,8 @@ enum IncrementalRecoveryArchive {
     static func read(at url: URL, limits: ProjectArchiveReadLimits, context: ProjectReadContext? = nil,
                      consumeLayer: ((LayerHistorySnapshot, CanvasSize) throws -> Void)? = nil) throws -> ProjectArchivePayload {
         try context?.check()
-        _ = try inspect(at: url, limits: limits)
         let manifest = try manifest(at: url, limits: limits)
+        _ = try inspect(at: url, manifest: manifest, limits: limits)
         var payload = try ProjectArchiveV2Reader(limits: limits, context: context).read(from: url.appendingPathComponent("metadata"))
         payload.package.layerSnapshots = try manifest.resources.enumerated().map { index, resource in
             try context?.check()
@@ -216,9 +239,14 @@ enum IncrementalRecoveryArchive {
     }
 
     private static func readRegularFile(_ url: URL, maximumBytes: Int) throws -> Data {
+        _ = try regularFileSize(url, maximumBytes: maximumBytes)
+        return try Data(contentsOf: url, options: [.mappedIfSafe])
+    }
+
+    private static func regularFileSize(_ url: URL, maximumBytes: Int) throws -> Int {
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true,
               let count = values.fileSize, count >= 0, count <= maximumBytes else { throw CocoaError(.fileReadCorruptFile) }
-        return try Data(contentsOf: url, options: [.mappedIfSafe])
+        return count
     }
 }

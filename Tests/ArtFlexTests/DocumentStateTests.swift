@@ -193,4 +193,52 @@ struct DocumentStateTests {
         #expect(document.layer(upper.id)?.clipTargetLayerID == lowerID)
         #expect(document.layer(upper.id)?.parentID == group.id)
     }
+
+    @Test
+    func reorderingClearsClippingWhenItsBaseMovesAboveIt() {
+        var document = ArtDocument.stageOneDefault()
+        let baseID = document.activeLayerID
+        let clippedID = document.addLayer(named: "Clipped").id
+        let unrelatedID = document.addLayer(named: "Unrelated").id
+        let didClip = document.toggleLayerClipping(clippedID)
+        #expect(didClip)
+
+        let movedUnrelated = document.moveLayer(unrelatedID, toDisplayInsertionIndex: document.layers.count)
+        #expect(movedUnrelated)
+        #expect(document.layer(clippedID)?.clipTargetLayerID == baseID)
+
+        document.setActiveLayer(clippedID)
+        let movedClipped = document.moveActiveLayerDown()
+        #expect(movedClipped)
+        #expect(document.layer(clippedID)?.clipTargetLayerID == nil)
+
+        let reordered = document
+        document.normalizeLayerHierarchy()
+        #expect(document == reordered)
+    }
+
+    @Test
+    func groupingPreservesClippingOnlyWhileBothLayersRemainTogether() {
+        var document = ArtDocument.stageOneDefault()
+        let baseID = document.activeLayerID
+        let clippedID = document.addLayer(named: "Clipped").id
+        let didClip = document.toggleLayerClipping(clippedID)
+        #expect(didClip)
+
+        let groupID = document.addGroup(containing: [baseID, clippedID]).id
+        #expect(document.layer(clippedID)?.clipTargetLayerID == baseID)
+
+        var ungrouped = document
+        let removedGroup = ungrouped.removeGroupKeepingChildren(groupID)
+        #expect(removedGroup)
+        #expect(ungrouped.layer(clippedID)?.clipTargetLayerID == baseID)
+
+        let separatedBase = document.setParent([baseID], groupID: nil)
+        #expect(separatedBase)
+        #expect(document.layer(clippedID)?.clipTargetLayerID == nil)
+
+        let regrouped = ungrouped.addGroup(containing: [clippedID]).id
+        #expect(ungrouped.layer(clippedID)?.parentID == regrouped)
+        #expect(ungrouped.layer(clippedID)?.clipTargetLayerID == nil)
+    }
 }
