@@ -109,6 +109,17 @@ final class RasterExporter: Sendable {
             height: outputDimensions.height,
             background: options.background
         )
+        // vImage can unassociate linear half-floats and encode sRGB in one native pass.
+        // The usual project preview has already been reduced to its final size on the GPU.
+        if snapshot.encoding == .premultipliedRGBA16FloatLinear, options.background == .transparent,
+           options.resolvedBitDepth == .eight, options.resolvedColorProfile == .sRGB,
+           sourceBounds.width == outputDimensions.width, sourceBounds.height == outputDimensions.height {
+            let bytes = try straightRGBA8(fromLinearHalf: snapshot, bounds: sourceBounds)
+            let encoded = try encodeImage(pixelBytes: bytes, bitmapInfo: .init(rawValue: CGImageAlphaInfo.last.rawValue),
+                                         width: sourceBounds.width, height: sourceBounds.height, options: options)
+            return RasterExportResult(encodedData: encoded, pixelWidth: sourceBounds.width,
+                                      pixelHeight: sourceBounds.height, sourceBounds: sourceBounds)
+        }
         if snapshot.encoding != .premultipliedBGRA8SRGB || options.resolvedBitDepth == .sixteen || options.resolvedColorProfile != .sRGB {
             return try HighPrecisionRasterExporter.encode(snapshot: snapshot, sourceBounds: sourceBounds,
                 width: outputDimensions.width, height: outputDimensions.height, options: options,
@@ -537,6 +548,28 @@ final class RasterExporter: Sendable {
         }
     }
 
+    private func straightRGBA8(fromLinearHalf snapshot: LayerTextureSnapshot, bounds: RasterExportPixelBounds) throws -> Data {
+        guard let sourceSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB),
+              let outputSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let sourceFormat = vImage_CGImageFormat(bitsPerComponent: 16, bitsPerPixel: 64, colorSpace: sourceSpace,
+                bitmapInfo: [.floatComponents, .byteOrder16Little, .init(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)]),
+              let outputFormat = vImage_CGImageFormat(bitsPerComponent: 8, bitsPerPixel: 32, colorSpace: outputSpace,
+                bitmapInfo: .init(rawValue: CGImageAlphaInfo.last.rawValue)) else { throw RasterExportError.imageCreationFailed }
+        let converter = try vImageConverter.make(sourceFormat: sourceFormat, destinationFormat: outputFormat)
+        let outputStride = bounds.width * 4
+        var rgba = Data(count: outputStride * bounds.height)
+        try snapshot.pixelData.withUnsafeBytes { input in
+            try rgba.withUnsafeMutableBytes { output in
+                let offset = bounds.originY * snapshot.bytesPerRow + bounds.originX * 8
+                let source = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: input.baseAddress?.advanced(by: offset)),
+                    height: vImagePixelCount(bounds.height), width: vImagePixelCount(bounds.width), rowBytes: snapshot.bytesPerRow)
+                var destination = vImage_Buffer(data: output.baseAddress, height: source.height, width: source.width, rowBytes: outputStride)
+                try converter.convert(source: source, destination: &destination)
+            }
+        }
+        return rgba
+    }
+
     private func encodeImage(
         bgraBytes: Data,
         width: Int,
@@ -554,9 +587,13 @@ final class RasterExporter: Sendable {
                 CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue)
             )
         }
+        return try encodeImage(pixelBytes: encodedPixelBytes, bitmapInfo: bitmapInfo, width: width, height: height, options: options)
+    }
+
+    private func encodeImage(pixelBytes: Data, bitmapInfo: CGBitmapInfo, width: Int, height: Int, options: RasterExportOptions) throws -> Data {
         guard
             let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-            let provider = CGDataProvider(data: encodedPixelBytes as CFData)
+            let provider = CGDataProvider(data: pixelBytes as CFData)
         else {
             throw RasterExportError.imageCreationFailed
         }

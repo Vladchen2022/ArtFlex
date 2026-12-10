@@ -48,28 +48,60 @@ enum CanvasPixelCodec {
         }
     }
 
+    // The source and table are immutable. Each synchronous worker owns a disjoint output row.
+    private struct ConversionBuffers: @unchecked Sendable {
+        let source: UnsafePointer<UInt8>
+        let destination: UnsafeMutablePointer<UInt8>
+        let table: UnsafePointer<UInt8>
+    }
+
+    private static let straightChannelLookup: [UInt8] = {
+        var table = [UInt8](repeating: 0, count: 256 * 256)
+        for channel in 0..<256 {
+            table[(255 << 8) | channel] = UInt8(channel)
+            let linear = LinearPremultipliedColor.linearChannel(forSRGBByte: UInt8(channel))
+            for alpha in 1..<255 {
+                let straight = linear * 255 / Float(alpha)
+                let encoded = LinearPremultipliedColor.linearChannelToSRGB(straight)
+                table[(alpha << 8) | channel] = UInt8(clamping: Int((encoded * 255).rounded()))
+            }
+        }
+        return table
+    }()
+
     /// PNG, TIFF and the system clipboard use straight sRGB at this boundary.
     static func straightRGBA8(fromCanvasBGRA source: Data, width: Int, height: Int, bytesPerRow: Int) throws -> Data {
         guard width > 0, height > 0, width <= Int.max / 4, bytesPerRow >= width * 4,
               height <= Int.max / bytesPerRow, source.count >= height * bytesPerRow else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        var result = Data(count: width * height * 4)
-        source.withUnsafeBytes { (input: UnsafeRawBufferPointer) in
-            result.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) in
-                for y in 0..<height {
-                    for x in 0..<width {
-                        let src = y * bytesPerRow + x * 4
-                        let dst = (y * width + x) * 4
-                        let alpha = input[src + 3]
-                        guard alpha > 0 else { continue }
-                        output[dst + 3] = alpha
-                        for channel in 0..<3 {
-                            let encoded = input[src + 2 - channel]
-                            if alpha == 255 { output[dst + channel] = encoded; continue }
-                            let straight = LinearPremultipliedColor.linearChannel(forSRGBByte: encoded) * 255 / Float(alpha)
-                            output[dst + channel] = UInt8(clamping: Int((LinearPremultipliedColor.linearChannelToSRGB(straight) * 255).rounded()))
+        let outputStride = width * 4
+        var result = Data(count: outputStride * height)
+        straightChannelLookup.withUnsafeBufferPointer { table in
+            source.withUnsafeBytes { (input: UnsafeRawBufferPointer) in
+                result.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) in
+                    guard let lookup = table.baseAddress,
+                          let src = input.bindMemory(to: UInt8.self).baseAddress,
+                          let dst = output.bindMemory(to: UInt8.self).baseAddress else { return }
+                    let buffers = ConversionBuffers(source: src, destination: dst, table: lookup)
+                    let processRow: @Sendable (Int) -> Void = { row in
+                        var pixel = buffers.source.advanced(by: row * bytesPerRow)
+                        var target = buffers.destination.advanced(by: row * outputStride)
+                        for _ in 0..<width {
+                            let alpha = pixel[3]
+                            let lookup = buffers.table.advanced(by: Int(alpha) << 8)
+                            target[0] = lookup[Int(pixel[2])]
+                            target[1] = lookup[Int(pixel[1])]
+                            target[2] = lookup[Int(pixel[0])]
+                            target[3] = alpha
+                            pixel = pixel.advanced(by: 4)
+                            target = target.advanced(by: 4)
                         }
+                    }
+                    if height > 1, width * height >= 512 * 512 {
+                        DispatchQueue.concurrentPerform(iterations: height, execute: processRow)
+                    } else {
+                        for row in 0..<height { processRow(row) }
                     }
                 }
             }

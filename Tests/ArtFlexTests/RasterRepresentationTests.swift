@@ -22,6 +22,26 @@ struct RasterRepresentationTests {
         #expect(try pixel(from: thumbnail) == pixel(from: expected.encodedData))
     }
 
+    @Test(arguments: [Float(0), 0.02, 0.25, 0.89, 1])
+    func nativeHalfFloatPNGMatchesReferenceAcrossAlphaAndPaddedCrop(alpha: Float) throws {
+        var data = Data(repeating: 0, count: 64)
+        data.withUnsafeMutableBytes { bytes in
+            CanvasPixelCodec.write(.init(red: 0.19 * alpha, green: 0.54 * alpha, blue: 0.05 * alpha, alpha: alpha),
+                                   into: bytes, offset: 40, encoding: .premultipliedRGBA16FloatLinear)
+        }
+        let snapshot = LayerTextureSnapshot(width: 3, height: 2, bytesPerRow: 32, pixelData: data,
+                                           encoding: .premultipliedRGBA16FloatLinear)
+        let bounds = RasterExportPixelBounds(originX: 1, originY: 1, width: 1, height: 1)
+        let options = RasterExportOptions(background: .transparent)
+        let expected = try HighPrecisionRasterExporter.encode(snapshot: snapshot, sourceBounds: bounds, width: 1, height: 1,
+                                                               options: options, maximumWorkingSetBytes: 16 * 1024 * 1024)
+        let actual = try RasterExporter().encode(snapshot: snapshot, options: options, sourceBounds: bounds)
+        let a = try pixel(from: actual.encodedData)
+        let b = try pixel(from: expected.encodedData)
+        #expect(a[3] == b[3])
+        #expect(zip(a, b).allSatisfy { abs(Int($0.0) - Int($0.1)) <= 1 })
+    }
+
     @Test func extremelyNarrowThumbnailKeepsOnePixelInTheShortDimension() throws {
         let snapshot = LayerTextureSnapshot(width: 1, height: 128, bytesPerRow: 4, pixelData: Data(repeating: 255, count: 512))
         let png = try ProjectThumbnailEncoder().encodePNG(from: snapshot, maximumDimension: 8)

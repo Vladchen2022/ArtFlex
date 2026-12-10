@@ -1,7 +1,38 @@
+import Foundation
 import Testing
 @testable import ArtFlex
 
 struct ColorStandardTests {
+    @Test(arguments: [1, 4])
+    func straightRGBA8MatchesScalarColorForEveryAlphaAndChannel(repetitions: Int) throws {
+        let width = 256 * repetitions, height = 256, rowBytes = width * 4 + 7
+        var source = Data(repeating: 173, count: rowBytes * height)
+        var expected = Data(count: width * height * 4)
+        source.withUnsafeMutableBytes { (src: UnsafeMutableRawBufferPointer) in
+            expected.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
+                for y in 0..<height {
+                    let alpha = UInt8(y)
+                    func straight(_ channel: UInt8) -> UInt8 {
+                        if alpha == 0 { return 0 }
+                        if alpha == 255 { return channel }
+                        let linear = LinearPremultipliedColor.srgbChannelToLinear(Float(channel) / 255)
+                        let encoded = LinearPremultipliedColor.linearChannelToSRGB(linear * 255 / Float(alpha))
+                        return UInt8(clamping: Int((encoded * 255).rounded()))
+                    }
+                    for x in 0..<width {
+                        let i = y * rowBytes + x * 4, j = (y * width + x) * 4
+                        let b = UInt8(truncatingIfNeeded: x), g = b &+ 73, r = 255 - b
+                        src[i] = b; src[i + 1] = g; src[i + 2] = r; src[i + 3] = alpha
+                        dst[j] = straight(r); dst[j + 1] = straight(g); dst[j + 2] = straight(b); dst[j + 3] = alpha
+                    }
+                }
+            }
+        }
+        let actual = try CanvasPixelCodec.straightRGBA8(fromCanvasBGRA: source, width: width,
+                                                       height: height, bytesPerRow: rowBytes)
+        #expect(actual == expected)
+    }
+
     @Test
     func stageOneColorStandardMatchesSpec() {
         let standard = ArtColorStandard.stageOneDefault
