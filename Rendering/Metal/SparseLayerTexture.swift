@@ -192,11 +192,19 @@ final class SparseLayerTexture {
         // A single zero tile initializes newly mapped memory; never read uninitialized heap bytes.
         let bytesPerPixel = format == .rgba16Float ? 8 : 4
         let rowBytes = tileSize.width * bytesPerPixel
-        guard let zero = metal.device.makeBuffer(length: rowBytes * tileSize.height, options: .storageModeShared),
-              let blit = command.makeBlitCommandEncoder() else {
+        let zero: MTLBuffer?
+        if source == nil || !tiles.isSubset(of: copyTiles) {
+            guard let buffer = metal.device.makeBuffer(length: rowBytes * tileSize.height, options: .storageModeShared) else {
+                throw CanvasResourceError(message: "无法初始化稀疏图层")
+            }
+            memset(buffer.contents(), 0, buffer.length)
+            zero = buffer
+        } else {
+            zero = nil
+        }
+        guard let blit = command.makeBlitCommandEncoder() else {
             throw CanvasResourceError(message: "无法初始化稀疏图层")
         }
-        memset(zero.contents(), 0, zero.length)
         for region in regions(for: tiles) {
             let coordinate = TileCoordinate(x: region.originX / tileSize.width, y: region.originY / tileSize.height)
             let origin = MTLOrigin(x: region.originX, y: region.originY, z: 0)
@@ -205,7 +213,7 @@ final class SparseLayerTexture {
                 blit.copy(from: source, sourceSlice: 0, sourceLevel: 0, sourceOrigin: origin,
                           sourceSize: copySize, to: target, destinationSlice: 0, destinationLevel: 0,
                           destinationOrigin: origin)
-            } else {
+            } else if let zero {
                 blit.copy(from: zero, sourceOffset: 0, sourceBytesPerRow: rowBytes,
                           sourceBytesPerImage: zero.length, sourceSize: copySize, to: target,
                           destinationSlice: 0, destinationLevel: 0, destinationOrigin: origin)

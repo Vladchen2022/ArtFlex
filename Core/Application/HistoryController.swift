@@ -1059,15 +1059,25 @@ final class HistoryController {
         var staged = [StageOneLayerSurfaceStore.StagedPixelEdit?](repeating: nil, count: targets.count)
         var textures = [MTLTexture?](repeating: nil, count: targets.count)
         var denseIndices: [Int] = []
+        var preparation: MTLCommandBuffer?
         for (index, target) in targets.enumerated() {
             let snapshot = target.layerSnapshot
             if snapshot.resourceKind == .content,
                target.texture.width * target.texture.height >= 1024 * 1024,
                snapshot.texture.width * snapshot.texture.height < target.texture.width * target.texture.height / 4,
                let surfaceID = layerSurfaceStore.surfaceID(for: snapshot.layerID) {
-                let edit = try layerSurfaceStore.preparePixelEdit(for: surfaceID,
-                    region: PixelRegion(originX: snapshot.originX, originY: snapshot.originY,
-                        width: snapshot.texture.width, height: snapshot.texture.height))
+                let region = PixelRegion(originX: snapshot.originX, originY: snapshot.originY,
+                                         width: snapshot.texture.width, height: snapshot.texture.height)
+                let edit: StageOneLayerSurfaceStore.StagedPixelEdit
+                if target.texture.heap?.type == .sparse {
+                    guard let command = preparation ?? metalContext.commandQueue.makeCommandBuffer() else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    preparation = command
+                    edit = try layerSurfaceStore.preparePixelEdit(for: surfaceID, region: region, commandBuffer: command)
+                } else {
+                    edit = try layerSurfaceStore.preparePixelEdit(for: surfaceID, region: region)
+                }
                 staged[index] = edit
                 textures[index] = edit.texture
             } else { denseIndices.append(index) }
@@ -1082,7 +1092,7 @@ final class HistoryController {
         try serializer.restoreBatch(zip(targets, replacements).map { target, replacement in
             (snapshot: target.layerSnapshot.texture, texture: replacement,
              destinationX: target.layerSnapshot.originX, destinationY: target.layerSnapshot.originY)
-        })
+        }, following: preparation)
         // Validate all resources before publishing any; allocation/GPU failures leave live pixels intact.
         guard staged.compactMap({ $0 }).allSatisfy(layerSurfaceStore.canPublish) else {
             throw HistoryControllerError.dirtyRestoreTopologyMismatch

@@ -998,7 +998,8 @@ final class LayerTextureSerializer {
     }
 
     func restoreBatch(
-        _ items: [(snapshot: LayerTextureSnapshot, texture: MTLTexture, destinationX: Int, destinationY: Int)]
+        _ items: [(snapshot: LayerTextureSnapshot, texture: MTLTexture, destinationX: Int, destinationY: Int)],
+        following preparation: MTLCommandBuffer? = nil
     ) throws {
         guard !items.isEmpty else { return }
         // Validate and normalize before creating a command encoder. Never reinterpret 8-bit
@@ -1015,6 +1016,11 @@ final class LayerTextureSerializer {
                 pixelFormat: $0.texture.pixelFormat
             )
         }) {
+            if let preparation {
+                preparation.commit()
+                preparation.waitUntilCompleted()
+                try validateRestoreCompletion(preparation)
+            }
             for item in items {
                 try restore(
                     snapshot: item.snapshot,
@@ -1034,7 +1040,7 @@ final class LayerTextureSerializer {
             }
         }
 
-        guard let commandBuffer = metalContext.commandQueue.makeCommandBuffer(),
+        guard let commandBuffer = preparation ?? metalContext.commandQueue.makeCommandBuffer(),
               let blitEncoder = commandBuffer.makeBlitCommandEncoder()
         else {
             throw CocoaError(.fileReadCorruptFile)
