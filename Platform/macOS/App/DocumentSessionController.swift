@@ -199,7 +199,12 @@ final class DocumentSessionController: ObservableObject {
                             return
                         }
                         guard self.sessions.count == versions.count,
-                              self.sessions.allSatisfy({ versions[$0.id] == $0.model.branchDocumentVersion }) else {
+                              self.sessions.allSatisfy({ session in
+                                  let model = session.model
+                                  return versions[session.id] == model.branchDocumentVersion
+                                      && !model.hasPendingBrushEdits
+                                      && model.documentPersistenceBlockReason(action: "关闭") == nil
+                              }) else {
                             self.active.presentWorkspaceStatus(kind: .info, message: "确认关闭后有画稿发生了变化，请检查画稿后再关闭")
                             self.finishCloseAll(false)
                             return

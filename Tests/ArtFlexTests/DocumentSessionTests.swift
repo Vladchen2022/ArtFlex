@@ -301,6 +301,29 @@ struct DocumentSessionTests {
         #expect(model.hasUnsavedChanges)
     }
 
+    @Test func quitKeepsLiveStrokeStartedWhileWaitingForSharedLibraryWrites() async throws {
+        let (documents, root) = try make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = documents.active
+        var allowed: Bool?
+        documents.confirmCloseAll { allowed = $0 }
+        #expect(allowed == nil)
+        let version = model.branchDocumentVersion
+        model.beginStrokeIfNeeded()
+        model.applyStroke(samples: [
+            .init(location: .init(x: 4, y: 4), pressure: 1),
+            .init(location: .init(x: 10, y: 10), pressure: 1)
+        ])
+        #expect(model.hasPendingBrushEdits)
+        #expect(model.branchDocumentVersion == version)
+
+        for _ in 0..<100 where allowed == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(allowed == false)
+        #expect(model.isSessionActive)
+        #expect(model.hasPendingBrushEdits)
+        model.endStroke()
+    }
+
     @Test func smallerDestinationRetainsOutsidePixelsAndLargerRestoresThem() throws {
         var state = WorkspaceState.stageOneDefault
         state.document.canvasSize = .init(width: 32, height: 16)
