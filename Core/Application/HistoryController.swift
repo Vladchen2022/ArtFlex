@@ -375,6 +375,22 @@ final class HistoryController {
         )
     }
 
+    /// A preview can outlive storage-pressure pruning. Resolve its exact state in
+    /// today's stacks instead of reusing the UI row it occupied when opened.
+    func navigationPlan(toStateID id: UUID) -> VisibleHistoryNavigationPlan? {
+        let target: Int
+        if id == currentStateID {
+            target = undoStack.count
+        } else if let index = undoStack.firstIndex(where: { $0.metadata.stateID == id }) {
+            target = index
+        } else if let index = redoStack.firstIndex(where: { $0.metadata.stateID == id }) {
+            target = undoStack.count + redoStack.count - index
+        } else {
+            return nil
+        }
+        return visibleTimeline.navigationPlan(toAppliedEntryCount: target)
+    }
+
     func captureCheckpoint(
         workspaceOverride: WorkspaceState? = nil,
         captureMode: HistoryCaptureMode = .full,
@@ -761,14 +777,9 @@ final class HistoryController {
             guard snapshotLayerIDs.contains(snapshot.layerID) else { return nil }
             let key = "\(snapshot.layerID.rawValue.uuidString):\(snapshot.resourceKind.rawValue)"
             guard requiredKeys.contains(key), snapshotsByKey[key] == nil else { return nil }
-            let minimumBytesPerRow = snapshot.texture.width * snapshot.texture.encoding.bytesPerPixel
-            guard snapshot.texture.width > 0,
-                  snapshot.texture.height > 0,
-                  snapshot.texture.bytesPerRow >= minimumBytesPerRow,
-                  snapshot.originX >= 0,
-                  snapshot.originY >= 0,
-                  snapshot.originX + snapshot.texture.width <= workspace.document.canvasSize.width,
-                  snapshot.originY + snapshot.texture.height <= workspace.document.canvasSize.height else {
+            guard snapshot.texture.hasValidPixelLayout, snapshot.originX >= 0, snapshot.originY >= 0,
+                  snapshot.originX <= workspace.document.canvasSize.width - snapshot.texture.width,
+                  snapshot.originY <= workspace.document.canvasSize.height - snapshot.texture.height else {
                 return nil
             }
             if requiresFullCanvasSnapshots,

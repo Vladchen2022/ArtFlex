@@ -64,7 +64,7 @@ struct ProjectPackage: Codable, Sendable, Equatable {
         generator = try container.decode(GeneratorSettings.self, forKey: .generator)
         viewport = try container.decode(CanvasViewport.self, forKey: .viewport)
         selection = try container.decode(SelectionState.self, forKey: .selection)
-        tipImageAssets = try container.decodeIfPresent([BrushTipImageAsset].self, forKey: .tipImageAssets) ?? []
+        tipImageAssets = try container.decodeBrushTipAssets(forKey: .tipImageAssets)
         layerSnapshots = try container.decode([LayerHistorySnapshot].self, forKey: .layerSnapshots)
     }
 

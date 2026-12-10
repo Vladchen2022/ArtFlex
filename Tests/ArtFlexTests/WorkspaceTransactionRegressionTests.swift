@@ -7,6 +7,126 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct WorkspaceTransactionRegressionTests {
+    @Test func copyingFeatheredPixelsPreservesColorAndLeavesSharedTextureUntouched() throws {
+        let h = try TransactionHarness()
+        defer { h.cleanUp() }
+        try h.paintFixturePatch()
+        h.viewModel.duplicateActiveLayer()
+        let source = try h.texture()
+        let cursor = h.contentCursor
+        let bounds = CanvasRect(origin: .init(x: 16, y: 16), size: .init(x: 1, y: 1))
+        h.viewModel.debugSetCommittedSelectionShapeForTests(.init(kind: .mask, bounds: bounds, pathPoints: [],
+            maskData: .init(canvasWidth: 64, canvasHeight: 64, patch: .init(originX: 16, originY: 16,
+                width: 1, height: 1, alphaBytes: Data([128])))))
+        let expected = try h.snapshot().linearPixel(x: 16, y: 16).applyingOpacity(128 / 255)
+        h.viewModel.copyPixels()
+        let copied = try #require(h.bootstrap.pixelClipboardController.localPayload).snapshot.linearPixel(x: 0, y: 0)
+        #expect(abs(copied.red - expected.red) < 0.005)
+        #expect(abs(copied.green - expected.green) < 0.005)
+        #expect(abs(copied.blue - expected.blue) < 0.005)
+        #expect(abs(copied.alpha - expected.alpha) < 0.005)
+        #expect(try h.texture() === source)
+        #expect(h.contentCursor == cursor)
+    }
+
+    @Test(arguments: [false, true]) func failedCutPreservesClipboardAndLayer(withSelection: Bool) throws {
+        let h = try TransactionHarness()
+        defer { h.cleanUp() }
+        try h.paintFixturePatch()
+        if withSelection { h.viewModel.selectAllCanvas() }
+        let pixels = try h.snapshot()
+        let cursor = h.contentCursor
+        let board = h.clipboard
+        let previousPayload = h.bootstrap.pixelClipboardController.localPayload
+        let previousCount = board.changeCount
+        let history = h.bootstrap.historyController.currentStateID
+        h.bootstrap.historyController.debugPreventsCheckpointCapture = true
+        h.viewModel.cutPixels()
+        #expect(h.viewModel.status?.kind == .error)
+        #expect(try h.snapshot() == pixels)
+        #expect(h.contentCursor == cursor)
+        #expect(h.bootstrap.historyController.currentStateID == history)
+        #expect(h.bootstrap.pixelClipboardController.localPayload == previousPayload)
+        #expect(board.changeCount == previousCount)
+    }
+
+    @Test func cuttingEntireAlphaLockedLayerPreservesItsAlpha() throws {
+        let h = try TransactionHarness()
+        defer { h.cleanUp() }
+        try h.paintFixturePatch()
+        h.viewModel.toggleLayerTransparentPixelLock(h.layerID)
+        let pixels = try h.snapshot()
+        h.viewModel.cutPixels()
+        #expect(try h.snapshot().linearPixel(x: 16, y: 16).alpha == 1)
+        h.viewModel.undo()
+        #expect(try h.snapshot() == pixels)
+    }
+
+    @Test func failedMaskInversionPreservesPixelsRedoAndJournal() throws {
+        let h = try TransactionHarness()
+        defer { h.cleanUp() }
+        h.viewModel.addMaskToActiveLayer(revealsAll: true)
+        h.viewModel.toggleActiveLayerMaskEnabled()
+        h.viewModel.undo()
+        let mask = try #require(h.bootstrap.layerSurfaceStore.readMaskTexture(for: h.layerID))
+        let pixels = try h.bootstrap.textureSerializer.snapshot(texture: mask)
+        let history = h.bootstrap.historyController.visibleTimeline
+        let key = LayerResourceKey(layerID: h.layerID, kind: .mask)
+        let cursor = h.bootstrap.layerSurfaceStore.changeJournal(for: key).cursor
+        h.bootstrap.textureSerializer.debugRejectsRestoreCompletion = true
+        h.viewModel.invertActiveLayerMask()
+        #expect(h.viewModel.status?.kind == .error)
+        #expect(h.bootstrap.layerSurfaceStore.readMaskTexture(for: h.layerID) === mask)
+        #expect(try h.bootstrap.textureSerializer.snapshot(texture: mask) == pixels)
+        #expect(h.bootstrap.layerSurfaceStore.changeJournal(for: key).cursor == cursor)
+        #expect(h.bootstrap.historyController.visibleTimeline == history)
+        #expect(h.viewModel.canRedo)
+        h.bootstrap.textureSerializer.debugRejectsRestoreCompletion = false
+        h.viewModel.invertActiveLayerMask()
+        let inverted = try #require(h.bootstrap.layerSurfaceStore.readMaskTexture(for: h.layerID))
+        #expect(try h.bootstrap.textureSerializer.snapshot(texture: inverted).pixelData.allSatisfy { $0 == 0 })
+        h.viewModel.undo()
+        let restored = try #require(h.bootstrap.layerSurfaceStore.readMaskTexture(for: h.layerID))
+        #expect(try h.bootstrap.textureSerializer.snapshot(texture: restored) == pixels)
+    }
+
+    @Test(arguments: [false, true]) func switchingLayersDuringTransformKeepsItsOriginalTarget(rejects: Bool) async throws {
+        let h = try TransactionHarness()
+        defer { h.cleanUp() }
+        try h.paintFixturePatch()
+        let source = h.layerID
+        let other = try #require(h.viewModel.workspace.document.paintLayers.first { $0.id != source }?.id)
+        let otherSurface = try #require(h.bootstrap.layerSurfaceStore.surfaceID(for: other))
+        func snapshot(_ id: LayerSurfaceID) throws -> LayerTextureSnapshot {
+            try h.bootstrap.textureSerializer.snapshot(texture: #require(h.bootstrap.layerSurfaceStore.readTexture(for: id)))
+        }
+        let otherBefore = try snapshot(otherSurface)
+        let sourceBefore = try h.snapshot()
+        let sourceSurface = try #require(h.bootstrap.layerSurfaceStore.surfaceID(for: source))
+        h.makeRectangleSelection()
+        h.viewModel.selectTool(.freeTransform)
+        h.viewModel.beginSelectionTransform(at: .init(x: 20, y: 20), mode: .move)
+        h.viewModel.updateSelectionTransform(to: .init(x: 32, y: 20))
+        h.viewModel.commitSelectionTransform(at: .init(x: 32, y: 20))
+        h.bootstrap.historyController.debugPreventsCheckpointCapture = rejects
+        h.viewModel.selectLayer(other)
+        #expect(h.layerID == source)
+        try await h.waitUntil { !h.viewModel.isApplyingTransformCommit }
+        #expect(try snapshot(otherSurface) == otherBefore)
+        if rejects {
+            #expect(h.layerID == source)
+            #expect(h.viewModel.isTransformingSelection)
+            #expect(try snapshot(sourceSurface) == sourceBefore)
+            h.bootstrap.historyController.debugPreventsCheckpointCapture = false
+            h.viewModel.selectLayer(other)
+            try await h.waitUntil { !h.viewModel.isApplyingTransformCommit }
+        }
+        #expect(h.layerID == other)
+        #expect(try snapshot(otherSurface) == otherBefore)
+        #expect(try snapshot(sourceSurface) != sourceBefore)
+        #expect(!h.viewModel.isTransformingSelection)
+    }
+
     @Test
     func selectionMovesAreUndoableAndAnOffCanvasMoveClearsTheSelection() async throws {
         let h = try TransactionHarness()
@@ -569,6 +689,7 @@ private struct TransactionHarness {
     let bootstrap: AppBootstrap
     let viewModel: WorkspaceViewModel
     let root: URL
+    let clipboard = NSPasteboard.withUniqueName()
 
     init() throws {
         _ = NSApplication.shared
@@ -579,6 +700,7 @@ private struct TransactionHarness {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         bootstrap = try AppBootstrap(workspaceStore: store, metalContext: metal,
             layerSurfaceStore: StageOneLayerSurfaceStore(),
+            pixelClipboardController: .init(pasteboard: clipboard),
             persistenceRecoveryRootURL: root.appendingPathComponent("Recovery"))
         viewModel = WorkspaceViewModel(bootstrap: bootstrap, installsZoomKeyboardMonitor: false)
     }
@@ -645,5 +767,8 @@ private struct TransactionHarness {
         try #require(!viewModel.hasUnsavedChanges)
     }
 
-    func cleanUp() { try? FileManager.default.removeItem(at: root) }
+    func cleanUp() {
+        clipboard.releaseGlobally()
+        try? FileManager.default.removeItem(at: root)
+    }
 }

@@ -93,7 +93,7 @@ struct ColorStandardTests {
                 )
                 let expected = UInt8(clamping: Int((expectedSRGB * 255).rounded()))
                 #expect(
-                    PNGExporter.debugFlattenedOpaqueChannel(
+                    OpaqueCanvasImage.debugFlattenedOpaqueChannel(
                         srgbPremultipliedByte: channelByte,
                         alphaByte: alphaByte
                     ) == expected

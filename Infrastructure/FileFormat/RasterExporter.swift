@@ -109,7 +109,7 @@ final class RasterExporter: Sendable {
             height: outputDimensions.height,
             background: options.background
         )
-        if snapshot.encoding == .premultipliedRGBA16FloatLinear || options.resolvedBitDepth == .sixteen || options.resolvedColorProfile != .sRGB {
+        if snapshot.encoding != .premultipliedBGRA8SRGB || options.resolvedBitDepth == .sixteen || options.resolvedColorProfile != .sRGB {
             return try HighPrecisionRasterExporter.encode(snapshot: snapshot, sourceBounds: sourceBounds,
                 width: outputDimensions.width, height: outputDimensions.height, options: options,
                 maximumWorkingSetBytes: limits.maximumWorkingSetBytes)
@@ -546,7 +546,7 @@ final class RasterExporter: Sendable {
         let encodedPixelBytes: Data
         let bitmapInfo: CGBitmapInfo
         if options.background == .transparent {
-            encodedPixelBytes = makeStraightRGBABytes(fromMetalBGRA: bgraBytes)
+            encodedPixelBytes = try CanvasPixelCodec.straightRGBA8(fromCanvasBGRA: bgraBytes, width: width, height: height, bytesPerRow: width * 4)
             bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
         } else {
             encodedPixelBytes = bgraBytes
@@ -603,51 +603,6 @@ final class RasterExporter: Sendable {
             throw RasterExportError.destinationFinalizeFailed
         }
         return output as Data
-    }
-
-    /// Metal sRGB render targets contain sRGB-encoded *linear-premultiplied* RGB.
-    /// PNG and TIFF alpha are unassociated, so conversion must happen in linear
-    /// space before handing bytes to ImageIO. Treating the Metal bytes as a
-    /// CoreGraphics premultiplied bitmap changes translucent colors.
-    private func makeStraightRGBABytes(fromMetalBGRA source: Data) -> Data {
-        var output = Data(count: source.count)
-        source.withUnsafeBytes { sourceBuffer in
-            output.withUnsafeMutableBytes { outputBuffer in
-                guard
-                    let input = sourceBuffer.bindMemory(to: UInt8.self).baseAddress,
-                    let destination = outputBuffer.bindMemory(to: UInt8.self).baseAddress
-                else {
-                    return
-                }
-                for offset in stride(from: 0, to: source.count, by: 4) {
-                    let alphaByte = input[offset + 3]
-                    let alpha = Float(alphaByte) / 255
-                    if alpha <= 0.0001 {
-                        destination[offset] = 0
-                        destination[offset + 1] = 0
-                        destination[offset + 2] = 0
-                        destination[offset + 3] = 0
-                        continue
-                    }
-
-                    func straightChannel(_ encodedPremultipliedByte: UInt8) -> UInt8 {
-                        let linearPremultiplied = LinearPremultipliedColor.srgbChannelToLinear(
-                            Float(encodedPremultipliedByte) / 255
-                        )
-                        let linearStraight = min(max(linearPremultiplied / alpha, 0), 1)
-                        return UInt8(clamping: Int(
-                            (LinearPremultipliedColor.linearChannelToSRGB(linearStraight) * 255).rounded()
-                        ))
-                    }
-
-                    destination[offset] = straightChannel(input[offset + 2])
-                    destination[offset + 1] = straightChannel(input[offset + 1])
-                    destination[offset + 2] = straightChannel(input[offset])
-                    destination[offset + 3] = alphaByte
-                }
-            }
-        }
-        return output
     }
 
     private func typeIdentifier(for format: RasterExportFormat) -> String {

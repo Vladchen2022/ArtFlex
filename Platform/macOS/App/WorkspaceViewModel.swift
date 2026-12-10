@@ -286,7 +286,7 @@ final class WorkspaceViewModel: ObservableObject {
     var hasUnsavedChanges: Bool {
         get { documentLifecycle.isDirty }
         set {
-            if newValue, (isHistoryNavigating || visibleHistoryPreviewOriginCount != nil), !isApplyingHistoryState { abandonHistoryPreviewForEditing() }
+            if newValue, (isHistoryNavigating || visibleHistoryPreviewOriginStateID != nil), !isApplyingHistoryState { abandonHistoryPreviewForEditing() }
             documentLifecycle.setDirty(newValue)
             if !newValue { rememberSavedHistoryPoint() }
         }
@@ -345,7 +345,7 @@ final class WorkspaceViewModel: ObservableObject {
         }
     }
 
-    private var visibleHistoryPreviewOriginCount: Int?
+    private var visibleHistoryPreviewOriginStateID: UUID?
     private var visibleHistoryPreviewOriginWasDirty = false
     private var visibleHistoryPreviewOriginSelection: SelectionState?
     @Published private(set) var hasRecoveryProject = false
@@ -849,11 +849,11 @@ final class WorkspaceViewModel: ObservableObject {
         if preparesInitialTextures {
             seedDefaultBackgroundLayerIfNeeded(for: state.document)
         }
-        bootstrap.timelapseRecorder.compositeTextureProvider = { [weak self] in
+        bootstrap.timelapseRecorder.captureComposite = { [weak self] in
             guard let self else {
                 throw CocoaError(.userCancelled)
             }
-            return try self.makeVisibleCompositeTexture(waitUntilCompleted: false, includesLiveBrushContent: true)
+            return try self.submitComposite(document: self.bootstrap.workspaceStore.state.document, includesLiveBrushContent: true)
         }
         bootstrap.timelapseRecorder.shouldDeferCapture = { [weak self] in
             guard let self else { return true }
@@ -1040,6 +1040,7 @@ final class WorkspaceViewModel: ObservableObject {
             }
             return
         }
+        if deferSwitchUntilTransformApplies(.tool(normalizedTool)) { return }
         if currentTool == .straightLine, straightLineState.phase == .pending {
             guard commitPendingStraightLine() else { return }
         } else if currentTool == .straightLine, straightLineState.phase != .idle {
@@ -1284,7 +1285,11 @@ final class WorkspaceViewModel: ObservableObject {
         if timelapseRecorder.isRecording {
             _ = flushBrushEditingBoundary(reason: "stopTimelapse")
             timelapseRecorder.stopRecording(suppressAutoStart: true)
-            showStatus(.init(kind: .info, message: timelapseRecorder.isBusy ? "已停止录制，正在保存最后画面" : "已停止录制"))
+            if let failure = timelapseRecorder.lastFailureMessage {
+                showStatus(.init(kind: .error, message: failure))
+            } else {
+                showStatus(.init(kind: .info, message: timelapseRecorder.isBusy ? "已停止录制，正在保存最后画面" : "已停止录制"))
+            }
             return
         }
 
@@ -1307,7 +1312,7 @@ final class WorkspaceViewModel: ObservableObject {
 
     func exportTimelapseVideo(fps: Int) {
         syncTimelapseDocumentContext()
-        guard timelapseRecorder.canExportVideo else {
+        guard timelapseRecorder.canExportVideo, let session = timelapseRecorder.currentSessionDirectory else {
             showStatus(.init(kind: .info, message: "当前没有可导出的视频帧"))
             return
         }
@@ -1317,6 +1322,10 @@ final class WorkspaceViewModel: ObservableObject {
             guard let self else { return }
             guard let outputURL else {
                 self.showStatus(.init(kind: .info, message: "已取消导出视频"))
+                return
+            }
+            guard self.timelapseRecorder.currentSessionDirectory == session else {
+                self.showStatus(.init(kind: .info, message: "当前录像已切换，请重新选择要导出的视频"))
                 return
             }
             self.timelapseRecorder.exportCurrentSessionVideo(
@@ -6002,7 +6011,7 @@ final class WorkspaceViewModel: ObservableObject {
         }
 
         do {
-            _ = flushBrushEditingBoundary(reason: "fillAtPoint.makePlan")
+            guard finishBrushWorkBeforePixelEdit(reason: "fillAtPoint.makePlan") else { return }
             guard let surfaceID = bootstrap.layerSurfaceStore.surfaceID(for: layerID),
                   let destinationTexture = bootstrap.layerSurfaceStore.readTexture(for: surfaceID) else {
                 showStatus(.init(kind: .error, message: "无法访问当前图层"))
@@ -6056,22 +6065,21 @@ final class WorkspaceViewModel: ObservableObject {
                 action: "线稿填色"
             ) else { return }
         }
-        _ = flushBrushEditingBoundary(reason: "requestFillAtPoint.makePlan")
-        guard !bootstrap.strokeEngine.hasPendingBrushWork,
-              !bootstrap.strokeEngine.hasPendingBrushCommitJobs else { return }
+        guard finishBrushWorkBeforePixelEdit(reason: "requestFillAtPoint.makePlan") else { return }
         guard let layerID = bootstrap.interactionController.activeEditableLayerID() else {
             showStatus(.init(kind: .info, message: "当前图层已锁定"))
             return
         }
-        guard
-            let surfaceID = bootstrap.layerSurfaceStore.surfaceID(for: layerID),
-            let texture = bootstrap.layerSurfaceStore.readTexture(for: surfaceID)
-        else {
+        let destinationKey = LayerResourceKey(layerID: layerID, kind: .content)
+        guard let surfaceID = bootstrap.layerSurfaceStore.surfaceID(for: layerID),
+              let frozenDestination = try? bootstrap.layerSurfaceStore.freezeRead(for: destinationKey) else {
             showStatus(.init(kind: .error, message: "无法访问当前图层"))
             return
         }
 
         let capturedRevision = canvasContentRevision
+        let capturedSelectionRevision = selectionRevision
+        let capturedLayerRevision = bootstrap.layerSurfaceStore.changeJournal(for: destinationKey).cursor
         let capturedColor = workspace.toolSession.selectedColor
         let capturedAlphaLock = layerTransparentPixelLockEnabled(layerID)
         let capturedSelection = workspace.selection.committedShape
@@ -6089,7 +6097,6 @@ final class WorkspaceViewModel: ObservableObject {
             return
         }
         let engineBox = WorkspaceUncheckedBox(bootstrap.bucketFillEngine)
-        let textureBox = WorkspaceUncheckedBox(texture)
         let referenceTextureBox = referenceTexture.map(WorkspaceUncheckedBox.init)
         let capturedFillSettings = fillSettings
         let cancellation = WorkCancellation()
@@ -6106,7 +6113,7 @@ final class WorkspaceViewModel: ObservableObject {
                     if let referenceTextureBox {
                         try engineBox.value.makeReferencedFillPlan(
                             layerID: layerID,
-                            destinationTexture: textureBox.value,
+                            destinationTexture: frozenDestination.texture,
                             referenceTexture: referenceTextureBox.value,
                             at: point,
                             color: capturedColor,
@@ -6117,7 +6124,7 @@ final class WorkspaceViewModel: ObservableObject {
                     } else {
                         try engineBox.value.makeFillPlan(
                             layerID: layerID,
-                            texture: textureBox.value,
+                            texture: frozenDestination.texture,
                             at: point,
                             color: capturedColor,
                             alphaLockEnabled: capturedAlphaLock,
@@ -6137,9 +6144,12 @@ final class WorkspaceViewModel: ObservableObject {
 
             guard
                 self.canvasContentRevision == capturedRevision,
-                self.bootstrap.layerSurfaceStore.surfaceID(for: layerID) == surfaceID,
-                let currentTexture = self.bootstrap.layerSurfaceStore.readTexture(for: surfaceID),
-                ObjectIdentifier(currentTexture as AnyObject) == ObjectIdentifier(textureBox.value as AnyObject)
+                self.selectionRevision == capturedSelectionRevision,
+                !self.hasPendingBrushEdits,
+                self.bootstrap.interactionController.activeEditableLayerID() == layerID,
+                self.layerTransparentPixelLockEnabled(layerID) == capturedAlphaLock,
+                self.bootstrap.layerSurfaceStore.changeJournal(for: destinationKey).cursor == capturedLayerRevision,
+                self.bootstrap.layerSurfaceStore.readTexture(for: surfaceID) === frozenDestination.texture
             else {
                 self.showStatus(.init(kind: .info, message: "画布已变化，已取消本次填充"))
                 return
@@ -6185,24 +6195,21 @@ final class WorkspaceViewModel: ObservableObject {
             candidateChangedLayerIDsKnown: true,
             comparisonWorkspace: captureHistoryEligibilityComparisonWorkspace()
         )
-        if let historySnapshot = fillPlan.historySnapshot {
-            try bootstrap.historyController.captureCheckpoint(
-                captureMode: captureMode,
-                providedLayerSnapshots: [historySnapshot],
-                auditContext: auditContext
-            )
-            hasUnsavedChanges = true
-            canUndo = bootstrap.historyController.canUndo
-            canRedo = bootstrap.historyController.canRedo
-        } else {
-            guard checkpointHistoryIfPossible(
-                operationKind: "fillAtPoint",
-                candidateChangedLayerIDs: [layerID],
-                captureMode: captureMode
-            ) else { return }
+        let document = bootstrap.workspaceStore.state.document
+        let workingBytes = document.canvasSize.width * document.canvasSize.height * document.colorStandard.pixelFormat.encoding.bytesPerPixel
+        guard ensureDocumentResourceBudget(additionalWorkingBytes: workingBytes, action: "准备填充图层") else { return }
+        try bootstrap.bucketFillEngine.apply(fillPlan, layerSurfaceStore: bootstrap.layerSurfaceStore) {
+            let history = bootstrap.historyController
+            let snapshots: [LayerHistorySnapshot]
+            if document.layer(layerID)?.mask != nil {
+                let region = PixelRegion(originX: fillPlan.destinationX, originY: fillPlan.destinationY,
+                    width: fillPlan.restoreSnapshot.width, height: fillPlan.restoreSnapshot.height)
+                snapshots = try history.snapshots(for: layerID, region: region)
+            } else {
+                snapshots = [fillPlan.historySnapshot]
+            }
+            try history.captureCheckpoint(captureMode: captureMode, providedLayerSnapshots: snapshots, auditContext: auditContext)
         }
-
-        try bootstrap.bucketFillEngine.apply(fillPlan, layerSurfaceStore: bootstrap.layerSurfaceStore)
         layerThumbnailCache.removeValue(forKey: layerID)
         bootstrap.strokeEngine.resetBrushPipelineState()
         clearRecentBrushAdjustmentState()
@@ -7062,6 +7069,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func selectLayer(_ layerID: LayerID) {
+        if layerID != workspace.document.activeLayerID, deferSwitchUntilTransformApplies(.layer(layerID)) { return }
         cancelSelectionRefinementPreview()
         finishRecentTextureAdjustment(apply: false)
         paintingBlocker = nil
@@ -7165,25 +7173,19 @@ final class WorkspaceViewModel: ObservableObject {
     func invertActiveLayerMask() {
         let layerID = workspace.document.activeLayerID
         guard workspace.document.layer(layerID)?.mask != nil,
-              let texture = bootstrap.layerSurfaceStore.maskTexture(for: layerID) else { return }
-        guard checkpointHistoryIfPossible(
-            operationKind: "layerMask.invert",
-            candidateChangedLayerIDs: [layerID],
-            captureMode: .inPlaceChangedLayers([layerID])
-        ) else { return }
+              finishBrushWorkBeforePixelEdit(reason: "layerMask.invert"),
+              let texture = bootstrap.layerSurfaceStore.readMaskTexture(for: layerID) else { return }
         do {
             let retained = try RetainedCropLayerOperations.mask(document: workspace.document, layerID: layerID)
-            let snapshot = try bootstrap.textureSerializer.snapshot(texture: texture)
-            let inverted = Data(snapshot.pixelData.map { 255 &- $0 })
-            try bootstrap.textureSerializer.restore(
-                snapshot: LayerTextureSnapshot(
-                    width: snapshot.width,
-                    height: snapshot.height,
-                    bytesPerRow: snapshot.bytesPerRow,
-                    pixelData: inverted
-                ),
-                into: texture
-            )
+            var inverted = try bootstrap.textureSerializer.snapshot(texture: texture)
+            inverted.pixelData.withUnsafeMutableBytes { buffer in
+                for i in buffer.indices { buffer[i] = ~buffer[i] }
+            }
+            let prepared = try bootstrap.layerSurfaceStore.prepareSnapshotResource(inverted, metal: bootstrap.metalContext)
+            try bootstrap.textureSerializer.restore(snapshot: inverted, into: prepared.texture)
+            guard checkpointHistoryIfPossible(operationKind: "layerMask.invert", candidateChangedLayerIDs: [layerID],
+                captureMode: .inPlaceChangedLayers([layerID])) else { return }
+            bootstrap.layerSurfaceStore.installFrozenResource(prepared, for: .init(layerID: layerID, kind: .mask))
             bootstrap.workspaceStore.updateDocument { $0.cropRetention = retained }
             noteCanvasContentChanged(changedLayerIDs: [layerID])
             refresh(invalidatedLayerIDs: [layerID])
@@ -9535,7 +9537,7 @@ final class WorkspaceViewModel: ObservableObject {
                 width: maxX - minX,
                 height: maxY - minY
             )
-            let finalSnapshot = Self.maskCompositedSnapshot(
+            let finalSnapshot = try SelectionSnapshotCompositor.composite(
                 base: baseSnapshot,
                 overlay: replaySnapshot,
                 using: boundedMask
@@ -10203,6 +10205,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func setFreeTransformToolMode(_ mode: FreeTransformToolMode) {
+        guard !isApplyingTransformCommit else { return }
         guard workspace.toolSession.activeTool == .freeTransform else { return }
         guard !isApplyingTransformCommit, freeTransformToolMode != mode else { return }
 
@@ -10235,6 +10238,7 @@ final class WorkspaceViewModel: ObservableObject {
         modifiers: NSEvent.ModifierFlags
     ) {
         ideationBranchActivityHandler?()
+        guard !isApplyingTransformCommit else { return }
         ensureWholeLayerInteractionBoundsAvailableIfNeeded(for: bootstrap.workspaceStore.state)
         activateImplicitFreeTransformSelectionIfNeeded()
         guard effectiveTransformOperationShape != nil else { return }
@@ -10294,7 +10298,7 @@ final class WorkspaceViewModel: ObservableObject {
     ) {
         ideationBranchActivityHandler?()
         guard
-            isTransformingSelection,
+            isTransformingSelection, !isApplyingTransformCommit,
             let dragStartPoint = transformState.dragStartPoint
         else {
             return
@@ -10380,6 +10384,7 @@ final class WorkspaceViewModel: ObservableObject {
 
     /// Coordinator가 GPU offset을 직접 계산한 경우 사용 (선택 없는 전체 레이어 이동)
     func setTransformPreviewOffset(_ offset: CanvasPoint) {
+        guard !isApplyingTransformCommit else { return }
         ideationBranchActivityHandler?()
         let nextPreview = FreeTransformPreview(
             translation: offset,
@@ -10404,7 +10409,7 @@ final class WorkspaceViewModel: ObservableObject {
         ideationBranchActivityHandler?()
         _ = modifiers
         guard
-            isTransformingSelection,
+            isTransformingSelection, !isApplyingTransformCommit,
             transformState.dragStartPoint != nil
         else {
             return
@@ -10429,13 +10434,22 @@ final class WorkspaceViewModel: ObservableObject {
         relayIdeationOperation(.commitSelectionTransform(end: end))
     }
 
+    private func deferSwitchUntilTransformApplies(_ destination: TransformSwitchDestination) -> Bool {
+        guard transformState.isActive, transformState.hasPendingTransform else { return false }
+        transformState.destinationAfterApply = destination
+        if !isApplyingTransformCommit { applySelectionTransform(clearSelectionAfterApply: true) }
+        return true
+    }
+
+    private func rejectTransformCommit() {
+        transformCommitRequestID = nil
+        isApplyingTransformCommit = false
+        transformState.destinationAfterApply = nil
+    }
+
     func applySelectionTransform() {
         ideationBranchActivityHandler?()
-        if workspace.toolSession.activeTool == .freeTransform {
-            applySelectionTransform(clearSelectionAfterApply: true)
-        } else {
-            applySelectionTransform(clearSelectionAfterApply: true)
-        }
+        applySelectionTransform(clearSelectionAfterApply: true)
         relayIdeationOperation(.applySelectionTransform)
     }
 
@@ -10452,12 +10466,16 @@ final class WorkspaceViewModel: ObservableObject {
         isApplyingTransformCommit = true
         let version = documentLifecycle.version
         let epoch = selectionEpoch
+        let target = workspace.document.activeLayerID
+        let tool = workspace.toolSession.activeTool
         Task { [weak self] in
             await pendingSelection.value
             guard let self, self.transformCommitRequestID == requestID else { return }
             self.isApplyingTransformCommit = false
             self.transformCommitRequestID = nil
-            guard self.documentLifecycle.version == version, self.selectionEpoch == epoch else {
+            guard self.documentLifecycle.version == version, self.selectionEpoch == epoch,
+                  self.workspace.document.activeLayerID == target, self.workspace.toolSession.activeTool == tool else {
+                self.rejectTransformCommit()
                 self.showStatus(.init(kind: .info, message: "选区或画布已变化，已取消本次变形"))
                 return
             }
@@ -10566,7 +10584,7 @@ final class WorkspaceViewModel: ObservableObject {
             )
 
             guard let session else {
-                self.isApplyingTransformCommit = false
+                self.rejectTransformCommit()
                 self.refresh()
                 self.showStatus(.init(kind: .error, message: "无法准备变形预览"))
                 return
@@ -10576,7 +10594,7 @@ final class WorkspaceViewModel: ObservableObject {
             do {
                 compositor = try self.transformGPUCompositorResult.get()
             } catch {
-                self.isApplyingTransformCommit = false
+                self.rejectTransformCommit()
                 self.refresh()
                 self.showStatus(.init(kind: .error, message: error.localizedDescription))
                 return
@@ -10598,7 +10616,7 @@ final class WorkspaceViewModel: ObservableObject {
                 )
 
                 guard let targetTexture else {
-                    self.isApplyingTransformCommit = false
+                    self.rejectTransformCommit()
                     self.refresh()
                     self.showStatus(.init(kind: .error, message: "GPU 合成失败"))
                     return
@@ -10609,10 +10627,10 @@ final class WorkspaceViewModel: ObservableObject {
                     self.selectionRevision == capturedSelectionRevision,
                     self.bootstrap.layerSurfaceStore.readTexture(for: surfaceID) === texture,
                     self.bootstrap.layerSurfaceStore.changeJournal(for: .init(layerID: layerID, kind: .content)).cursor == sourceCursor,
-                    self.bootstrap.workspaceStore.state.document.layers.contains(where: { $0.id == layerID }),
+                    self.bootstrap.interactionController.activeEditableLayerID() == layerID,
                     self.bootstrap.layerSurfaceStore.surfaceID(for: layerID) == surfaceID
                 else {
-                    self.isApplyingTransformCommit = false
+                    self.rejectTransformCommit()
                     self.refresh()
                     self.showStatus(.init(kind: .info, message: "目标图层已变化，已取消本次变形"))
                     return
@@ -10620,18 +10638,19 @@ final class WorkspaceViewModel: ObservableObject {
 
 #if DEBUG
                 guard !self.debugRejectsPixelEditCompletion else {
-                    self.isApplyingTransformCommit = false
+                    self.rejectTransformCommit()
                     return
                 }
 #endif
                 guard self.checkpointHistoryIfPossible(operationKind: "transform.apply",
                     candidateChangedLayerIDs: [layerID], captureMode: .inPlaceChangedLayers([layerID])) else {
-                    self.isApplyingTransformCommit = false
+                    self.rejectTransformCommit()
                     return
                 }
                 self.transformCommitRequestID = nil
                 self.bootstrap.layerSurfaceStore.swapTexture(for: surfaceID, with: targetTexture)
 
+                let destination = self.transformState.destinationAfterApply
                 self.isApplyingTransformCommit = false
                 self.transformState.reset()
                 self.setFreeTransformMeshWarpGrid(nil)
@@ -10673,6 +10692,11 @@ final class WorkspaceViewModel: ObservableObject {
                         abs(capturedPreview.rotationRadians) < 0.0001
                     ) ? "已移动" : "已应用变形"
                 ))
+                switch destination {
+                case .layer(let id): self.selectLayer(id)
+                case .tool(let tool): self.selectTool(tool)
+                case nil: break
+                }
             }
         }
     }
@@ -10729,6 +10753,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     func setPreciseFreeTransformInput(_ input: PreciseAffineInput) {
+        guard !isApplyingTransformCommit else { return }
         guard workspace.toolSession.activeTool == .freeTransform,
               freeTransformToolMode == .standard,
               isTransformingSelection,
@@ -11102,9 +11127,9 @@ final class WorkspaceViewModel: ObservableObject {
             return
         }
 
-        _ = flushBrushEditingBoundary(reason: "copyPixels")
+        guard finishBrushWorkBeforePixelEdit(reason: "copyPixels") else { return }
 
-        guard let (_, texture) = activeLayerTextureForPixelClipboard(requireEditableLayer: false) else {
+        guard let texture = activeLayerTextureForPixelClipboard(requireEditableLayer: false) else {
             return
         }
 
@@ -11131,7 +11156,7 @@ final class WorkspaceViewModel: ObservableObject {
             return
         }
 
-        _ = flushBrushEditingBoundary(reason: "copyMergedPixels")
+        guard finishBrushWorkBeforePixelEdit(reason: "copyMergedPixels") else { return }
         guard workspace.document.layers.contains(where: { $0.isVisible && $0.opacity > 0 }) else {
             showStatus(.init(kind: .info, message: "当前没有可合并拷贝的可见图层"))
             return
@@ -11168,9 +11193,9 @@ final class WorkspaceViewModel: ObservableObject {
             return
         }
 
-        _ = flushBrushEditingBoundary(reason: "cutPixels")
+        guard finishBrushWorkBeforePixelEdit(reason: "cutPixels") else { return }
 
-        guard let (layerID, texture) = activeLayerTextureForPixelClipboard(requireEditableLayer: true) else {
+        guard let texture = activeLayerTextureForPixelClipboard(requireEditableLayer: true) else {
             return
         }
 
@@ -11184,41 +11209,14 @@ final class WorkspaceViewModel: ObservableObject {
                 return
             }
 
+            let selected = workspace.selection.committedShape
+            let affected = selected ?? SelectionShape(kind: .rectangle, bounds: .init(
+                origin: .init(x: Double(payload.originX), y: Double(payload.originY)),
+                size: .init(x: Double(payload.snapshot.width), y: Double(payload.snapshot.height))), pathPoints: [])
+            guard applyPixelOperation(to: affected, operation: .clear,
+                historyOperationKind: selected == nil ? "pixel.cut" : "selection.cut",
+                successMessage: "已剪切像素") else { return }
             bootstrap.pixelClipboardController.store(payload)
-
-            if let selectionShape = workspace.selection.committedShape {
-                _ = applyPixelOperation(
-                    to: selectionShape,
-                    operation: .clear,
-                    historyOperationKind: "selection.cut",
-                    successMessage: "已剪切像素"
-                )
-                return
-            }
-
-            guard checkpointHistoryIfPossible(
-                operationKind: "pixel.cut",
-                candidateChangedLayerIDs: [layerID],
-                additionalOperationKinds: ["pixelClipboard"],
-                captureMode: .inPlaceChangedLayers([layerID])
-            ) else { return }
-
-            let clearedSnapshot = LayerTextureSnapshot(
-                width: payload.snapshot.width,
-                height: payload.snapshot.height,
-                bytesPerRow: payload.snapshot.bytesPerRow,
-                pixelData: Data(count: payload.snapshot.bytesPerRow * payload.snapshot.height), encoding: payload.snapshot.encoding
-            )
-            try bootstrap.textureSerializer.restore(
-                snapshot: clearedSnapshot,
-                into: texture,
-                destinationX: payload.originX,
-                destinationY: payload.originY
-            )
-            refresh(invalidatedLayerIDs: [layerID])
-            noteCanvasContentChanged(changedLayerIDs: [layerID])
-            recordDrawingActivityIfNeeded()
-            showStatus(.init(kind: .success, message: "已剪切像素"))
         } catch {
             showStatus(.init(kind: .error, message: error.localizedDescription))
         }
@@ -11230,7 +11228,7 @@ final class WorkspaceViewModel: ObservableObject {
             return
         }
 
-        _ = flushBrushEditingBoundary(reason: "pastePixels")
+        guard finishBrushWorkBeforePixelEdit(reason: "pastePixels") else { return }
 
         guard let payload = bootstrap.pixelClipboardController.preferredPayload() else {
             showStatus(.init(kind: .info, message: "剪贴板中没有可粘贴的像素"))
@@ -11275,7 +11273,7 @@ final class WorkspaceViewModel: ObservableObject {
             return false
         }
 
-        _ = flushBrushEditingBoundary(reason: "importDroppedCanvasImage")
+        guard finishBrushWorkBeforePixelEdit(reason: "importDroppedCanvasImage") else { return false }
 
         guard let payload = bootstrap.pixelClipboardController.canvasImportPayload(
             from: image,
@@ -11342,7 +11340,7 @@ final class WorkspaceViewModel: ObservableObject {
 
     private func activeLayerTextureForPixelClipboard(
         requireEditableLayer: Bool
-    ) -> (layerID: LayerID, texture: MTLTexture)? {
+    ) -> MTLTexture? {
         let layerID: LayerID
         if requireEditableLayer {
             guard let editableLayerID = bootstrap.interactionController.activeEditableLayerID() else {
@@ -11356,13 +11354,13 @@ final class WorkspaceViewModel: ObservableObject {
 
         guard
             let surfaceID = bootstrap.layerSurfaceStore.surfaceID(for: layerID),
-            let texture = bootstrap.layerSurfaceStore.texture(for: surfaceID)
+            let texture = bootstrap.layerSurfaceStore.readTexture(for: surfaceID)
         else {
             showStatus(.init(kind: .error, message: "无法访问当前图层"))
             return nil
         }
 
-        return (layerID, texture)
+        return texture
     }
 
     private func makePixelClipboardPayload(
@@ -11395,8 +11393,8 @@ final class WorkspaceViewModel: ObservableObject {
                 width: maxX - minX,
                 height: maxY - minY
             )
-            let maskedSnapshot = Self.maskedSnapshot(
-                boundedSnapshot,
+            let maskedSnapshot = try SelectionSnapshotCompositor.composite(
+                overlay: boundedSnapshot,
                 using: selectionMask
             )
             guard let trimmedSnapshot = Self.trimmedSnapshot(maskedSnapshot) else {
@@ -11459,128 +11457,6 @@ final class WorkspaceViewModel: ObservableObject {
             ),
             destinationX: destinationMinX,
             destinationY: destinationMinY
-        )
-    }
-
-    private static func maskedSnapshot(
-        _ snapshot: LayerTextureSnapshot,
-        using selectionMaskRegion: SelectionMaskRegion
-    ) -> LayerTextureSnapshot {
-        guard
-            snapshot.width == selectionMaskRegion.width,
-            snapshot.height == selectionMaskRegion.height
-        else {
-            return snapshot
-        }
-
-        var bytes = [UInt8](snapshot.pixelData)
-        let bytesPerPixel = snapshot.encoding.bytesPerPixel
-        selectionMaskRegion.withAlphaBytes { maskBytes in
-            guard let maskBaseAddress = maskBytes.baseAddress else { return }
-
-            for localY in 0..<snapshot.height {
-                let maskRow = localY * selectionMaskRegion.width
-                let byteRow = localY * snapshot.bytesPerRow
-                for localX in 0..<snapshot.width {
-                    let maskAlpha = maskBaseAddress[maskRow + localX]
-                    let index = byteRow + (localX * bytesPerPixel)
-
-                    if snapshot.encoding == .premultipliedRGBA16FloatLinear {
-                        let color = snapshot.linearPixel(x: localX, y: localY).applyingOpacity(Float(maskAlpha) / 255)
-                        bytes.withUnsafeMutableBytes { CanvasPixelCodec.write(color, into: $0, offset: index, encoding: snapshot.encoding) }
-                        continue
-                    }
-
-                    switch maskAlpha {
-                    case 0:
-                        bytes[index] = 0
-                        bytes[index + 1] = 0
-                        bytes[index + 2] = 0
-                        bytes[index + 3] = 0
-                    case 255:
-                        continue
-                    default:
-                        let scale = Int(maskAlpha)
-                        for channel in 0..<bytesPerPixel {
-                            bytes[index + channel] = UInt8((Int(bytes[index + channel]) * scale + 127) / 255)
-                        }
-                    }
-                }
-            }
-        }
-
-        return LayerTextureSnapshot(
-            width: snapshot.width,
-            height: snapshot.height,
-            bytesPerRow: snapshot.bytesPerRow,
-            pixelData: Data(bytes), encoding: snapshot.encoding
-        )
-    }
-
-    private static func maskCompositedSnapshot(
-        base: LayerTextureSnapshot,
-        overlay: LayerTextureSnapshot,
-        using selectionMaskRegion: SelectionMaskRegion
-    ) -> LayerTextureSnapshot {
-        guard
-            base.width == overlay.width,
-            base.height == overlay.height,
-            base.bytesPerRow == overlay.bytesPerRow,
-            base.width == selectionMaskRegion.width,
-            base.height == selectionMaskRegion.height
-        else {
-            return overlay
-        }
-
-        let bytesPerPixel = base.encoding.bytesPerPixel
-        var output = [UInt8](base.pixelData)
-        let overlayBytes = [UInt8](overlay.pixelData)
-
-        selectionMaskRegion.withAlphaBytes { maskBytes in
-            guard let maskBaseAddress = maskBytes.baseAddress else { return }
-
-            for y in 0..<base.height {
-                let maskRow = y * selectionMaskRegion.width
-                let byteRow = y * base.bytesPerRow
-                for x in 0..<base.width {
-                    let maskAlpha = Int(maskBaseAddress[maskRow + x])
-                    guard maskAlpha > 0 else { continue }
-
-                    let index = byteRow + (x * bytesPerPixel)
-                    if base.encoding == .premultipliedRGBA16FloatLinear {
-                        let a = base.linearPixel(x: x, y: y), b = overlay.linearPixel(x: x, y: y)
-                        let t = Float(maskAlpha) / 255
-                        let color = LinearPremultipliedColor(red: a.red + (b.red - a.red) * t,
-                            green: a.green + (b.green - a.green) * t, blue: a.blue + (b.blue - a.blue) * t,
-                            alpha: a.alpha + (b.alpha - a.alpha) * t)
-                        output.withUnsafeMutableBytes { CanvasPixelCodec.write(color, into: $0, offset: index, encoding: base.encoding) }
-                        continue
-                    }
-                    if maskAlpha == 255 {
-                        output[index] = overlayBytes[index]
-                        output[index + 1] = overlayBytes[index + 1]
-                        output[index + 2] = overlayBytes[index + 2]
-                        output[index + 3] = overlayBytes[index + 3]
-                        continue
-                    }
-
-                    let inverse = 255 - maskAlpha
-                    for channel in 0..<bytesPerPixel {
-                        let baseValue = Int(output[index + channel])
-                        let overlayValue = Int(overlayBytes[index + channel])
-                        output[index + channel] = UInt8(
-                            (baseValue * inverse + overlayValue * maskAlpha + 127) / 255
-                        )
-                    }
-                }
-            }
-        }
-
-        return LayerTextureSnapshot(
-            width: base.width,
-            height: base.height,
-            bytesPerRow: base.bytesPerRow,
-            pixelData: Data(output), encoding: base.encoding
         )
     }
 
@@ -12180,7 +12056,7 @@ final class WorkspaceViewModel: ObservableObject {
         }
 
         if event.keyCode == 53, isHistoryNavigating {
-            if visibleHistoryPreviewOriginCount != nil { cancelVisibleHistoryPreview() }
+            if visibleHistoryPreviewOriginStateID != nil { cancelVisibleHistoryPreview() }
             else {
                 cancelPendingHistoryNavigation()
                 showStatus(.init(kind: .info, message: "已取消历史准备，保留当前画布"))
@@ -12738,7 +12614,7 @@ final class WorkspaceViewModel: ObservableObject {
 
     func applyStroke(samples: [CanvasStrokeSample]) {
         guard paintingBlocker == nil, selectionRefinementDraft == nil, textureAdjustmentSettings == nil else { return }
-        if !samples.isEmpty, isHistoryNavigating || visibleHistoryPreviewOriginCount != nil { abandonHistoryPreviewForEditing() }
+        if !samples.isEmpty, isHistoryNavigating || visibleHistoryPreviewOriginStateID != nil { abandonHistoryPreviewForEditing() }
         if !samples.isEmpty, generatorRequestID != nil { cancelActiveRasterizationTask() }
         if applyLayerMaskStrokeIfNeeded(samples: samples) {
             return
@@ -13147,16 +13023,16 @@ final class WorkspaceViewModel: ObservableObject {
 
     func prepareVisibleHistoryPresentation() {
         _ = flushBrushEditingBoundary(reason: "openVisibleHistory")
-        guard visibleHistoryPreviewOriginCount == nil, !isHistoryNavigating else { return }
+        guard visibleHistoryPreviewOriginStateID == nil, !isHistoryNavigating else { return }
         let currentCount = visibleHistoryTimeline.currentAppliedEntryCount
-        visibleHistoryPreviewOriginCount = currentCount
+        visibleHistoryPreviewOriginStateID = bootstrap.historyController.currentStateID
         visibleHistoryPreviewOriginWasDirty = hasUnsavedChanges
         visibleHistoryPreviewOriginSelection = workspace.selection
         visibleHistoryPreviewTargetCount = currentCount
     }
 
     func previewVisibleHistory(toAppliedEntryCount targetCount: Int) {
-        if visibleHistoryPreviewOriginCount == nil {
+        if visibleHistoryPreviewOriginStateID == nil {
             prepareVisibleHistoryPresentation()
         }
         guard let plan = visibleHistoryTimeline.navigationPlan(toAppliedEntryCount: targetCount) else {
@@ -13170,10 +13046,9 @@ final class WorkspaceViewModel: ObservableObject {
 
     func applyVisibleHistoryPreview() {
         guard !isHistoryNavigating else { return }
-        guard let originCount = visibleHistoryPreviewOriginCount else { return }
-        let targetCount = visibleHistoryTimeline.currentAppliedEntryCount
-        let changed = targetCount != originCount
-        visibleHistoryPreviewOriginCount = nil
+        guard let origin = visibleHistoryPreviewOriginStateID else { return }
+        let changed = bootstrap.historyController.currentStateID != origin
+        visibleHistoryPreviewOriginStateID = nil
         visibleHistoryPreviewOriginSelection = nil
         visibleHistoryPreviewTargetCount = nil
         hasUnsavedChanges = changed ? true : visibleHistoryPreviewOriginWasDirty
@@ -13186,38 +13061,36 @@ final class WorkspaceViewModel: ObservableObject {
 
     func cancelVisibleHistoryPreview() {
         cancelPendingHistoryNavigation()
-        guard let originCount = visibleHistoryPreviewOriginCount else { return }
-        if originCount != visibleHistoryTimeline.currentAppliedEntryCount,
-           visibleHistoryTimeline.navigationPlan(toAppliedEntryCount: originCount) == nil {
-            documentLifecycle.setDirty(true)
-            showStatus(.init(kind: .error, message: "原历史状态已不可恢复，保留当前画布及未保存标记"))
+        guard let origin = visibleHistoryPreviewOriginStateID else { return }
+        guard let plan = bootstrap.historyController.navigationPlan(toStateID: origin) else {
+            abandonUnreachableHistoryPreview()
             return
         }
-        if originCount != visibleHistoryTimeline.currentAppliedEntryCount,
-           let plan = visibleHistoryTimeline.navigationPlan(toAppliedEntryCount: originCount),
-           plan.totalStepCount > 1 || bootstrap.historyController.makePreparation(direction: plan.direction)?.requiresBackgroundPreparation == true {
+        if plan.totalStepCount > 1 || bootstrap.historyController.makePreparation(direction: plan.direction)?.requiresBackgroundPreparation == true {
             startPreparedHistoryNavigation(direction: plan.direction, steps: plan.totalStepCount) { [weak self] in
                 self?.finishCancellingVisibleHistoryPreview()
             }
             return
         }
-        if originCount != visibleHistoryTimeline.currentAppliedEntryCount,
-           let plan = visibleHistoryTimeline.navigationPlan(toAppliedEntryCount: originCount) {
-            guard performVisibleHistoryNavigation(
-                plan,
-                marksDocumentDirty: false,
-                showsCompletionStatus: false
-            ) else {
-                // A failed disk read must never claim the original canvas was restored or
-                // reset its dirty marker. Keep the preview session available for retry.
-                hasUnsavedChanges = true
-                return
-            }
+        guard performVisibleHistoryNavigation(plan, marksDocumentDirty: false, showsCompletionStatus: false) else {
+            // A failed restore is retryable. Setting the edit-facing dirty property
+            // here would discard the very preview the user is trying to cancel.
+            documentLifecycle.setDirty(true)
+            return
         }
         finishCancellingVisibleHistoryPreview()
     }
 
+    private func abandonUnreachableHistoryPreview() {
+        abandonHistoryPreviewForEditing()
+        showStatus(.init(kind: .error, message: "原历史状态已不可恢复，已保留当前画布，请保存工程"))
+    }
+
     private func finishCancellingVisibleHistoryPreview() {
+        guard visibleHistoryPreviewOriginStateID == bootstrap.historyController.currentStateID else {
+            abandonUnreachableHistoryPreview()
+            return
+        }
         let wasDirty = visibleHistoryPreviewOriginWasDirty
         if let originSelection = visibleHistoryPreviewOriginSelection {
             bootstrap.workspaceStore.updateSelection { selection in
@@ -13225,7 +13098,7 @@ final class WorkspaceViewModel: ObservableObject {
             }
             refreshLightweight(reason: "visibleHistoryPreview.restoreSelection")
         }
-        visibleHistoryPreviewOriginCount = nil
+        visibleHistoryPreviewOriginStateID = nil
         visibleHistoryPreviewOriginSelection = nil
         visibleHistoryPreviewTargetCount = nil
         hasUnsavedChanges = wasDirty
@@ -13327,7 +13200,7 @@ final class WorkspaceViewModel: ObservableObject {
 
     private func abandonHistoryPreviewForEditing() {
         cancelPendingHistoryNavigation()
-        visibleHistoryPreviewOriginCount = nil
+        visibleHistoryPreviewOriginStateID = nil
         visibleHistoryPreviewOriginSelection = nil
         visibleHistoryPreviewTargetCount = nil
         documentLifecycle.setDirty(true)
@@ -13386,7 +13259,7 @@ final class WorkspaceViewModel: ObservableObject {
                     self.noteHistoryNavigationChangedContent()
                     expectedVersion = self.documentLifecycle.version
                     self.refresh()
-                    if self.visibleHistoryPreviewOriginCount != nil {
+                    if self.visibleHistoryPreviewOriginStateID != nil {
                         self.visibleHistoryPreviewTargetCount = self.visibleHistoryTimeline.currentAppliedEntryCount
                     }
                     await Task.yield()
@@ -13400,7 +13273,8 @@ final class WorkspaceViewModel: ObservableObject {
                 }
             } catch {
                 guard self.historyNavigationRequestID == requestID else { return }
-                self.documentLifecycle.setDirty(true)
+                // Each published step already reconciles the saved state. A failed
+                // read or restore publishes nothing and must keep that result.
                 self.showStatus(.init(kind: .error, message: error.localizedDescription))
             }
         }
@@ -13794,9 +13668,8 @@ final class WorkspaceViewModel: ObservableObject {
 
         do {
             _ = flushBrushEditingBoundary(reason: "requestSnapshotSavePrimaryAction")
-            let compositeTexture = try makeVisibleCompositeTexture(waitUntilCompleted: false)
+            let composite = try submitComposite(document: bootstrap.workspaceStore.state.document, includesLiveBrushContent: false)
             let serializerBox = WorkspaceUncheckedBox(bootstrap.textureSerializer)
-            let textureBox = WorkspaceUncheckedBox(compositeTexture)
             let documentID = workspace.document.metadata.drawingStatsID
 
             snapshotSaveRequestID &+= 1
@@ -13807,7 +13680,7 @@ final class WorkspaceViewModel: ObservableObject {
             snapshotSaveTask = Task { [weak self] in
                 let result = await Task.detached(priority: .userInitiated) {
                     Result {
-                        try serializerBox.value.snapshot(texture: textureBox.value)
+                        try serializerBox.value.snapshot(texture: composite.completedTexture())
                     }
                 }.value
 
@@ -13862,9 +13735,8 @@ final class WorkspaceViewModel: ObservableObject {
         do {
             _ = flushBrushEditingBoundary(reason: "requestOpenSnapshotCompare")
             suspendTimelapseForSnapshotCompareIfNeeded()
-            let compositeTexture = try makeVisibleCompositeTexture(waitUntilCompleted: false)
+            let composite = try submitComposite(document: bootstrap.workspaceStore.state.document, includesLiveBrushContent: false)
             let serializerBox = WorkspaceUncheckedBox(bootstrap.textureSerializer)
-            let textureBox = WorkspaceUncheckedBox(compositeTexture)
             let documentID = workspace.document.metadata.drawingStatsID
 
             snapshotComparePreparationRequestID &+= 1
@@ -13875,7 +13747,7 @@ final class WorkspaceViewModel: ObservableObject {
             snapshotComparePreparationTask = Task { [weak self] in
                 let result = await Task.detached(priority: .userInitiated) {
                     Result {
-                        try serializerBox.value.snapshot(texture: textureBox.value)
+                        try serializerBox.value.snapshot(texture: composite.completedTexture())
                     }
                 }.value
 
@@ -14026,7 +13898,8 @@ final class WorkspaceViewModel: ObservableObject {
             let labelIndex = savedSnapshotDisplayIndex(for: selectedSnapshotID) ?? savedSnapshots.count
             try appendCompositeSnapshotAsNewLayer(
                 savedSnapshot.snapshot,
-                named: "快照 \(labelIndex)"
+                named: "快照 \(labelIndex)",
+                fitWithinCanvas: true
             )
             cancelSnapshotPreviewPreparationTasks()
             snapshotCompareSession = nil
@@ -14184,7 +14057,7 @@ final class WorkspaceViewModel: ObservableObject {
         showStatus(.init(kind: .info, message: "正在导出 4 个草图..."))
 
         do {
-            var composites: [(index: Int, texture: MTLTexture)] = []
+            var composites: [(index: Int, submission: CanvasCompositeSubmission)] = []
             composites.reserveCapacity(ideationSession.branches.count)
             for (index, branch) in ideationSession.branches.enumerated() {
                 _ = branch.viewModel.flushBrushEditingBoundary(
@@ -14193,18 +14066,20 @@ final class WorkspaceViewModel: ObservableObject {
                 composites.append(
                     (
                         index: index,
-                        texture: try branch.viewModel.makeVisibleCompositeTexture(waitUntilCompleted: false)
+                        submission: try branch.viewModel.submitComposite(
+                            document: branch.viewModel.bootstrap.workspaceStore.state.document, includesLiveBrushContent: false
+                        )
                     )
                 )
             }
-            let boxedComposites = WorkspaceUncheckedBox(composites)
+            let submissions = composites
 
             Task { [weak self] in
                 guard let self else { return }
                 let result = await Task.detached(priority: .utility) {
                     Result {
-                        for entry in boxedComposites.value {
-                            let snapshot = try boxedSerializer.value.snapshot(texture: entry.texture)
+                        for entry in submissions {
+                            let snapshot = try boxedSerializer.value.snapshot(texture: entry.submission.completedTexture())
                             let outputURL = directoryURL
                                 .appendingPathComponent("\(defaultDirectoryName)-\(entry.index + 1).png")
                             try boxedExporter.value.export(snapshot: snapshot, to: outputURL)
@@ -14342,6 +14217,7 @@ final class WorkspaceViewModel: ObservableObject {
             paintLayerCount: workspace.document.paintLayers.count + additionalPaintLayers,
             maskCount: workspace.document.paintLayers.filter { $0.mask != nil }.count + additionalMasks,
             savedSnapshotCount: savedSnapshots.count + additionalSavedSnapshots,
+            knownSnapshotByteCounts: savedSnapshots.map { $0.snapshot.pixelData.count },
             referenceImageBytes: referenceBytes.archive,
             referenceImageResidentBytes: referenceBytes.resident,
             historyResidentBytes: bootstrap.historyController.residentByteCount,
@@ -14416,6 +14292,7 @@ final class WorkspaceViewModel: ObservableObject {
             paintLayerCount: workspace.document.paintLayers.count,
             maskCount: workspace.document.paintLayers.filter { $0.mask != nil }.count,
             savedSnapshotCount: savedSnapshots.count,
+            knownSnapshotByteCounts: savedSnapshots.map { $0.snapshot.pixelData.count },
             referenceImageBytes: referenceBytes.archive,
             referenceImageResidentBytes: referenceBytes.resident,
             historyResidentBytes: bootstrap.historyController.residentByteCount,
@@ -14819,14 +14696,13 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     private func persistentSavedSnapshotPayloads() -> [PersistentCanvasSnapshotPayload] {
-        let canvasSize = workspace.document.canvasSize
-        return savedSnapshots.prefix(Self.maxSavedSnapshotCount).map { savedSnapshot in
+        savedSnapshots.prefix(Self.maxSavedSnapshotCount).map { savedSnapshot in
             PersistentCanvasSnapshotPayload(
                 descriptor: PersistentCanvasSnapshotDescriptor(
                     id: savedSnapshot.id,
                     displayName: savedSnapshot.displayName,
                     createdAt: savedSnapshot.createdAt,
-                    canvasSize: canvasSize,
+                    canvasSize: .init(width: savedSnapshot.snapshot.width, height: savedSnapshot.snapshot.height),
                     pixelResourceID: CanvasPixelResourceID()
                 ),
                 pixels: savedSnapshot.snapshot
@@ -14903,7 +14779,7 @@ final class WorkspaceViewModel: ObservableObject {
         // Timeline browsing temporarily replaces live layers. It is not an accepted edit and
         // must never become the newest recovery point (even when the forced deadline expires).
         // Apply/cancel always updates hasUnsavedChanges and schedules the next eligible save.
-        guard visibleHistoryPreviewOriginCount == nil, !isHistoryNavigating else {
+        guard visibleHistoryPreviewOriginStateID == nil, !isHistoryNavigating else {
             return
         }
         guard !timelapseRecorder.isBusy else {
@@ -14976,7 +14852,7 @@ final class WorkspaceViewModel: ObservableObject {
     private var persistenceEditingActivity: PersistenceEditingActivity {
         var activity = editingSessions.persistenceActivity
         if branches.importDraft != nil || layerExchange.isBusy { activity.insert(.gesture) }
-        if visibleHistoryPreviewOriginCount != nil { activity.insert(.historyPreview) }
+        if visibleHistoryPreviewOriginStateID != nil { activity.insert(.historyPreview) }
         if isSavingSnapshot || isPreparingSnapshotCompare || isRasterExporting { activity.insert(.snapshotOrExport) }
         if bootstrap.strokeEngine.hasPendingBrushWork { activity.insert(.brushInput) }
         return activity
@@ -16572,10 +16448,14 @@ final class WorkspaceViewModel: ObservableObject {
 
     func appendCompositeSnapshotAsNewLayer(
         _ snapshot: LayerTextureSnapshot,
-        named layerName: String
+        named layerName: String,
+        fitWithinCanvas: Bool = false
     ) throws {
+        let canvas = workspace.document.canvasSize
+        let needsDownscale = fitWithinCanvas && (snapshot.width > canvas.width || snapshot.height > canvas.height)
         guard ensureDocumentResourceBudget(
             additionalPaintLayers: 1,
+            additionalWorkingBytes: needsDownscale ? snapshot.pixelData.count : 0,
             action: "将结果加入新图层"
         ) else {
             throw CocoaError(.fileWriteOutOfSpace)
@@ -16583,7 +16463,14 @@ final class WorkspaceViewModel: ObservableObject {
         let prepared = try prepareLayerDocument()
         let createdLayerID = try prepared.addLayer(named: layerName)
         let texture = try prepared.writableTexture(for: createdLayerID)
-        try bootstrap.textureSerializer.restore(snapshot: snapshot, into: texture)
+        if needsDownscale {
+            try prepared.restoreFittedSnapshot(snapshot, into: texture, serializer: bootstrap.textureSerializer,
+                                               presenter: bootstrap.canvasPresenter)
+        } else {
+            let x = fitWithinCanvas ? (canvas.width - snapshot.width) / 2 : 0
+            let y = fitWithinCanvas ? (canvas.height - snapshot.height) / 2 : 0
+            try bootstrap.textureSerializer.restore(snapshot: snapshot, into: texture, destinationX: x, destinationY: y)
+        }
         guard checkpointHistoryIfPossible(operationKind: "layer.appendCompositeSnapshot", topologyOperation: true,
             captureMode: .topologyDelta(changedLayerIDs: [])) else { throw CocoaError(.fileWriteUnknown) }
         publishLayerDocument(prepared)
@@ -18838,7 +18725,7 @@ extension WorkspaceViewModel {
     private func prepareSimplePaintingTransition() -> Bool {
         guard !momentaryTools.pointerIsDown,
               !isWorkflowAdjustmentActive, editingSessions.persistenceActivity.isEmpty,
-              !isProjectSaving, !isProjectOpening, !isHistoryNavigating, visibleHistoryPreviewOriginCount == nil,
+              !isProjectSaving, !isProjectOpening, !isHistoryNavigating, visibleHistoryPreviewOriginStateID == nil,
               snapshotCompareSession == nil, ideationSession == nil,
               patternPlacementPhase == .idle, straightLineState.phase == .idle, !hasPendingBrushTipDraft,
               finishBrushWorkBeforePixelEdit(reason: "simplePainting.transition") else {
@@ -20103,7 +19990,8 @@ extension WorkspaceViewModel {
         let document = payload.package.document
         let assessment = bootstrap.documentResourceBudgetPolicy.assess(canvasSize: document.canvasSize,
             paintLayerCount: document.paintLayers.count, maskCount: document.paintLayers.filter { $0.mask != nil }.count,
-            savedSnapshotCount: payload.savedSnapshots.count, additionalWorkingBytes: currentProcessInteractiveResidentByteCount(),
+            savedSnapshotCount: payload.savedSnapshots.count, knownSnapshotByteCounts: payload.savedSnapshots.map { $0.pixels.pixelData.count },
+            additionalWorkingBytes: currentProcessInteractiveResidentByteCount(),
             pixelFormat: document.colorStandard.pixelFormat, editableSourceBytes: document.editableSourceByteCounts.archive,
             editableSourceResidentBytes: document.editableSourceByteCounts.resident)
         guard assessment.isSupported else { throw CanvasResourceError(message: assessment.rejectionReason ?? "方案超过设备预算") }

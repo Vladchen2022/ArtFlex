@@ -179,7 +179,7 @@ struct BoundedSelectionOptimizationTests {
         #expect(plan.restoreSnapshot.encoding == .premultipliedRGBA16FloatLinear)
         #expect(plan.referenceReadbackByteCount == 512 * 512 * 8 + 8)
         #expect(plan.restoreSnapshot.pixelData.count == 32 * 32 * 8)
-        print("ArtFlexLocalFill canvas=4096 format=rgba16Float referenceReadbackBytes=\(plan.referenceReadbackByteCount) historyBytes=\(plan.historySnapshot!.texture.pixelData.count) resultBytes=\(plan.restoreSnapshot.pixelData.count)")
+        print("ArtFlexLocalFill canvas=4096 format=rgba16Float referenceReadbackBytes=\(plan.referenceReadbackByteCount) historyBytes=\(plan.historySnapshot.texture.pixelData.count) resultBytes=\(plan.restoreSnapshot.pixelData.count)")
     }
 }
 

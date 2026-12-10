@@ -33,6 +33,7 @@ final class AppSharedMetalServices {
     let pixelClipboardController: PixelClipboardController
     let layerMaskStrokeRenderer: LayerMaskStrokeRenderer
 
+    @MainActor
     init(metalContext: MetalDeviceContext, textureAuditStore: PerformanceAuditStore = .shared) throws {
         let canvasPresenter = try StageOneCanvasPresenter(device: metalContext.device)
         self.canvasPresenter = canvasPresenter
@@ -160,6 +161,7 @@ struct AppBootstrap {
         sharedMetalServices: AppSharedMetalServices? = nil,
         libraryServices: AppLibraryServices? = nil,
         documentFiles: DocumentFileRegistry? = nil,
+        pixelClipboardController: PixelClipboardController? = nil,
         drawingStatsController: DrawingStatsController? = nil,
         persistenceRecoveryRootURL: URL? = nil
     ) throws {
@@ -199,7 +201,7 @@ struct AppBootstrap {
         self.bucketFillEngine = resolvedSharedMetalServices.bucketFillEngine
         self.magicWandSelectionEngine = resolvedSharedMetalServices.magicWandSelectionEngine
         self.layerMergeController = resolvedSharedMetalServices.layerMergeController
-        self.pixelClipboardController = resolvedSharedMetalServices.pixelClipboardController
+        self.pixelClipboardController = pixelClipboardController ?? resolvedSharedMetalServices.pixelClipboardController
         self.layerMaskStrokeRenderer = resolvedSharedMetalServices.layerMaskStrokeRenderer
         let testPersistenceRoot = Self.testPersistenceRootURL()
         let isolatedDefaults = testPersistenceRoot.flatMap(Self.isolatedUserDefaults(for:))
@@ -240,7 +242,6 @@ struct AppBootstrap {
         self.imagePaletteExtractor = ImagePaletteExtractor()
         self.timelapseRecorder = TimelapseRecorderController(
             workspaceStore: workspaceStore,
-            layerSurfaceStore: layerSurfaceStore,
             serializer: textureSerializer,
             defaults: isolatedDefaults ?? .standard
         )

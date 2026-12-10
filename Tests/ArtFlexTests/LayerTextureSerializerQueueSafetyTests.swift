@@ -4,6 +4,47 @@ import Testing
 @testable import ArtFlex
 
 struct LayerTextureSerializerQueueSafetyTests {
+    @Test func malformedRestoreLayoutCannotChangeLivePixels() throws {
+        let metal = try #require(MetalDeviceContext())
+        let serializer = LayerTextureSerializer(metalContext: metal)
+        let store = StageOneLayerSurfaceStore()
+        let texture = try #require(store.makeTexture(width: 2, height: 2, metal: metal))
+        let original = opaqueRedSnapshot(width: 2, height: 2, red: 67)
+        try serializer.restore(snapshot: original, into: texture)
+        var invalid = opaqueRedSnapshot(width: 2, height: 2, red: 199)
+        invalid.pixelData.append(1)
+        #expect(throws: (any Error).self) { try serializer.restore(snapshot: invalid, into: texture) }
+        #expect(try serializer.snapshot(texture: texture) == original)
+        invalid.pixelData = invalid.pixelData.prefix(8)
+        #expect(throws: (any Error).self) { try serializer.restore(snapshot: invalid, into: texture) }
+        #expect(throws: (any Error).self) {
+            try serializer.restore(snapshot: original, into: texture, destinationX: Int.max, destinationY: 0)
+        }
+        #expect(try serializer.snapshot(texture: texture) == original)
+        var padded = original
+        padded.bytesPerRow += 4
+        padded.pixelData = Data(original.pixelData.prefix(8) + Data(repeating: 42, count: 4)
+            + original.pixelData.suffix(8) + Data(repeating: 42, count: 4))
+        try serializer.restore(snapshot: padded, into: texture)
+        #expect(try serializer.snapshot(texture: texture) == original)
+    }
+
+    @Test func tiledBatchRejectsAnOutOfBoundsItemBeforeWritingAnEarlierItem() throws {
+        let metal = try #require(MetalDeviceContext())
+        let serializer = LayerTextureSerializer(metalContext: metal)
+        let store = StageOneLayerSurfaceStore()
+        let texture = try #require(store.makeTexture(width: 2, height: 2, metal: metal))
+        let original = opaqueRedSnapshot(width: 2, height: 2, red: 67)
+        let replacement = opaqueRedSnapshot(width: 2, height: 2, red: 183)
+        try serializer.restore(snapshot: original, into: texture)
+        let oversized = LayerTextureSnapshot(width: 4096, height: 4097, bytesPerRow: 16384,
+            pixelData: Data(count: 4097 * 16384))
+        #expect(throws: (any Error).self) {
+            try serializer.restoreBatch([(replacement, texture, 0, 0), (oversized, texture, 0, 0)])
+        }
+        #expect(try serializer.snapshot(texture: texture) == original)
+    }
+
     @Test func rejectedRegionalCaptureDoesNotLeaveAnActiveEncoderOrChangePixels() throws {
         let metal = try #require(MetalDeviceContext())
         let serializer = LayerTextureSerializer(metalContext: metal)

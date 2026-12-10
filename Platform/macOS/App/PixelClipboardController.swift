@@ -11,38 +11,30 @@ struct PixelClipboardPayload: Sendable, Equatable {
 @MainActor
 final class PixelClipboardController {
     private(set) var localPayload: PixelClipboardPayload?
-    private var localPayloadPasteboardChangeCount: Int?
+    private let defaultPasteboard: NSPasteboard
+    private var localPasteboardVersion: (name: NSPasteboard.Name, changeCount: Int)?
 
-    func store(
-        _ payload: PixelClipboardPayload,
-        pasteboard: NSPasteboard = .general
-    ) {
-        localPayload = payload
-        localPayloadPasteboardChangeCount = nil
-
-        guard let image = makeImage(from: payload.snapshot) else {
-            return
-        }
-
-        pasteboard.clearContents()
-        if pasteboard.writeObjects([image]) {
-            localPayloadPasteboardChangeCount = pasteboard.changeCount
-        }
+    init(pasteboard: NSPasteboard = .general) {
+        defaultPasteboard = pasteboard
     }
 
-    func preferredPayload(
-        from pasteboard: NSPasteboard = .general
-    ) -> PixelClipboardPayload? {
-        if let localPayload {
-            if let localPayloadPasteboardChangeCount {
-                if pasteboard.changeCount == localPayloadPasteboardChangeCount {
-                    return localPayload
-                }
-            } else {
-                return localPayload
-            }
+    func store(_ payload: PixelClipboardPayload, pasteboard: NSPasteboard? = nil) {
+        let pasteboard = pasteboard ?? defaultPasteboard
+        localPayload = payload
+        if let image = makeImage(from: payload.snapshot) {
+            pasteboard.clearContents()
+            _ = pasteboard.writeObjects([image])
         }
+        // Even a local-only copy expires when another app writes to this pasteboard.
+        localPasteboardVersion = (pasteboard.name, pasteboard.changeCount)
+    }
 
+    func preferredPayload(from pasteboard: NSPasteboard? = nil) -> PixelClipboardPayload? {
+        let pasteboard = pasteboard ?? defaultPasteboard
+        if let localPayload, let version = localPasteboardVersion,
+           version.name == pasteboard.name, version.changeCount == pasteboard.changeCount {
+            return localPayload
+        }
         return externalImagePayload(from: pasteboard)
     }
 
@@ -118,18 +110,18 @@ private func makeImage(from snapshot: LayerTextureSnapshot) -> NSImage? {
                 provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return nil }
         return NSImage(cgImage: image, size: .init(width: snapshot.width, height: snapshot.height))
     }
-    let rgbaBytes = bgraBytesToRGBA(Array(snapshot.pixelData))
-    guard let provider = CGDataProvider(data: Data(rgbaBytes) as CFData) else {
-        return nil
-    }
+    guard snapshot.encoding == .premultipliedBGRA8SRGB,
+          let rgba = try? CanvasPixelCodec.straightRGBA8(fromCanvasBGRA: snapshot.pixelData, width: snapshot.width,
+            height: snapshot.height, bytesPerRow: snapshot.bytesPerRow),
+          let provider = CGDataProvider(data: rgba as CFData) else { return nil }
     guard let cgImage = CGImage(
         width: snapshot.width,
         height: snapshot.height,
         bitsPerComponent: 8,
         bitsPerPixel: 32,
-        bytesPerRow: snapshot.bytesPerRow,
+        bytesPerRow: snapshot.width * 4,
         space: CGColorSpace(name: CGColorSpace.sRGB)!,
-        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
         provider: provider,
         decode: nil,
         shouldInterpolate: true,
@@ -151,28 +143,4 @@ private func makeSnapshot(
     }
 
     return CanonicalImageDecoder.snapshot(from: cgImage, fittingWithin: maximumSize, preservesWideGamut: preservesWideGamut)
-}
-
-private func bgraBytesToRGBA(_ bytes: [UInt8]) -> [UInt8] {
-    guard !bytes.isEmpty else { return bytes }
-    var rgba = bytes
-    for index in stride(from: 0, to: bytes.count, by: 4) {
-        rgba[index] = bytes[index + 2]
-        rgba[index + 1] = bytes[index + 1]
-        rgba[index + 2] = bytes[index]
-        rgba[index + 3] = bytes[index + 3]
-    }
-    return rgba
-}
-
-private func rgbaBytesToBGRA(_ bytes: [UInt8]) -> [UInt8] {
-    guard !bytes.isEmpty else { return bytes }
-    var bgra = bytes
-    for index in stride(from: 0, to: bytes.count, by: 4) {
-        bgra[index] = bytes[index + 2]
-        bgra[index + 1] = bytes[index + 1]
-        bgra[index + 2] = bytes[index]
-        bgra[index + 3] = bytes[index + 3]
-    }
-    return bgra
 }

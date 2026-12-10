@@ -43,6 +43,26 @@ struct BrushTipImageAsset: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+extension KeyedDecodingContainer {
+    func decodeBrushTipAssets(forKey key: Key) throws -> [BrushTipImageAsset] {
+        let assets = try decodeIfPresent([BrushTipImageAsset].self, forKey: key) ?? []
+        var masks: [BrushTipImageAssetID: Data] = [:]
+        var unique: [BrushTipImageAsset] = []
+        for asset in assets {
+            if let previous = masks[asset.id] {
+                guard previous == asset.maskData else {
+                    throw DecodingError.dataCorruptedError(forKey: key, in: self,
+                        debugDescription: "同一笔尖素材标识包含不同的像素数据")
+                }
+            } else {
+                masks[asset.id] = asset.maskData
+                unique.append(asset)
+            }
+        }
+        return unique
+    }
+}
+
 enum BrushTipImageAssetSystem {
     static func archivedWorkspace(_ state: WorkspaceState) -> (workspace: WorkspaceState, assets: [BrushTipImageAsset]) {
         var collector = AssetCollector()

@@ -3,6 +3,32 @@ import Testing
 @testable import ArtFlex
 
 struct HistoryControllerTests {
+    @Test @MainActor
+    func historyPressureMovesRowsButAnOriginIsRestoredByStateIdentity() throws {
+        let h = try BrushHistoryHarness(canvasSize: .init(width: 16, height: 16))
+        var states = [h.history.currentStateID]
+        for step in 1...6 {
+            try h.history.captureCheckpoint(captureMode: .metadataOnly)
+            h.workspaceStore.updateDocument { $0.metadata.name = "drawing \(step)" }
+            states.append(h.history.currentStateID)
+        }
+        #expect(try h.history.undo())
+        let origin = h.history.currentStateID
+        let oldPosition = h.history.visibleTimeline.currentAppliedEntryCount
+        #expect(origin == states[5])
+        #expect(try h.history.undo())
+        h.history.relieveMemoryPressure(critical: true)
+        #expect(h.history.visibleTimeline.navigationPlan(toAppliedEntryCount: oldPosition) == nil)
+        #expect(h.history.navigationPlan(toStateID: states[0]) == nil)
+        #expect(h.history.navigationPlan(toStateID: states[6]) == nil)
+        #expect(h.history.navigationPlan(toStateID: states[2])?.undoStepCount == 2)
+        #expect(h.history.navigationPlan(toStateID: states[4])?.totalStepCount == 0)
+        #expect(h.history.navigationPlan(toStateID: origin)?.redoStepCount == 1)
+        #expect(try h.history.redo())
+        #expect(h.history.currentStateID == origin)
+        #expect(h.workspaceStore.state.document.metadata.name == "drawing 5")
+    }
+
     @Test(arguments: [false, true]) @MainActor
     func fullHistoryRestoreKeepsSparseTransparentLayersSparse(highPrecision: Bool) throws {
         let h = try BrushHistoryHarness(canvasSize: .init(width: 2048, height: 2048), usesSparseStorage: true,

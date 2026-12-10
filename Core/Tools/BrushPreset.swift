@@ -589,7 +589,7 @@ struct BrushLibraryArchive: Codable, Sendable, Equatable {
         version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
         library = try container.decode(BrushLibraryState.self, forKey: .library)
         tipImageLibrary = try container.decodeIfPresent(TipImageLibraryState.self, forKey: .tipImageLibrary) ?? .empty
-        tipImageAssets = try container.decodeIfPresent([BrushTipImageAsset].self, forKey: .tipImageAssets) ?? []
+        tipImageAssets = try container.decodeBrushTipAssets(forKey: .tipImageAssets)
     }
 
     func encode(to encoder: Encoder) throws {

@@ -3,6 +3,26 @@ import Testing
 @testable import ArtFlex
 
 struct ProjectPackageTests {
+    @Test func duplicateImportedBrushTipAssetsHaveOneUnambiguousMeaning() throws {
+        let tip = BrushTipImageAsset(maskData: Data([5, 80, 251]))
+        var package = ProjectPackage.fromWorkspace(.stageOneDefault, layerSnapshots: [])
+        package.tipImageAssets = [tip, tip]
+        var library = BrushLibraryArchive(library: .stageOneDefault, tipImageAssets: [tip, tip])
+        let encoder = JSONEncoder(), decoder = JSONDecoder()
+        let projectBytes = try encoder.encode(package)
+        let libraryBytes = try encoder.encode(library)
+        #expect(try decoder.decode(ProjectPackage.self, from: projectBytes).tipImageAssets == [tip])
+        #expect(try decoder.decode(BrushLibraryArchive.self, from: libraryBytes).tipImageAssets == [tip])
+
+        let conflicting = BrushTipImageAsset(id: tip.id, maskData: Data([9]))
+        package.tipImageAssets = [tip, conflicting]
+        library.tipImageAssets = [tip, conflicting]
+        let conflictingProject = try encoder.encode(package)
+        let conflictingLibrary = try encoder.encode(library)
+        #expect(throws: DecodingError.self) { try decoder.decode(ProjectPackage.self, from: conflictingProject) }
+        #expect(throws: DecodingError.self) { try decoder.decode(BrushLibraryArchive.self, from: conflictingLibrary) }
+    }
+
     @Test
     func layerHistorySnapshotDecodesLegacyMissingOriginAsZero() throws {
         let json = """

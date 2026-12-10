@@ -254,9 +254,34 @@ struct ProjectArchiveV2Tests {
         let restored = try ProjectArchiveV2Reader().read(from: archiveURL)
 
         #expect(manifest.savedSnapshots.count == 1)
+        #expect(manifest.minimumReaderVersion == 2)
         #expect(manifest.savedSnapshots[0].asset.compression == .zlib)
         #expect(manifest.savedSnapshots[0].asset.relativePath.hasPrefix("snapshots/"))
         #expect(restored == payload)
+    }
+
+    @Test func mixedSizeSnapshotRequiresAnHonestReaderVersionAndFitsArchiveLimits() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let archive = root.appendingPathComponent("Cropped.artflex")
+        var payload = try makePayload(pixelSeed: 32)
+        let descriptor = PersistentCanvasSnapshotDescriptor(displayName: "裁剪前", canvasSize: .init(width: 6, height: 4),
+            pixelResourceID: CanvasPixelResourceID())
+        payload.savedSnapshots = [.init(descriptor: descriptor, pixels: .init(width: 6, height: 4, bytesPerRow: 24,
+            pixelData: Data(repeating: 13, count: 96)))]
+        var manifest = try ProjectArchiveV2Writer().write(payload, to: archive)
+        #expect(manifest.minimumReaderVersion == ProjectArchiveV2Manifest.independentSnapshotSizeReaderVersion)
+        var limits = ProjectArchiveReadLimits.standard
+        limits.maximumCanvasEdge = 4
+        #expect(throws: ProjectArchiveV2Error.invalidSavedSnapshot(descriptor.id)) {
+            try ProjectArchiveV2Reader(limits: limits).inspect(from: archive)
+        }
+        manifest.minimumReaderVersion -= 1
+        try makeEncoder().encode(manifest).write(to: archive.appendingPathComponent(ProjectArchiveV2Manifest.manifestFilename))
+        let reader = ProjectArchiveV2Reader()
+        #expect(throws: ProjectArchiveV2Error.invalidSavedSnapshot(descriptor.id)) { try reader.inspect(from: archive) }
+        #expect(throws: ProjectArchiveV2Error.invalidSavedSnapshot(descriptor.id)) { try reader.validateArchive(at: archive) }
+        #expect(throws: ProjectArchiveV2Error.invalidSavedSnapshot(descriptor.id)) { try reader.read(from: archive) }
     }
 
     @Test

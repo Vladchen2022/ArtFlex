@@ -16,6 +16,10 @@ ROOT = Path(__file__).resolve().parents[3]
 DIST = Path(__file__).resolve().parent
 MANIFEST = 'BuildManifest.json'
 
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
 def run(*args):
     return subprocess.check_output(args, cwd=ROOT, text=True).strip()
 
@@ -45,23 +49,23 @@ def binary_uuid(path):
 
 def verify_products(products):
     data = json.loads((products / MANIFEST).read_text())
-    assert data['sourceFingerprint'] == source_digest(), 'Source changed since build; rebuild first'
-    assert data['executableSHA256'] == digest(products / 'ArtFlex'), 'Build executable changed'
-    assert data['resourcesSHA256'] == tree_digest(products / 'ArtFlex_ArtFlex.bundle'), 'Build resources changed'
-    assert data['binaryUUID'] == binary_uuid(products / 'ArtFlex'), 'Build UUID mismatch'
+    require(data['sourceFingerprint'] == source_digest(), 'Source changed since build; rebuild first')
+    require(data['executableSHA256'] == digest(products / 'ArtFlex'), 'Build executable changed')
+    require(data['resourcesSHA256'] == tree_digest(products / 'ArtFlex_ArtFlex.bundle'), 'Build resources changed')
+    require(data['binaryUUID'] == binary_uuid(products / 'ArtFlex'), 'Build UUID mismatch')
     for name, expected in data.get('dependencyResourcesSHA256', {}).items():
-        assert tree_digest(products / name) == expected, 'Dependency resource mismatch: ' + name
+        require(tree_digest(products / name) == expected, 'Dependency resource mismatch: ' + name)
     return data
 
 def verify_app(app):
     data = json.loads((app / 'Contents/Resources' / MANIFEST).read_text())
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
-    assert data['buildVersion'] == info['CFBundleVersion'], 'Bundle/manifest version mismatch'
-    assert data['binaryUUID'] == binary_uuid(app / 'Contents/MacOS/ArtFlex'), 'Installed UUID mismatch'
-    assert data['resourcesSHA256'] == tree_digest(app / 'Contents/Resources/ArtFlex_ArtFlex.bundle'), 'Installed resource mismatch'
-    assert (app / 'Contents/Resources' / info['CFBundleIconFile']).is_file(), 'Missing icon'
+    require(data['buildVersion'] == info['CFBundleVersion'], 'Bundle/manifest version mismatch')
+    require(data['binaryUUID'] == binary_uuid(app / 'Contents/MacOS/ArtFlex'), 'Installed UUID mismatch')
+    require(data['resourcesSHA256'] == tree_digest(app / 'Contents/Resources/ArtFlex_ArtFlex.bundle'), 'Installed resource mismatch')
+    require((app / 'Contents/Resources' / info['CFBundleIconFile']).is_file(), 'Missing icon')
     for name, expected in data.get('dependencyResourcesSHA256', {}).items():
-        assert tree_digest(app / 'Contents/Resources' / name) == expected, 'Installed dependency resource mismatch: ' + name
+        require(tree_digest(app / 'Contents/Resources' / name) == expected, 'Installed dependency resource mismatch: ' + name)
     subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True)
     return data
 
@@ -77,15 +81,15 @@ def swap_installed_bundles(first, second):
 
 def install(source, target, legacy_verified=False):
     source, target = source.resolve(), target.absolute()
-    assert source != target and target.suffix == '.app', 'Choose a different .app destination'
+    require(source != target and target.suffix == '.app', 'Choose a different .app destination')
     def verify(path):
         if legacy_verified:
             subprocess.run(['codesign', '--verify', '--deep', '--strict', str(path)], check=True)
-            assert tree_digest(path) == legacy_verified, 'Rollback backup differs from recorded bytes'
+            require(tree_digest(path) == legacy_verified, 'Rollback backup differs from recorded bytes')
         else: verify_app(path)
     verify(source)
     # Refuse replacing running builds, even if launched by another bundle alias.
-    assert subprocess.run(['pgrep', '-x', 'ArtFlex'], stdout=subprocess.DEVNULL).returncode != 0, 'Quit ArtFlex before installation'
+    require(subprocess.run(['pgrep', '-x', 'ArtFlex'], stdout=subprocess.DEVNULL).returncode == 1, 'Quit ArtFlex before installation')
     target.parent.mkdir(parents=True, exist_ok=True)
     backup_root = ROOT / '.build/install-backups'
     backup_root.mkdir(parents=True, exist_ok=True)
@@ -102,7 +106,7 @@ def install(source, target, legacy_verified=False):
             subprocess.run(['ditto', str(target), str(backup)], check=True)
             # Verify backup byte identity before touching the old installation.
             backup_hash = tree_digest(backup)
-            assert tree_digest(target) == backup_hash, 'Backup differs from installed application'
+            require(tree_digest(target) == backup_hash, 'Backup differs from installed application')
             backup.with_suffix('.json').write_text(json.dumps({'backup': str(backup), 'target': str(target), 'sha256': backup_hash}, indent=2))
             swap_installed_bundles(staging, target)
             exchanged = True
@@ -142,7 +146,7 @@ if __name__ == '__main__':
     if args.command == 'build':
         before = source_digest()
         subprocess.run(['swift', 'build', '-c', args.configuration], cwd=ROOT, check=True)
-        assert before == source_digest(), 'Source changed during build; no manifest created'
+        require(before == source_digest(), 'Source changed during build; no manifest created')
         products = Path(run('swift', 'build', '-c', args.configuration, '--show-bin-path'))
         info = plistlib.loads((DIST / 'Info.plist').read_bytes())
         paths = source_files()
@@ -161,6 +165,6 @@ if __name__ == '__main__':
     elif args.command == 'rollback':
         record = json.loads(args.record.read_text())
         backup = Path(record['backup'])
-        assert backup.parent == ROOT / '.build/install-backups', 'Not an ArtFlex install backup'
-        assert tree_digest(backup) == record['sha256'], 'Backup changed'
+        require(backup.parent == ROOT / '.build/install-backups', 'Not an ArtFlex install backup')
+        require(tree_digest(backup) == record['sha256'], 'Backup changed')
         install(backup, Path(record['target']), legacy_verified=record['sha256'])

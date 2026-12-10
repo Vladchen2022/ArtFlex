@@ -3,6 +3,16 @@ import Testing
 @testable import ArtFlex
 
 struct DocumentResourceBudgetPolicyTests {
+    @Test func croppedCanvasBudgetsExistingSnapshotsAtTheirOriginalSizes() {
+        let policy = DocumentResourceBudgetPolicy(maximumInteractiveResidentBytes: 400,
+            maximumSavePeakBytes: 10_000, maximumArchiveUncompressedBytes: Int.max, estimatedTransientBytesPerPixel: 0)
+        let assessment = policy.assess(canvasSize: .init(width: 2, height: 2), paintLayerCount: 1,
+            maskCount: 0, savedSnapshotCount: 2, knownSnapshotByteCounts: [320], measuredGPUResidentBytes: 100)
+        #expect(assessment.footprint.savedSnapshotBytes == 336)
+        #expect(assessment.footprint.estimatedInteractiveResidentBytes == 436)
+        #expect(!assessment.isSupported)
+    }
+
     @Test @MainActor func ledgerSumsDocumentsAndReleasesDeadOwnersAndFailedReservations() throws {
         final class Owner { var bytes: Int; init(_ bytes: Int) { self.bytes = bytes } }
         let budget = WorkingResourceBudget(maximumBytes: 100)

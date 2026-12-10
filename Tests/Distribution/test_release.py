@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,19 @@ MODULE = Path(__file__).resolve().parents[2] / "Platform/macOS/Distribution/rele
 SPEC = importlib.util.spec_from_file_location("artflex_release", MODULE)
 release = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(release)
+
+
+class ReleasePreflightTests(unittest.TestCase):
+    def test_stale_build_is_rejected_with_python_optimization(self):
+        with tempfile.TemporaryDirectory() as products:
+            manifest = Path(products) / "BuildManifest.json"
+            manifest.write_text(json.dumps({"sourceFingerprint": "out-of-date"}))
+            result = subprocess.run(
+                [sys.executable, "-O", str(MODULE), "verify-products", products],
+                capture_output=True, text=True
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Source changed since build", result.stderr)
 
 
 class InstallationTests(unittest.TestCase):

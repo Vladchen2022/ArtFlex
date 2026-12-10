@@ -74,6 +74,31 @@ struct HistoryDiskCacheTests {
         #expect(!payload.spill())
     }
 
+    @Test func transientWriteFailureCanSpillTheSameUndoAfterDiskRecovers() async throws {
+        let location = root()
+        try Data([1]).write(to: location)
+        defer { try? FileManager.default.removeItem(at: location) }
+        let cache = HistoryDiskCache(rootURL: location)
+        let source = [snapshot(value: 17)]
+        let payload = HistoryPixelPayload(source, cache: cache)
+        #expect(payload.spill())
+        cache.waitForPendingWrites()
+        #expect(try payload.read() == source)
+        #expect(cache.lastFailure != nil)
+        #expect(!payload.spill())
+        try FileManager.default.removeItem(at: location)
+
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !payload.spill(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        cache.waitForPendingWrites()
+        #expect(payload.diskBytes > 0)
+        #expect(payload.residentBytes == 0)
+        #expect(cache.lastFailure == nil)
+        #expect(try payload.read() == source)
+    }
+
     @Test func diskBudgetRejectsAdditionalEntryWithoutDiscardingIt() throws {
         let location = root()
         defer { try? FileManager.default.removeItem(at: location) }

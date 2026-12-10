@@ -5,6 +5,35 @@ import Testing
 
 @MainActor
 struct SoftSelectionTransformCoverageTests {
+    @Test(arguments: [CanvasPixelEncoding.premultipliedBGRA8SRGB, .premultipliedRGBA16FloatLinear])
+    func softTextureEdgesMixLinearColorAndRejectIncompleteMasks(encoding: CanvasPixelEncoding) throws {
+        let bpp = encoding.bytesPerPixel
+        func makeSnapshot(_ value: LinearPremultipliedColor, padding: Int) -> LayerTextureSnapshot {
+            let rowBytes = bpp + padding
+            var data = Data(count: rowBytes * 3)
+            data.withUnsafeMutableBytes { bytes in
+                for y in 0..<3 { CanvasPixelCodec.write(value, into: bytes, offset: y * rowBytes, encoding: encoding) }
+            }
+            return .init(width: 1, height: 3, bytesPerRow: rowBytes, pixelData: data, encoding: encoding)
+        }
+        let base = makeSnapshot(.init(red: 0.3, green: 0.1, blue: 0.05, alpha: 0.5), padding: 4)
+        let overlay = makeSnapshot(.init(red: 0.05, green: 0.25, blue: 0.5, alpha: 0.75), padding: 0)
+        let mask = SelectionMaskRegion(originX: 4, originY: 6, width: 1, height: 3, alphaBytes: Data([0, 128, 255]))
+        let result = try SelectionSnapshotCompositor.composite(base: base, overlay: overlay, using: mask)
+        #expect(result.linearPixel(x: 0, y: 0) == base.linearPixel(x: 0, y: 0))
+        #expect(result.linearPixel(x: 0, y: 2) == overlay.linearPixel(x: 0, y: 2))
+        let mixed = result.linearPixel(x: 0, y: 1)
+        #expect(abs(mixed.red - 0.175) < 0.005)
+        #expect(abs(mixed.green - 0.175) < 0.005)
+        #expect(abs(mixed.blue - 0.275) < 0.005)
+        #expect(abs(mixed.alpha - 0.625) < 0.005)
+        var incomplete = mask
+        incomplete.alphaBytes.removeLast()
+        #expect(throws: (any Error).self) {
+            try SelectionSnapshotCompositor.composite(base: base, overlay: overlay, using: incomplete)
+        }
+    }
+
     @Test func fractionalCutMoveOverlapAndIdentityPreserveDefinedCoverage() async throws {
         for encoding in [CanvasPixelEncoding.premultipliedBGRA8SRGB, .premultipliedRGBA16FloatLinear] {
             let metal = try #require(MetalDeviceContext())

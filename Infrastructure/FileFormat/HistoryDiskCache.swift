@@ -10,6 +10,7 @@ final class HistoryDiskCache: @unchecked Sendable {
     private let lock = NSLock()
     private var reservedBytes = 0
     private var failure: String?
+    private var retryAfter: ContinuousClock.Instant?
 
     init(rootURL: URL, maximumBytes: Int = defaultMaximumBytes) {
         directoryURL = rootURL.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -25,9 +26,14 @@ final class HistoryDiskCache: @unchecked Sendable {
     var reservedByteCount: Int { lock.withLock { reservedBytes } }
     var lastFailure: String? { lock.withLock { failure } }
 
+    // Drawing may request a spill on every stroke. Back off after I/O failure and
+    // let a later checkpoint retry automatically once the volume is writable.
+    private var retryIsDue: Bool { retryAfter.map { ContinuousClock.now >= $0 } ?? true }
+    fileprivate var mayWrite: Bool { lock.withLock { retryIsDue } }
+
     fileprivate func reserve(_ bytes: Int) -> Bool {
         lock.withLock {
-            guard failure == nil, bytes <= maximumBytes - reservedBytes else { return false }
+            guard retryIsDue, bytes <= maximumBytes - reservedBytes else { return false }
             reservedBytes += bytes
             return true
         }
@@ -54,7 +60,18 @@ final class HistoryDiskCache: @unchecked Sendable {
     }
 
     fileprivate func recordFailure(_ error: Error) {
-        lock.withLock { failure = "撤销缓存写入失败，已保留内存记录：\(error.localizedDescription)" }
+        lock.withLock {
+            guard retryIsDue else { return }
+            failure = "撤销缓存写入失败，已保留内存记录：\(error.localizedDescription)"
+            retryAfter = ContinuousClock.now.advanced(by: .seconds(2))
+        }
+    }
+
+    fileprivate func recordVerifiedWrite() {
+        lock.withLock {
+            retryAfter = nil
+            failure = nil
+        }
     }
 
     /// Test/diagnostic barrier; never used by drawing or checkpoint capture.
@@ -142,7 +159,6 @@ final class HistoryPixelPayload: @unchecked Sendable {
     private var snapshots: [LayerHistorySnapshot]?
     private var archive: HistoryDiskArchive?
     private var pending = false
-    private var failed = false
     private var discarded = false
     private var reservation = 0
 
@@ -188,15 +204,14 @@ final class HistoryPixelPayload: @unchecked Sendable {
     @discardableResult
     func spill() -> Bool {
         guard let cache, rawByteCount > 0 else { return false }
-        let accepted = lock.withLock {
+        return lock.withLock {
             if archive != nil || pending { return true }
-            guard !failed, !discarded, cache.reserve(rawByteCount) else { return false }
+            guard !discarded, cache.reserve(rawByteCount) else { return false }
             reservation = rawByteCount
             pending = true
+            cache.submit(self)
             return true
         }
-        if accepted { cache.submit(self) }
-        return accepted
     }
 
     func discard() {
@@ -217,7 +232,7 @@ final class HistoryPixelPayload: @unchecked Sendable {
               let source = lock.withLock({ !discarded && pending ? snapshots : nil }) else { return }
         let url = cache.directoryURL.appendingPathComponent(UUID().uuidString + ".pixels")
         do {
-            guard cache.lastFailure == nil else { throw HistoryDiskError.unavailable }
+            guard cache.mayWrite else { throw HistoryDiskError.unavailable }
             try FileManager.default.createDirectory(at: cache.directoryURL, withIntermediateDirectories: true)
             guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
                 throw CocoaError(.fileWriteUnknown)
@@ -251,6 +266,7 @@ final class HistoryPixelPayload: @unchecked Sendable {
             // Verify the bytes actually written before surrendering the only RAM copy.
             // Chunked verification avoids allocating a second complete history entry.
             try completed.validate()
+            cache.recordVerifiedWrite()
             let keep = lock.withLock {
                 pending = false
                 guard !discarded else { return false }
@@ -263,7 +279,6 @@ final class HistoryPixelPayload: @unchecked Sendable {
             try? FileManager.default.removeItem(at: url)
             let released = lock.withLock { () -> Int in
                 pending = false
-                failed = true
                 let bytes = reservation
                 reservation = 0
                 return bytes

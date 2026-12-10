@@ -53,6 +53,7 @@ final class ProjectOpenCoordinator {
                             paintLayerCount: inspection.workspace.document.paintLayers.count,
                             maskCount: inspection.workspace.document.paintLayers.filter { $0.mask != nil }.count,
                             savedSnapshotCount: inspection.savedSnapshotCount,
+                            knownSnapshotByteCounts: inspection.savedSnapshotByteCounts,
                             referenceImageBytes: inspection.referenceArchiveBytes,
                             referenceImageResidentBytes: inspection.estimatedReferenceResidentBytes,
                             pixelFormat: inspection.workspace.document.colorStandard.pixelFormat,

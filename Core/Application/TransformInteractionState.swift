@@ -783,7 +783,13 @@ func meshWarpInteractionMode(
     return .move
 }
 
+enum TransformSwitchDestination: Sendable, Equatable {
+    case tool(ToolKind)
+    case layer(LayerID)
+}
+
 struct TransformInteractionState: Sendable, Equatable {
+    var destinationAfterApply: TransformSwitchDestination?
     var dragStartPoint: CanvasPoint?
     var accumulatedOffset: CanvasPoint = .init(x: 0, y: 0)
     var isActive = false
@@ -862,6 +868,7 @@ struct TransformInteractionState: Sendable, Equatable {
     }
 
     mutating func reset() {
+        destinationAfterApply = nil
         dragStartPoint = nil
         accumulatedOffset = .init(x: 0, y: 0)
         interactionMode = .move

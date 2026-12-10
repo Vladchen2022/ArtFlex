@@ -51,6 +51,7 @@ struct DocumentResourceBudgetPolicy: Sendable, Equatable {
         paintLayerCount: Int,
         maskCount: Int,
         savedSnapshotCount: Int,
+        knownSnapshotByteCounts: [Int] = [],
         referenceImageBytes: Int = 0,
         referenceImageResidentBytes: Int? = nil,
         historyResidentBytes: Int = 0,
@@ -70,26 +71,19 @@ struct DocumentResourceBudgetPolicy: Sendable, Equatable {
         )
         let maskBytes = Self.saturatingMultiply(pixelCount, max(0, maskCount))
         let liveLayerBytes = Self.saturatingAdd(contentBytes, maskBytes)
-        let savedSnapshotBytes = Self.saturatingMultiply(
-            Self.saturatingMultiply(pixelCount, max(0, savedSnapshotCount)),
-            pixelFormat.encoding.bytesPerPixel
-        )
+        let canvasBytes = Self.saturatingMultiply(pixelCount, pixelFormat.encoding.bytesPerPixel)
+        let newSnapshotBytes = Self.saturatingMultiply(canvasBytes, max(0, max(0, savedSnapshotCount) - knownSnapshotByteCounts.count))
+        let savedSnapshotBytes = knownSnapshotByteCounts.reduce(newSnapshotBytes, Self.saturatingAdd)
         let transientBytes = Self.saturatingMultiply(pixelCount, estimatedTransientBytesPerPixel * (pixelFormat == .rgba16Float ? 2 : 1))
         let resolvedReferenceResidentBytes = max(
             0,
             Self.saturatingAdd(referenceImageResidentBytes ?? referenceImageBytes, max(0, editableSourceResidentBytes))
         )
-        let persistentInteractiveBytes = Self.saturatingAdd(
-            Self.saturatingAdd(max(0, allocatedLayerBytes ?? liveLayerBytes), savedSnapshotBytes),
-            Self.saturatingAdd(
-                resolvedReferenceResidentBytes,
-                max(0, historyResidentBytes)
-            )
-        )
-        let measuredResident = Self.saturatingAdd(max(0, measuredGPUResidentBytes ?? 0),
+        let retainedCPUBytes = Self.saturatingAdd(savedSnapshotBytes,
             Self.saturatingAdd(resolvedReferenceResidentBytes, max(0, historyResidentBytes)))
+        let gpuBytes = max(0, allocatedLayerBytes ?? liveLayerBytes, measuredGPUResidentBytes ?? 0)
         let interactiveBytes = Self.saturatingAdd(
-            Self.saturatingAdd(max(persistentInteractiveBytes, measuredResident), transientBytes),
+            Self.saturatingAdd(Self.saturatingAdd(gpuBytes, retainedCPUBytes), transientBytes),
             Self.saturatingAdd(Self.saturatingAdd(max(0, additionalWorkingBytes), max(0, reservedWorkingBytes)), max(0, otherDocumentResidentBytes))
         )
         let captureBytes = Self.saturatingAdd(
@@ -97,7 +91,7 @@ struct DocumentResourceBudgetPolicy: Sendable, Equatable {
             Self.saturatingAdd(max(0, referenceImageBytes), max(0, editableSourceBytes))
         )
         let largestAssetBytes = max(
-            Self.saturatingMultiply(pixelCount, pixelFormat.encoding.bytesPerPixel),
+            max(canvasBytes, knownSnapshotByteCounts.max() ?? 0),
             max(max(0, referenceImageBytes), max(0, editableSourceBytes))
         )
         let savePeakBytes = Self.saturatingAdd(

@@ -59,7 +59,7 @@ struct SnapshotCompareGridView: View {
 
             Spacer(minLength: 10)
 
-            Button("应用于主画布") {
+            Button(applyButtonTitle) {
                 hostViewModel.applySelectedSavedSnapshotToMainCanvas()
             }
             .buttonStyle(.borderedProminent)
@@ -82,6 +82,16 @@ struct SnapshotCompareGridView: View {
             RoundedRectangle(cornerRadius: 12)
                 .fill(Color.white.opacity(0.08))
         )
+    }
+
+    private var applyButtonTitle: String {
+        guard let id = session.selectedSnapshotID, let entry = hostViewModel.savedSnapshot(with: id) else {
+            return "应用于主画布"
+        }
+        let canvas = hostViewModel.workspace.document.canvasSize
+        if entry.snapshot.width > canvas.width || entry.snapshot.height > canvas.height { return "缩小并居中应用" }
+        if entry.snapshot.width != canvas.width || entry.snapshot.height != canvas.height { return "原尺寸居中应用" }
+        return "应用于主画布"
     }
 
     private var snapshotFilmstrip: some View {

@@ -580,6 +580,143 @@ struct WorkspaceViewModelPixelHistoryTests {
     }
 
     @Test @MainActor
+    func bucketFailuresPreservePixelsRedoAndDirtyStateAndAllowRetry() throws {
+        for standard in [ArtColorStandard.stageOneDefault, .highPrecision] {
+            let h = try PixelHistoryHarness(colorStandard: standard)
+            let id = h.viewModel.workspace.document.activeLayerID
+            func pixels() throws -> LayerTextureSnapshot { try h.snapshot(layerID: id) }
+            h.viewModel.setSelectedColor(.init(red: 1, green: 0, blue: 0, alpha: 1))
+            h.viewModel.fillAtPoint(.init(x: 20, y: 20))
+            let red = try pixels()
+            h.viewModel.undo()
+            h.viewModel.hasUnsavedChanges = false
+            let blank = try pixels()
+            #expect(blank != red)
+            let timeline = h.viewModel.visibleHistoryTimeline
+            let key = LayerResourceKey(layerID: id, kind: .content)
+            let cursor = h.bootstrap.layerSurfaceStore.changeJournal(for: key).cursor
+            h.viewModel.setSelectedColor(.init(red: 0, green: 0, blue: 1, alpha: 1))
+            for stage in 0..<3 {
+                h.bootstrap.layerSurfaceStore.debugPreventsTextureAllocation = stage == 0
+                h.bootstrap.textureSerializer.debugRejectsRestoreCompletion = stage == 1
+                h.bootstrap.historyController.debugPreventsCheckpointCapture = stage == 2
+                h.viewModel.fillAtPoint(.init(x: 20, y: 20))
+                #expect(h.viewModel.status?.kind == .error)
+                #expect(try pixels() == blank)
+                #expect(h.viewModel.visibleHistoryTimeline == timeline)
+                #expect(h.bootstrap.layerSurfaceStore.changeJournal(for: key).cursor == cursor)
+                #expect(!h.viewModel.hasUnsavedChanges)
+            }
+            h.bootstrap.layerSurfaceStore.debugPreventsTextureAllocation = false
+            h.bootstrap.textureSerializer.debugRejectsRestoreCompletion = false
+            h.bootstrap.historyController.debugPreventsCheckpointCapture = false
+            h.viewModel.redo()
+            #expect(try pixels() == red)
+            h.viewModel.fillAtPoint(.init(x: 20, y: 20))
+            #expect(h.viewModel.status?.kind == .success)
+            #expect(try pixels() != red)
+            h.viewModel.undo()
+            #expect(try pixels() == red)
+        }
+    }
+
+    @Test @MainActor
+    func asynchronousBucketDoesNotFillAnAbandonedLayerOrNewSelection() async throws {
+        for changeSelection in [false, true] {
+            let h = try PixelHistoryHarness()
+            let other = h.viewModel.workspace.document.activeLayerID
+            let target = h.addLayer()
+            let before = try h.snapshot(layerID: target)
+            h.viewModel.setSelectedColor(.init(red: 0, green: 1, blue: 0, alpha: 1))
+            h.viewModel.requestFillAtPoint(.init(x: 32, y: 32))
+            #expect(h.viewModel.isBucketFillInProgress)
+            if changeSelection { h.viewModel.selectAllCanvas() }
+            else { h.viewModel.selectLayer(other) }
+            let state = h.bootstrap.historyController.currentStateID
+            for _ in 0..<300 where h.viewModel.isBucketFillInProgress {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(!h.viewModel.isBucketFillInProgress)
+            #expect(h.bootstrap.historyController.currentStateID == state)
+            #expect(try h.snapshot(layerID: target) == before)
+        }
+    }
+
+    @Test @MainActor
+    func synchronousPreviewRestoreFailureKeepsOriginForRetry() throws {
+        let h = try PixelHistoryHarness()
+        let id = h.viewModel.workspace.document.activeLayerID
+        try h.drawBrushStroke(on: id, points: [.init(location: .init(x: 20, y: 20), pressure: 1)])
+        #expect(h.viewModel.flushBrushEditingBoundary(reason: "preview.retry"))
+        h.viewModel.hasUnsavedChanges = false
+        let painted = try h.snapshot(layerID: id)
+        let origin = h.bootstrap.historyController.currentStateID
+        h.viewModel.prepareVisibleHistoryPresentation()
+        h.viewModel.previewVisibleHistory(toAppliedEntryCount: 0)
+        let blank = try h.snapshot(layerID: id)
+        #expect(blank != painted)
+
+        h.bootstrap.textureSerializer.debugRejectsRestoreCompletion = true
+        h.viewModel.cancelVisibleHistoryPreview()
+        h.bootstrap.textureSerializer.debugRejectsRestoreCompletion = false
+        #expect(h.viewModel.visibleHistoryPreviewTargetCount == 0)
+        #expect(h.viewModel.hasUnsavedChanges)
+        #expect(try h.snapshot(layerID: id) == blank)
+
+        h.viewModel.cancelVisibleHistoryPreview()
+        #expect(h.bootstrap.historyController.currentStateID == origin)
+        #expect(try h.snapshot(layerID: id) == painted)
+        #expect(h.viewModel.visibleHistoryPreviewTargetCount == nil)
+        #expect(!h.viewModel.hasUnsavedChanges)
+    }
+
+    @Test @MainActor
+    func previewDoesNotAcceptAnotherStateAtTheSameHistoryIndex() throws {
+        let h = try PixelHistoryHarness()
+        let history = h.bootstrap.historyController
+        h.viewModel.setActiveLayerOpacity(0.5)
+        h.viewModel.hasUnsavedChanges = false
+        h.viewModel.prepareVisibleHistoryPresentation()
+        let original = history.currentStateID
+        h.viewModel.previewVisibleHistory(toAppliedEntryCount: 0)
+        // Replace the history tail without moving the UI's row number.
+        try history.captureCheckpoint(captureMode: .metadataOnly)
+        h.bootstrap.workspaceStore.updateDocument { $0.metadata.name = "Changed after preview" }
+        #expect(history.currentStateID != original)
+        #expect(history.visibleTimeline.currentAppliedEntryCount == 1)
+        h.viewModel.cancelVisibleHistoryPreview()
+        #expect(h.viewModel.status?.kind == .error)
+        #expect(h.viewModel.hasUnsavedChanges)
+        #expect(h.viewModel.visibleHistoryPreviewTargetCount == nil)
+        h.viewModel.cancelVisibleHistoryPreview()
+        #expect(h.viewModel.hasUnsavedChanges)
+    }
+
+    @Test @MainActor
+    func rejectedColdHistoryJumpKeepsTheSavedDocumentClean() async throws {
+        let h = try PixelHistoryHarness()
+        let history = h.bootstrap.historyController
+        let disk = try #require(history.debugDiskCache)
+        for step in 0..<10 {
+            try history.captureCheckpoint()
+            h.bootstrap.workspaceStore.updateDocument { $0.metadata.name = "drawing \(step)" }
+            disk.waitForPendingWrites()
+        }
+        h.viewModel.hasUnsavedChanges = false
+        let savedState = history.currentStateID
+        let files = try FileManager.default.contentsOfDirectory(at: disk.directoryURL, includingPropertiesForKeys: nil)
+        #expect(!files.isEmpty)
+        for file in files { try Data([0]).write(to: file) }
+        h.viewModel.navigateVisibleHistory(toAppliedEntryCount: 0)
+        for _ in 0..<300 where h.viewModel.isHistoryNavigating {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(h.viewModel.status?.kind == .error)
+        #expect(history.currentStateID == savedState)
+        #expect(!h.viewModel.hasUnsavedChanges)
+    }
+
+    @Test @MainActor
     func diskFailureDuringHistoryPreviewDoesNotClaimSuccessfulRestore() async throws {
         let harness = try PixelHistoryHarness()
         let layerID = harness.viewModel.workspace.document.activeLayerID
@@ -1686,7 +1823,9 @@ struct WorkspaceViewModelPixelHistoryTests {
     @Test
     @MainActor
     func cutAndPastePixelsSupportUndoRedo() throws {
-        let harness = try PixelHistoryHarness()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let harness = try PixelHistoryHarness(clipboard: board)
         let layerID = harness.viewModel.workspace.document.activeLayerID
 
         try fillOpaqueRect(
@@ -3530,7 +3669,7 @@ private struct PixelHistoryHarness {
     let bootstrap: AppBootstrap
     let viewModel: WorkspaceViewModel
 
-    init(canvasSize: CanvasSize = .init(width: 64, height: 64), colorStandard: ArtColorStandard = .stageOneDefault, usesSparseStorage: Bool = false) throws {
+    init(canvasSize: CanvasSize = .init(width: 64, height: 64), colorStandard: ArtColorStandard = .stageOneDefault, usesSparseStorage: Bool = false, clipboard: NSPasteboard? = nil) throws {
         guard let metalContext = MetalDeviceContext() else {
             throw PixelHistoryHarnessError.metalUnavailable
         }
@@ -3542,7 +3681,8 @@ private struct PixelHistoryHarness {
         let bootstrap = try AppBootstrap(
             workspaceStore: workspaceStore,
             metalContext: metalContext,
-            layerSurfaceStore: StageOneLayerSurfaceStore(usesSparseStorage: usesSparseStorage)
+            layerSurfaceStore: StageOneLayerSurfaceStore(usesSparseStorage: usesSparseStorage),
+            pixelClipboardController: clipboard.map { .init(pasteboard: $0) }
         )
         let viewModel = WorkspaceViewModel(bootstrap: bootstrap, installsZoomKeyboardMonitor: false)
         self.bootstrap = bootstrap

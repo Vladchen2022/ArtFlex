@@ -38,12 +38,12 @@ final class StageOneLayerSurfaceStore {
 #if DEBUG
         if debugPreventsTextureAllocation || debugRejectsTextureCommands { throw CanvasResourceError(message: "无法准备恢复资源") }
 #endif
+        guard snapshot.hasValidPixelLayout else { throw CocoaError(.fileReadCorruptFile) }
         let format = snapshot.encoding.metalPixelFormat
         let bpp = snapshot.encoding.bytesPerPixel
         if usesSparseStorage, snapshot.width * snapshot.height >= 1024 * 1024,
            format == .bgra8Unorm_srgb || format == .rgba16Float,
            snapshot.bytesPerRow == snapshot.width * bpp,
-           snapshot.pixelData.count == snapshot.bytesPerRow * snapshot.height,
            SparseLayerTexture.isSupported(by: metal.device) {
             let tile = metal.device.sparseTileSize(with: .type2D, pixelFormat: format, sampleCount: 1)
             var occupied = Set<TileCoordinate>()
@@ -102,7 +102,7 @@ final class StageOneLayerSurfaceStore {
     }
 
     func preparePixelEdit(for surfaceID: LayerSurfaceID, region: PixelRegion,
-                          allowsSparse: Bool = true) throws -> StagedPixelEdit {
+                          allowsSparse: Bool = true, overwritesRegion: Bool = false) throws -> StagedPixelEdit {
         guard let source = texturesBySurfaceID[surfaceID], let metal = metalContext else {
             throw CanvasResourceError(message: "无法访问像素编辑源图层")
         }
@@ -138,8 +138,10 @@ final class StageOneLayerSurfaceStore {
             }
         }
         if result == nil {
+            let replacesAllPixels = overwritesRegion && region == bounds
             guard let copy = makeTexture(width: texture.width, height: texture.height,
-                pixelFormat: texture.pixelFormat, metal: metal), copyTextures([(texture, copy)], metal: metal) else {
+                pixelFormat: texture.pixelFormat, metal: metal),
+                replacesAllPixels || copyTextures([(texture, copy)], metal: metal) else {
                 throw CanvasResourceError(message: "无法准备像素编辑；原像素未修改")
             }
             result = LayerTextureResource(copy)

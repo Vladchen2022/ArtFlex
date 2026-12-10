@@ -107,7 +107,8 @@ struct ProjectArchiveV2Manifest: Codable, Sendable, Equatable {
     static let formatIdentifier = "com.vladchen.artflex.project"
     static let currentFormatVersion = 2
     static let bakedGroupOpacityReaderVersion = 6
-    static let currentReaderVersion = bakedGroupOpacityReaderVersion
+    static let independentSnapshotSizeReaderVersion = 7
+    static let currentReaderVersion = independentSnapshotSizeReaderVersion
     static let manifestFilename = "manifest.json"
     static let projectStatePath = "project.json"
     static let previewPath = "preview.png"
@@ -253,7 +254,8 @@ struct ProjectArchivePayload: Sendable, Equatable {
 struct ProjectArchiveInspection: Sendable, Equatable {
     var workspace: WorkspaceState
     var layerResourceCount: Int
-    var savedSnapshotCount: Int
+    var savedSnapshotByteCounts: [Int]
+    var savedSnapshotCount: Int { savedSnapshotByteCounts.count }
     var referenceArchiveBytes: Int
     var estimatedReferenceResidentBytes: Int
     var totalUncompressedAssetBytes: Int
@@ -283,6 +285,13 @@ struct ProjectArchiveReadLimits: Sendable, Equatable {
         maximumCanvasEdge: CanvasCapacityPolicy.standard.maximumEdge,
         maximumCanvasPixelCount: CanvasCapacityPolicy.standard.maximumPixelCount
     )
+
+    func supportsCanvasSize(_ size: CanvasSize) -> Bool {
+        let (pixels, overflow) = size.width.multipliedReportingOverflow(by: size.height)
+        return !overflow && size.width > 0 && size.height > 0
+            && size.width <= maximumCanvasEdge && size.height <= maximumCanvasEdge
+            && pixels <= maximumCanvasPixelCount
+    }
 
     /// Keeps writer and reader limits symmetrical while scaling the total archive budget to the
     /// Metal device. Individual assets remain bounded so a malformed package cannot force one
@@ -698,6 +707,9 @@ final class ProjectArchiveV2Writer {
             if payload.package.document.hasBakedGroupOpacity {
                 manifest.minimumReaderVersion = ProjectArchiveV2Manifest.bakedGroupOpacityReaderVersion
             }
+            if savedSnapshotEntries.contains(where: { $0.descriptor.canvasSize != projectState.document.canvasSize }) {
+                manifest.minimumReaderVersion = ProjectArchiveV2Manifest.independentSnapshotSizeReaderVersion
+            }
             let manifestData = try Self.makeEncoder().encode(manifest)
             guard manifestData.count <= limits.maximumManifestBytes else {
                 throw ProjectArchiveV2Error.manifestTooLarge(manifestData.count)
@@ -873,7 +885,8 @@ final class ProjectArchiveV2Writer {
             guard
                 descriptor.kind == .flattenedCanvas,
                 descriptor.thumbnailResourceID == nil,
-                descriptor.canvasSize == payload.package.document.canvasSize,
+                limits.supportsCanvasSize(descriptor.canvasSize),
+                savedSnapshot.pixels.encoding != .grayscale8,
                 !rowOverflow,
                 !countOverflow,
                 savedSnapshot.pixels.width == descriptor.canvasSize.width,
@@ -1076,10 +1089,7 @@ final class ProjectArchiveV2Reader {
         }
 
         for entry in manifest.savedSnapshots {
-            try validate(entry)
-            guard entry.descriptor.canvasSize == package.document.canvasSize else {
-                throw ProjectArchiveV2Error.invalidSavedSnapshot(entry.descriptor.id)
-            }
+            try validate(entry, canvasSize: package.document.canvasSize, readerVersion: manifest.minimumReaderVersion)
             try reserve(entry.asset)
         }
 
@@ -1088,7 +1098,7 @@ final class ProjectArchiveV2Reader {
         return ProjectArchiveInspection(
             workspace: workspace,
             layerResourceCount: manifest.layers.count,
-            savedSnapshotCount: manifest.savedSnapshots.count,
+            savedSnapshotByteCounts: manifest.savedSnapshots.map(\.asset.uncompressedByteCount),
             referenceArchiveBytes: referenceArchiveBytes,
             estimatedReferenceResidentBytes: estimatedReferenceResidentBytes,
             totalUncompressedAssetBytes: totalUncompressedBytes
@@ -1180,10 +1190,7 @@ final class ProjectArchiveV2Reader {
         }
 
         for entry in manifest.savedSnapshots {
-            try validate(entry)
-            guard entry.descriptor.canvasSize == package.document.canvasSize else {
-                throw ProjectArchiveV2Error.invalidSavedSnapshot(entry.descriptor.id)
-            }
+            try validate(entry, canvasSize: package.document.canvasSize, readerVersion: manifest.minimumReaderVersion)
             try reserveUncompressedBytes(entry.asset.uncompressedByteCount)
             _ = try readAsset(
                 entry.asset,
@@ -1323,10 +1330,7 @@ final class ProjectArchiveV2Reader {
         for (index, entry) in manifest.savedSnapshots.enumerated() {
             try context?.check()
             context?.report(.references, completed: manifest.referenceImages.count + index, total: manifest.referenceImages.count + manifest.savedSnapshots.count)
-            try validate(entry)
-            guard entry.descriptor.canvasSize == package.document.canvasSize else {
-                throw ProjectArchiveV2Error.invalidSavedSnapshot(entry.descriptor.id)
-            }
+            try validate(entry, canvasSize: package.document.canvasSize, readerVersion: manifest.minimumReaderVersion)
             try reserveUncompressedBytes(entry.asset.uncompressedByteCount)
             let pixelData = try readAsset(
                 entry.asset,
@@ -1536,17 +1540,7 @@ final class ProjectArchiveV2Reader {
     }
 
     private func validateCanvasSize(_ canvasSize: CanvasSize) throws {
-        let (pixelCount, overflow) = canvasSize.width.multipliedReportingOverflow(
-            by: canvasSize.height
-        )
-        guard
-            !overflow,
-            canvasSize.width > 0,
-            canvasSize.height > 0,
-            canvasSize.width <= limits.maximumCanvasEdge,
-            canvasSize.height <= limits.maximumCanvasEdge,
-            pixelCount <= limits.maximumCanvasPixelCount
-        else {
+        guard limits.supportsCanvasSize(canvasSize) else {
             throw ProjectArchiveV2Error.malformedProjectState("画布尺寸超出读取上限")
         }
     }
@@ -1580,7 +1574,7 @@ final class ProjectArchiveV2Reader {
         }
     }
 
-    private func validate(_ entry: ProjectArchiveCanvasSnapshotEntry) throws {
+    private func validate(_ entry: ProjectArchiveCanvasSnapshotEntry, canvasSize: CanvasSize, readerVersion: Int) throws {
         let descriptor = entry.descriptor
         let (expectedBytesPerRow, rowOverflow) = entry.width.multipliedReportingOverflow(by: entry.pixelFormat.encoding.bytesPerPixel)
         let (expectedByteCount, countOverflow) = entry.bytesPerRow.multipliedReportingOverflow(by: entry.height)
@@ -1589,6 +1583,8 @@ final class ProjectArchiveV2Reader {
             !countOverflow,
             descriptor.kind == .flattenedCanvas,
             descriptor.thumbnailResourceID == nil,
+            limits.supportsCanvasSize(descriptor.canvasSize),
+            descriptor.canvasSize == canvasSize || readerVersion >= ProjectArchiveV2Manifest.independentSnapshotSizeReaderVersion,
             descriptor.canvasSize.width == entry.width,
             descriptor.canvasSize.height == entry.height,
             entry.width > 0,

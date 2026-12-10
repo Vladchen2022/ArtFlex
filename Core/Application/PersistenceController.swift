@@ -94,7 +94,8 @@ struct OpenProjectResult: Sendable {
 
 struct ProjectOpenInspection: Sendable, Equatable {
     var workspace: WorkspaceState
-    var savedSnapshotCount: Int
+    var savedSnapshotByteCounts: [Int]
+    var savedSnapshotCount: Int { savedSnapshotByteCounts.count }
     var referenceArchiveBytes: Int
     var estimatedReferenceResidentBytes: Int
     var totalUncompressedAssetBytes: Int
@@ -858,7 +859,7 @@ final class PersistenceController {
             }
             return ProjectOpenInspection(
                 workspace: inspection.workspace,
-                savedSnapshotCount: inspection.savedSnapshotCount,
+                savedSnapshotByteCounts: inspection.savedSnapshotByteCounts,
                 referenceArchiveBytes: inspection.referenceArchiveBytes,
                 estimatedReferenceResidentBytes: inspection.estimatedReferenceResidentBytes,
                 totalUncompressedAssetBytes: inspection.totalUncompressedAssetBytes,
@@ -879,7 +880,7 @@ final class PersistenceController {
         try validateOpenedProject(workspace: workspace, layerSnapshots: package.layerSnapshots)
         return ProjectOpenInspection(
             workspace: workspace,
-            savedSnapshotCount: 0,
+            savedSnapshotByteCounts: [],
             referenceArchiveBytes: 0,
             estimatedReferenceResidentBytes: 0,
             totalUncompressedAssetBytes: data.count,
@@ -901,8 +902,10 @@ final class PersistenceController {
                 let layerBytes = ApplicationResourceLedger.multiply(ApplicationResourceLedger.multiply(document.canvasSize.width,
                     document.canvasSize.height), document.colorStandard.pixelFormat.encoding.bytesPerPixel)
                 let retainedLayers = stager == nil ? ApplicationResourceLedger.multiply(layerBytes, document.paintLayers.count * 2) : 0
+                let snapshotBytes = inspection.savedSnapshotByteCounts.reduce(0, ApplicationResourceLedger.add)
+                let largestRaster = max(layerBytes, inspection.savedSnapshotByteCounts.max() ?? 0)
                 let cpuPeak = [inspection.estimatedReferenceResidentBytes, document.editableSourceByteCounts.resident,
-                    ApplicationResourceLedger.multiply(layerBytes, inspection.savedSnapshotCount + 2), retainedLayers]
+                    layerBytes, largestRaster, snapshotBytes, retainedLayers]
                     .reduce(0, ApplicationResourceLedger.add)
                 reservation = try serializer.reserveWorkingMemory(bytes: cpuPeak)
             }, context: context, stager: stager)
@@ -937,7 +940,7 @@ final class PersistenceController {
                 readContext.preview(try? reader.previewData(from: packageURL))
                 let inspection = try reader.inspect(from: packageURL)
                 try preflight(ProjectOpenInspection(workspace: inspection.workspace,
-                    savedSnapshotCount: inspection.savedSnapshotCount,
+                    savedSnapshotByteCounts: inspection.savedSnapshotByteCounts,
                     referenceArchiveBytes: inspection.referenceArchiveBytes,
                     estimatedReferenceResidentBytes: inspection.estimatedReferenceResidentBytes,
                     totalUncompressedAssetBytes: inspection.totalUncompressedAssetBytes, storageFormat: .archiveV2))

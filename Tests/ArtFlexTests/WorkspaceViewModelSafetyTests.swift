@@ -2313,7 +2313,9 @@ struct WorkspaceViewModelSafetyTests {
     @Test
     @MainActor
     func copyPixelsAndPastePixelsInsertNewLayerAboveCurrentActiveLayer() throws {
-        let harness = try BrushEditingBoundaryHarness()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let harness = try BrushEditingBoundaryHarness(clipboard: board)
         let sourceLayerID = harness.viewModel.workspace.document.activeLayerID
         let backgroundLayerID = try #require(harness.viewModel.workspace.document.layers.first?.id)
 
@@ -2379,7 +2381,9 @@ struct WorkspaceViewModelSafetyTests {
     @Test
     @MainActor
     func cutPixelsWithSelectionClearsSourceAndCanPasteBackInPlace() throws {
-        let harness = try BrushEditingBoundaryHarness()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let harness = try BrushEditingBoundaryHarness(clipboard: board)
         let sourceLayerID = harness.viewModel.workspace.document.activeLayerID
 
         try fillOpaqueRect(
@@ -4571,7 +4575,7 @@ private struct BrushEditingBoundaryHarness {
     let bootstrap: AppBootstrap
     let viewModel: WorkspaceViewModel
 
-    init(canvasSize: CanvasSize? = nil) throws {
+    init(canvasSize: CanvasSize? = nil, clipboard: NSPasteboard? = nil) throws {
         guard let metalContext = MetalDeviceContext() else {
             throw BoundaryHarnessError.metalUnavailable
         }
@@ -4584,7 +4588,8 @@ private struct BrushEditingBoundaryHarness {
         let bootstrap = try AppBootstrap(
             workspaceStore: workspaceStore,
             metalContext: metalContext,
-            layerSurfaceStore: StageOneLayerSurfaceStore()
+            layerSurfaceStore: StageOneLayerSurfaceStore(),
+            pixelClipboardController: clipboard.map { .init(pasteboard: $0) }
         )
         let viewModel = WorkspaceViewModel(bootstrap: bootstrap, installsZoomKeyboardMonitor: false)
         self.bootstrap = bootstrap

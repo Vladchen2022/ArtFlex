@@ -51,32 +51,12 @@ enum RecorderResolutionScale: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-private final class RecorderTextureBox<T>: @unchecked Sendable {
-    let value: T
-
-    init(_ value: T) {
-        self.value = value
-    }
-}
-
 private final class RecorderSerializerBox: @unchecked Sendable {
     let value: LayerTextureSerializer
 
     init(_ value: LayerTextureSerializer) {
         self.value = value
     }
-}
-
-private struct RecorderLayerCaptureSource: @unchecked Sendable {
-    let texture: RecorderTextureBox<MTLTexture>
-    let opacity: Float
-}
-
-private struct RecorderCaptureSource: @unchecked Sendable {
-    let documentName: String
-    let canvasSize: CanvasSize
-    let compositeTexture: RecorderTextureBox<MTLTexture>?
-    let layers: [RecorderLayerCaptureSource]
 }
 
 @MainActor
@@ -110,7 +90,6 @@ final class TimelapseRecorderController: ObservableObject {
     @Published private(set) var lastFailureMessage: String?
 
     private let workspaceStore: WorkspaceStore
-    private let layerSurfaceStore: StageOneLayerSurfaceStore
     private let serializer: LayerTextureSerializer
     private let writerQueue = DispatchQueue(label: "ArtFlex.Recorder.Writer", qos: .utility)
     private let defaults: UserDefaults
@@ -126,22 +105,18 @@ final class TimelapseRecorderController: ObservableObject {
     private var currentDocumentID: UUID?
     private var reservedFrameIndices: [URL: Int] = [:]
     private var autoStartSuspended = false
+    private var recordingID = UUID()
 
-    /// Installed by the workspace so recording consumes the same visible composite
-    /// as the canvas, export and eyedropper paths. The legacy layer fallback is kept
-    /// for isolated controller tests and bootstrap-time use.
-    var compositeTextureProvider: (() throws -> MTLTexture)?
+    var captureComposite: (() throws -> CanvasCompositeSubmission)?
     var shouldDeferCapture: (() -> Bool)?
     var onBecameIdle: (() -> Void)?
 
     init(
         workspaceStore: WorkspaceStore,
-        layerSurfaceStore: StageOneLayerSurfaceStore,
         serializer: LayerTextureSerializer,
         defaults: UserDefaults = .standard
     ) {
         self.workspaceStore = workspaceStore
-        self.layerSurfaceStore = layerSurfaceStore
         self.serializer = serializer
         self.defaults = defaults
         self.outputDirectory = Self.restoreOutputDirectory(from: defaults)
@@ -180,19 +155,31 @@ final class TimelapseRecorderController: ObservableObject {
     func syncCurrentDocument(documentName: String, documentFileURL: URL? = nil) {
         let documentID = workspaceStore.state.document.metadata.drawingStatsID
         let sameDocument = currentDocumentID == documentID
+        let firstSave = sameDocument && currentDocumentFileURL == nil && documentFileURL != nil
         currentDocumentName = documentName
         currentDocumentFileURL = documentFileURL
         currentDocumentID = documentID
         if !sameDocument { autoStartSuspended = false }
-        // Saving/renaming the active painting must not split an ongoing recording.
-        if sameDocument, isRecording,
-           currentSessionDirectory?.deletingLastPathComponent() == outputDirectory { return }
+
+        if let root = outputDirectory, let session = currentSessionDirectory, sameDocument,
+           session.deletingLastPathComponent().standardizedFileURL.path == root.standardizedFileURL.path {
+            // Remember the original directory before an untitled painting acquires a file name.
+            // A copied project at another path gets its own session.
+            if firstSave, let file = documentFileURL, isRecording || savedFrameCount > 0 || pendingJobCount > 0 {
+                defaults.set(session.lastPathComponent, forKey: sessionBindingKey(root: root, file: file, documentID: documentID))
+            }
+            if isRecording { return }
+        }
+        let directory = outputDirectory.map {
+            sessionDirectoryURL(rootDirectory: $0, documentName: documentName, documentFileURL: documentFileURL)
+        }
+        if sameDocument, directory == currentSessionDirectory { return }
         captureTimer?.invalidate()
         captureTimer = nil
         pendingRevision = nil
         lastCapturedRevision = nil
         lastCaptureDate = nil
-        guard let outputDirectory else {
+        guard let directory else {
             currentSessionDirectory = nil
             savedFrameCount = 0
             nextFrameIndex = 0
@@ -200,20 +187,11 @@ final class TimelapseRecorderController: ObservableObject {
         }
 
         do {
-            let directory = sessionDirectoryURL(
-                rootDirectory: outputDirectory,
-                documentName: documentName,
-                documentFileURL: documentFileURL
-            )
-            guard directory != currentSessionDirectory else { return }
             currentSessionDirectory = directory
             lastExportedVideoURL = nil
             lastFailureMessage = nil
             droppedFrameCount = 0
-            let frameURLs = FileManager.default.fileExists(atPath: directory.path)
-                ? try Self.sortedFrameURLs(in: directory) : []
-            savedFrameCount = frameURLs.count
-            nextFrameIndex = max(Self.nextFrameIndex(for: frameURLs), reservedFrameIndices[directory] ?? 0)
+            try refreshFrames(in: directory)
         } catch {
             currentSessionDirectory = nil
             savedFrameCount = 0
@@ -236,6 +214,8 @@ final class TimelapseRecorderController: ObservableObject {
         guard !isExportingVideo else { throw CocoaError(.fileWriteUnknown) }
         try FileManager.default.createDirectory(at: sessionDirectory, withIntermediateDirectories: true)
 
+        if pendingJobCount == 0 { try refreshFrames(in: sessionDirectory) }
+        recordingID = UUID()
         isRecording = true
         autoStartSuspended = false
         droppedFrameCount = 0
@@ -246,7 +226,10 @@ final class TimelapseRecorderController: ObservableObject {
         lastFailureMessage = nil
         captureTimer?.invalidate()
         captureTimer = nil
-        capturePendingFrame(documentName: documentName)
+        capturePendingFrame()
+        guard isRecording else {
+            throw CanvasResourceError(message: lastFailureMessage ?? "无法开始录像")
+        }
         return sessionDirectory
     }
 
@@ -257,7 +240,7 @@ final class TimelapseRecorderController: ObservableObject {
         captureTimer = nil
         // Capture an immutable composite now, before a caller replaces the document.
         // One final job may exceed the normal queue limit; it must not be dropped.
-        capturePendingFrame(documentName: currentDocumentName, isFinalFrame: true)
+        capturePendingFrame(isFinalFrame: true)
     }
 
     func noteCanvasChanged(revision: UInt64, documentName: String, documentFileURL: URL? = nil) {
@@ -276,7 +259,7 @@ final class TimelapseRecorderController: ObservableObject {
         guard isRecording else { return }
 
         pendingRevision = revision
-        scheduleCapture(documentName: documentName)
+        scheduleCapture()
     }
 
     func exportCurrentSessionVideo(
@@ -291,14 +274,19 @@ final class TimelapseRecorderController: ObservableObject {
             return
         }
 
+        guard fps > 0, fps <= Int(Int32.max), leadInSeconds.isFinite, tailHoldSeconds.isFinite,
+              (0...5).contains(leadInSeconds), (0...5).contains(tailHoldSeconds) else {
+            completion(.failure(CanvasResourceError(message: "视频帧率或停留时间无效")))
+            return
+        }
         isExportingVideo = true
         writerQueue.async {
             let result = Self.exportVideo(
                 from: sessionDirectory,
                 to: outputURL,
-                fps: max(1, fps),
-                leadInSeconds: max(0, leadInSeconds),
-                tailHoldSeconds: max(0, tailHoldSeconds)
+                fps: fps,
+                leadInSeconds: leadInSeconds,
+                tailHoldSeconds: tailHoldSeconds
             )
             DispatchQueue.main.async {
                 self.isExportingVideo = false
@@ -313,7 +301,7 @@ final class TimelapseRecorderController: ObservableObject {
         }
     }
 
-    private func scheduleCapture(documentName: String) {
+    private func scheduleCapture() {
         guard pendingRevision != nil else { return }
 
         captureTimer?.invalidate()
@@ -322,15 +310,21 @@ final class TimelapseRecorderController: ObservableObject {
         let delay = max(0, captureInterval - elapsed)
 
         if delay <= 0.001 {
-            capturePendingFrame(documentName: documentName)
+            capturePendingFrame()
             return
         }
 
+        scheduleCaptureTimer(after: delay)
+    }
+
+    private func scheduleCaptureTimer(after delay: TimeInterval) {
+        captureTimer?.invalidate()
+        let id = recordingID
         captureTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.isRecording, self.recordingID == id else { return }
                 self.captureTimer = nil
-                self.capturePendingFrame(documentName: documentName)
+                self.capturePendingFrame()
             }
         }
     }
@@ -382,37 +376,23 @@ final class TimelapseRecorderController: ObservableObject {
         return nil
     }
 
-    private func capturePendingFrame(documentName: String, isFinalFrame: Bool = false) {
+    private func capturePendingFrame(isFinalFrame: Bool = false) {
         guard let revision = pendingRevision, revision != lastCapturedRevision,
               let sessionDirectory = currentSessionDirectory else { return }
         if !isFinalFrame && (shouldDeferCapture?() == true || pendingJobCount >= Self.maxPendingJobs) {
-            captureTimer?.invalidate()
-            captureTimer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: false) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.captureTimer = nil
-                    self.capturePendingFrame(documentName: documentName)
-                }
+            scheduleCaptureTimer(after: 0.75)
+            return
+        }
+        let capture: CanvasCompositeSubmission
+        do {
+            guard Self.hasSafeDiskReserve(at: sessionDirectory) else {
+                throw CanvasResourceError(message: "磁盘可用空间低于 512 MB")
             }
-            return
-        }
-        guard Self.hasSafeDiskReserve(at: sessionDirectory) else {
-            isRecording = false
-            captureTimer?.invalidate()
-            captureTimer = nil
-            pendingRevision = nil
-            droppedFrameCount += 1
-            lastFailureMessage = "磁盘可用空间低于 512 MB，已停止录像以保护工程保存"
-            autoStartSuspended = true
-            return
-        }
-        guard
-            let captureSource = makeCaptureSource(documentName: documentName)
-        else {
-            isRecording = false
-            autoStartSuspended = true
-            pendingRevision = nil
-            lastFailureMessage = "无法获取当前画面，录像已停止；请重新开始录制"
+            guard nextFrameIndex < Int.max else { throw CanvasResourceError(message: "录像帧编号已用尽") }
+            guard let captureComposite else { throw CanvasResourceError(message: "画布尚未准备好") }
+            capture = try captureComposite()
+        } catch {
+            stopAfterCaptureFailure(error)
             return
         }
 
@@ -430,17 +410,15 @@ final class TimelapseRecorderController: ObservableObject {
         pendingJobCount += 1
 
         let outputURL = sessionDirectory.appendingPathComponent(
-            String(format: "frame_%06d.%@", frameIndex, format.fileExtension)
+            String(format: "frame_%06lld.%@", Int64(frameIndex), format.fileExtension)
         )
         let serializer = RecorderSerializerBox(self.serializer)
+        let id = recordingID
 
         writerQueue.async {
             let result = Result {
-                let image = try Self.makeCompositeImage(
-                    from: captureSource,
-                    serializer: serializer.value,
-                    scale: scale
-                )
+                let snapshot = try serializer.value.downsampledSnapshot(texture: capture.completedTexture(), divisor: scale.divisor)
+                let image = try OpaqueCanvasImage.make(from: snapshot)
                 try Self.writeImage(
                     image,
                     to: outputURL,
@@ -455,13 +433,12 @@ final class TimelapseRecorderController: ObservableObject {
                     if case .success = result {
                         self.savedFrameCount += 1
                     } else if case .failure(let error) = result {
-                        self.isRecording = false
-                        self.autoStartSuspended = true
-                        self.captureTimer?.invalidate()
-                        self.captureTimer = nil
-                        self.pendingRevision = nil
-                        self.droppedFrameCount += 1
-                        self.lastFailureMessage = "录像帧写入失败，已停止：\(error.localizedDescription)"
+                        if self.recordingID == id {
+                            self.stopAfterCaptureFailure(error)
+                        } else {
+                            self.droppedFrameCount += 1
+                            self.lastFailureMessage = "上一段录像有一帧写入失败：\(error.localizedDescription)"
+                        }
                     }
                 }
                 self.notifyIfIdle()
@@ -483,42 +460,21 @@ final class TimelapseRecorderController: ObservableObject {
         return available >= 512 * 1024 * 1024
     }
 
-    private func makeCaptureSource(documentName: String) -> RecorderCaptureSource? {
-        let workspace = workspaceStore.state
-        if let compositeTextureProvider {
-            // Never substitute a different compositor when the canonical one fails.
-            // The legacy fallback cannot represent masks, clipping or blend modes.
-            guard let texture = try? compositeTextureProvider() else { return nil }
-            return RecorderCaptureSource(
-                documentName: documentName,
-                canvasSize: workspace.document.canvasSize,
-                compositeTexture: RecorderTextureBox(texture),
-                layers: []
-            )
-        }
+    private func stopAfterCaptureFailure(_ error: Error) {
+        isRecording = false
+        autoStartSuspended = true
+        captureTimer?.invalidate()
+        captureTimer = nil
+        pendingRevision = nil
+        droppedFrameCount += 1
+        lastFailureMessage = "录像已停止：\(error.localizedDescription)"
+    }
 
-        let layers = workspace.document.layers.compactMap { layer -> RecorderLayerCaptureSource? in
-            guard layer.isVisible, layer.opacity > 0 else { return nil }
-            guard
-                let surfaceID = layerSurfaceStore.surfaceID(for: layer.id),
-                let texture = layerSurfaceStore.readTexture(for: surfaceID)
-            else {
-                return nil
-            }
-
-            return RecorderLayerCaptureSource(
-                texture: RecorderTextureBox(texture),
-                opacity: layer.opacity
-            )
-        }
-
-        guard !layers.isEmpty else { return nil }
-        return RecorderCaptureSource(
-            documentName: documentName,
-            canvasSize: workspace.document.canvasSize,
-            compositeTexture: nil,
-            layers: layers
-        )
+    private func sessionBindingKey(root: URL, file: URL, documentID: UUID) -> String {
+        let identity = [root.standardizedFileURL.path, file.standardizedFileURL.path, documentID.uuidString]
+            .joined(separator: "\0")
+        let hash = SHA256.hash(data: Data(identity.utf8))
+        return "ArtFlex.TimelapseRecorder.Session." + hash.map { String(format: "%02x", $0) }.joined()
     }
 
     private func sessionDirectoryURL(rootDirectory: URL, documentName: String, documentFileURL: URL?) -> URL {
@@ -529,6 +485,12 @@ final class TimelapseRecorderController: ObservableObject {
         let baseName = safeName.isEmpty ? "Untitled" : safeName
         let folderName: String
         if let documentFileURL {
+            let key = sessionBindingKey(root: rootDirectory, file: documentFileURL, documentID: workspaceStore.state.document.metadata.drawingStatsID)
+            if let name = defaults.string(forKey: key), !name.isEmpty, name != ".", name != "..",
+               name == (name as NSString).lastPathComponent {
+                let directory = rootDirectory.appendingPathComponent(name, isDirectory: true)
+                if (try? directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { return directory }
+            }
             folderName = "\(baseName)-\(Self.shortPathHash(for: documentFileURL))"
         } else {
             folderName = "\(baseName)-\(workspaceStore.state.document.metadata.drawingStatsID.uuidString.prefix(8).lowercased())"
@@ -541,143 +503,6 @@ final class TimelapseRecorderController: ObservableObject {
         let normalizedPath = url.standardizedFileURL.path.precomposedStringWithCanonicalMapping.lowercased()
         let digest = Insecure.MD5.hash(data: Data(normalizedPath.utf8))
         return digest.prefix(4).map { String(format: "%02x", $0) }.joined()
-    }
-
-    nonisolated private static func makeCompositeImage(
-        from source: RecorderCaptureSource,
-        serializer: LayerTextureSerializer,
-        scale: RecorderResolutionScale
-    ) throws -> CGImage {
-        let usesGPUDownsample = source.compositeTexture != nil && scale.divisor > 1
-        let divisor = usesGPUDownsample ? scale.divisor : 1
-        let width = max(1, source.canvasSize.width / divisor)
-        let height = max(1, source.canvasSize.height / divisor)
-        let bytesPerPixel = 4
-        let bytesPerRow = width * bytesPerPixel
-        let mergedBytes: [UInt8]
-        if let compositeTexture = source.compositeTexture {
-            let snapshot = try serializer.downsampledSnapshot(texture: compositeTexture.value, divisor: divisor).converted(to: .premultipliedBGRA8SRGB)
-            mergedBytes = [UInt8](snapshot.pixelData)
-        } else {
-            var legacyMergedBytes = [UInt8](repeating: 0, count: bytesPerRow * height)
-            for layer in source.layers {
-                let snapshot = try serializer.snapshot(texture: layer.texture.value).converted(to: .premultipliedBGRA8SRGB)
-                let layerBytes = [UInt8](snapshot.pixelData)
-                let effectiveOpacity = min(max(layer.opacity, 0), 1)
-                guard effectiveOpacity > 0 else { continue }
-
-                for offset in stride(from: 0, to: layerBytes.count, by: bytesPerPixel) {
-                    let destination = LinearPremultipliedColor(
-                        bgraBlue: legacyMergedBytes[offset],
-                        green: legacyMergedBytes[offset + 1],
-                        red: legacyMergedBytes[offset + 2],
-                        alpha: legacyMergedBytes[offset + 3]
-                    )
-                    let sourceColor = LinearPremultipliedColor(
-                        bgraBlue: layerBytes[offset],
-                        green: layerBytes[offset + 1],
-                        red: layerBytes[offset + 2],
-                        alpha: layerBytes[offset + 3]
-                    ).applyingOpacity(effectiveOpacity)
-                    let output = sourceColor.composited(over: destination).bgra8PremultipliedBytes
-                    legacyMergedBytes[offset] = output.blue
-                    legacyMergedBytes[offset + 1] = output.green
-                    legacyMergedBytes[offset + 2] = output.red
-                    legacyMergedBytes[offset + 3] = output.alpha
-                }
-            }
-            mergedBytes = legacyMergedBytes
-        }
-
-        var outputBytes = [UInt8](repeating: 0, count: bytesPerRow * height)
-        for y in 0..<height {
-            for x in 0..<width {
-                let offset = (y * bytesPerRow) + (x * bytesPerPixel)
-                let composited = LinearPremultipliedColor(
-                    bgraBlue: mergedBytes[offset],
-                    green: mergedBytes[offset + 1],
-                    red: mergedBytes[offset + 2],
-                    alpha: mergedBytes[offset + 3]
-                )
-                .composited(over: .white)
-                .srgbUnpremultipliedOverOpaqueBackground
-
-                outputBytes[offset] = UInt8(clamping: Int((composited.red * 255).rounded()))
-                outputBytes[offset + 1] = UInt8(clamping: Int((composited.green * 255).rounded()))
-                outputBytes[offset + 2] = UInt8(clamping: Int((composited.blue * 255).rounded()))
-                outputBytes[offset + 3] = 255
-            }
-        }
-
-        let fullImage = try makeCGImage(
-            rgbaBytes: outputBytes,
-            width: width,
-            height: height
-        )
-
-        guard scale.divisor > 1, !usesGPUDownsample else {
-            return fullImage
-        }
-
-        let scaledWidth = max(1, width / scale.divisor)
-        let scaledHeight = max(1, height / scale.divisor)
-        return try scaleImage(fullImage, width: scaledWidth, height: scaledHeight)
-    }
-
-    nonisolated private static func makeCGImage(
-        rgbaBytes: [UInt8],
-        width: Int,
-        height: Int
-    ) throws -> CGImage {
-        let bytesPerRow = width * 4
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
-
-        guard
-            let provider = CGDataProvider(data: Data(rgbaBytes) as CFData),
-            let image = CGImage(
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bitsPerPixel: 32,
-                bytesPerRow: bytesPerRow,
-                space: colorSpace,
-                bitmapInfo: bitmapInfo,
-                provider: provider,
-                decode: nil,
-                shouldInterpolate: true,
-                intent: .defaultIntent
-            )
-        else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-
-        return image
-    }
-
-    nonisolated private static func scaleImage(_ image: CGImage, width: Int, height: Int) throws -> CGImage {
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-        guard
-            let context = CGContext(
-                data: nil,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: width * 4,
-                space: colorSpace,
-                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-            )
-        else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-
-        context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-
-        guard let scaled = context.makeImage() else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        return scaled
     }
 
     nonisolated private static func writeImage(
@@ -728,7 +553,7 @@ final class TimelapseRecorderController: ObservableObject {
         tailHoldSeconds: Double
     ) -> Result<URL, Error> {
         Result {
-            let frameURLs = try sortedFrameURLs(in: sessionDirectory)
+            let frameURLs = try sortedFrames(in: sessionDirectory).map(\.url)
             guard let firstURL = frameURLs.first else {
                 throw CocoaError(.fileNoSuchFile)
             }
@@ -773,7 +598,6 @@ final class TimelapseRecorderController: ObservableObject {
             }
             writer.startSession(atSourceTime: .zero)
 
-            let frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
             let leadInFrames = max(0, Int((leadInSeconds * Double(fps)).rounded()))
             let tailHoldFrames = max(0, Int((tailHoldSeconds * Double(fps)).rounded()))
             var presentationIndex = 0
@@ -801,7 +625,7 @@ final class TimelapseRecorderController: ObservableObject {
                         throw CocoaError(.fileReadCorruptFile)
                     }
 
-                    let presentationTime = CMTimeMultiply(frameDuration, multiplier: Int32(presentationIndex))
+                    let presentationTime = CMTime(value: Int64(presentationIndex), timescale: CMTimeScale(fps))
                     guard adaptor.append(pixelBuffer, withPresentationTime: presentationTime) else {
                         throw writer.error ?? CocoaError(.fileWriteUnknown)
                     }
@@ -844,28 +668,25 @@ final class TimelapseRecorderController: ObservableObject {
         }
     }
 
-    nonisolated private static func sortedFrameURLs(in directory: URL) throws -> [URL] {
-        let urls = try FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil
-        )
-
-        return urls
-            .filter {
-                $0.lastPathComponent.hasPrefix("frame_") &&
-                ["jpg", "jpeg", "png"].contains($0.pathExtension.lowercased())
-            }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    private func refreshFrames(in directory: URL) throws {
+        let frames = FileManager.default.fileExists(atPath: directory.path) ? try Self.sortedFrames(in: directory) : []
+        savedFrameCount = frames.count
+        let last = frames.last?.index ?? -1
+        nextFrameIndex = max(last == .max ? last : last + 1, reservedFrameIndices[directory] ?? 0)
     }
 
-    nonisolated private static func nextFrameIndex(for urls: [URL]) -> Int {
-        urls.compactMap { url in
+    nonisolated static func sortedFrames(in directory: URL) throws -> [(index: Int, url: URL)] {
+        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey])
+        return try urls.compactMap { url -> (index: Int, url: URL)? in
             let stem = url.deletingPathExtension().lastPathComponent
-            guard let suffix = stem.split(separator: "_").last else { return nil }
-            return Int(suffix)
+            guard stem.hasPrefix("frame_"), ["jpg", "jpeg", "png"].contains(url.pathExtension.lowercased()) else { return nil }
+            let suffix = stem.dropFirst("frame_".count)
+            guard !suffix.isEmpty, suffix.utf8.allSatisfy({ (48...57).contains($0) }), let index = Int(suffix),
+                  try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { return nil }
+            return (index, url)
+        }.sorted {
+            $0.index == $1.index ? $0.url.lastPathComponent < $1.url.lastPathComponent : $0.index < $1.index
         }
-        .max()
-        .map { $0 + 1 } ?? 0
     }
 
     nonisolated private static func makePixelBuffer(

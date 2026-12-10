@@ -29,10 +29,14 @@ struct LayerTextureSnapshot: Codable, Sendable, Equatable {
             encoding: try values.decodeIfPresent(CanvasPixelEncoding.self, forKey: .encoding))
     }
 
+    var hasValidPixelLayout: Bool {
+        width > 0 && height > 0 && width <= Int.max / encoding.bytesPerPixel
+            && bytesPerRow >= width * encoding.bytesPerPixel
+            && height <= Int.max / bytesPerRow && pixelData.count == bytesPerRow * height
+    }
+
     func converted(to target: CanvasPixelEncoding) throws -> LayerTextureSnapshot {
-        guard width > 0, height > 0, width <= Int.max / target.bytesPerPixel,
-              width <= Int.max / encoding.bytesPerPixel, bytesPerRow >= width * encoding.bytesPerPixel,
-              height <= Int.max / bytesPerRow, pixelData.count == bytesPerRow * height else { throw CocoaError(.fileReadCorruptFile) }
+        guard hasValidPixelLayout, width <= Int.max / target.bytesPerPixel else { throw CocoaError(.fileReadCorruptFile) }
         if encoding == target { return self }
         let rowBytes = width * target.bytesPerPixel
         guard height <= Int.max / rowBytes else { throw CocoaError(.fileReadCorruptFile) }
@@ -685,8 +689,8 @@ final class LayerTextureSerializer {
         guard
             originX >= 0, originY >= 0,
             width > 0, height > 0,
-            originX + width <= texture.width,
-            originY + height <= texture.height
+            originX <= texture.width - width,
+            originY <= texture.height - height
         else {
             throw CocoaError(.fileReadCorruptFile)
         }
@@ -775,8 +779,8 @@ final class LayerTextureSerializer {
                 request.originY >= 0,
                 request.width > 0,
                 request.height > 0,
-                request.originX + request.width <= request.texture.width,
-                request.originY + request.height <= request.texture.height
+                request.originX <= request.texture.width - request.width,
+                request.originY <= request.texture.height - request.height
             else {
                 throw CocoaError(.fileReadCorruptFile)
             }
@@ -909,15 +913,7 @@ final class LayerTextureSerializer {
         destinationX: Int,
         destinationY: Int
     ) throws {
-        let targetEncoding: CanvasPixelEncoding = texture.pixelFormat == .rgba16Float ? .premultipliedRGBA16FloatLinear
-            : texture.pixelFormat == .r8Unorm ? .grayscale8 : .premultipliedBGRA8SRGB
-        if snapshot.encoding != targetEncoding {
-            // Precision loss must be explicit, not an accidental 8-bit render target.
-            guard targetEncoding == .premultipliedRGBA16FloatLinear else { throw CocoaError(.fileReadCorruptFile) }
-            try restore(snapshot: snapshot.converted(to: targetEncoding), into: texture,
-                        destinationX: destinationX, destinationY: destinationY)
-            return
-        }
+        let snapshot = try validatedRestoreSnapshot(snapshot, into: texture, destinationX: destinationX, destinationY: destinationY)
         let auditEnabled = auditStore.isRecordingEnabled
         let startedAt = auditEnabled ? DispatchTime.now().uptimeNanoseconds : 0
         defer {
@@ -926,15 +922,6 @@ final class LayerTextureSerializer {
                 auditStore.recordDuration("LayerTextureSerializer.restore", ms: ms)
             }
         }
-
-        guard
-            destinationX >= 0, destinationY >= 0,
-            destinationX + snapshot.width <= texture.width,
-            destinationY + snapshot.height <= texture.height
-        else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-
 
         if Self.requiresTiledTransfer(
             width: snapshot.width,
@@ -999,6 +986,17 @@ final class LayerTextureSerializer {
         try validateRestoreCompletion(commandBuffer)
     }
 
+    private func validatedRestoreSnapshot(_ snapshot: LayerTextureSnapshot, into texture: MTLTexture,
+                                          destinationX: Int, destinationY: Int) throws -> LayerTextureSnapshot {
+        let encoding = CanvasPixelEncoding(metalPixelFormat: texture.pixelFormat)
+        guard destinationX >= 0, destinationY >= 0, snapshot.width > 0, snapshot.height > 0,
+              destinationX <= texture.width - snapshot.width, destinationY <= texture.height - snapshot.height,
+              snapshot.encoding == encoding || encoding == .premultipliedRGBA16FloatLinear else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return try snapshot.converted(to: encoding)
+    }
+
     func restoreBatch(
         _ items: [(snapshot: LayerTextureSnapshot, texture: MTLTexture, destinationX: Int, destinationY: Int)]
     ) throws {
@@ -1006,16 +1004,8 @@ final class LayerTextureSerializer {
         // Validate and normalize before creating a command encoder. Never reinterpret 8-bit
         // bytes as half floats or enqueue a partial batch before discovering malformed input.
         let items = try items.map { item in
-            let encoding = CanvasPixelEncoding(metalPixelFormat: item.texture.pixelFormat)
-            guard item.snapshot.encoding == encoding || encoding == .premultipliedRGBA16FloatLinear else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
-            let snapshot = try item.snapshot.converted(to: encoding)
-            guard snapshot.width > 0, snapshot.height > 0,
-                  snapshot.bytesPerRow >= snapshot.width * encoding.bytesPerPixel,
-                  snapshot.pixelData.count == snapshot.bytesPerRow * snapshot.height else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
+            let snapshot = try validatedRestoreSnapshot(item.snapshot, into: item.texture,
+                destinationX: item.destinationX, destinationY: item.destinationY)
             return (snapshot: snapshot, texture: item.texture, destinationX: item.destinationX, destinationY: item.destinationY)
         }
         if items.contains(where: {
@@ -1055,20 +1045,12 @@ final class LayerTextureSerializer {
 
         do {
             for item in items {
-                guard
-                    item.destinationX >= 0,
-                    item.destinationY >= 0,
-                    item.destinationX + item.snapshot.width <= item.texture.width,
-                    item.destinationY + item.snapshot.height <= item.texture.height
-                else {
-                    throw CocoaError(.fileReadCorruptFile)
-                }
-
                 guard let stagingTexture = stagingPool.checkout(
                     width: item.snapshot.width,
                     height: item.snapshot.height,
                     pixelFormat: item.texture.pixelFormat
                 ) else {
+                    blitEncoder.endEncoding()
                     throw CocoaError(.fileReadCorruptFile)
                 }
                 checkedOutTextures.append(stagingTexture)

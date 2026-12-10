@@ -47,4 +47,33 @@ enum CanvasPixelCodec {
             bytes[offset] = UInt8(clamping: Int((min(max(color.red, 0), 1) * 255).rounded()))
         }
     }
+
+    /// PNG, TIFF and the system clipboard use straight sRGB at this boundary.
+    static func straightRGBA8(fromCanvasBGRA source: Data, width: Int, height: Int, bytesPerRow: Int) throws -> Data {
+        guard width > 0, height > 0, width <= Int.max / 4, bytesPerRow >= width * 4,
+              height <= Int.max / bytesPerRow, source.count >= height * bytesPerRow else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        var result = Data(count: width * height * 4)
+        source.withUnsafeBytes { (input: UnsafeRawBufferPointer) in
+            result.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) in
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let src = y * bytesPerRow + x * 4
+                        let dst = (y * width + x) * 4
+                        let alpha = input[src + 3]
+                        guard alpha > 0 else { continue }
+                        output[dst + 3] = alpha
+                        for channel in 0..<3 {
+                            let encoded = input[src + 2 - channel]
+                            if alpha == 255 { output[dst + channel] = encoded; continue }
+                            let straight = LinearPremultipliedColor.linearChannel(forSRGBByte: encoded) * 255 / Float(alpha)
+                            output[dst + channel] = UInt8(clamping: Int((LinearPremultipliedColor.linearChannelToSRGB(straight) * 255).rounded()))
+                        }
+                    }
+                }
+            }
+        }
+        return result
+    }
 }

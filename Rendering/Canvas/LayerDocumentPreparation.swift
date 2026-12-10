@@ -45,4 +45,34 @@ final class LayerDocumentPreparation {
         }
         return texture
     }
+
+    /// Fits a larger saved snapshot on an unpublished layer, preserving its original pixels in the shelf.
+    func restoreFittedSnapshot(_ snapshot: LayerTextureSnapshot, into target: MTLTexture,
+                               serializer: LayerTextureSerializer, presenter: StageOneCanvasPresenter) throws {
+        let canvas = document.canvasSize
+        guard let source = surfaces.makeTexture(width: snapshot.width, height: snapshot.height,
+            pixelFormat: snapshot.encoding.metalPixelFormat, metal: metal) else {
+            throw CanvasResourceError(message: "无法分配快照所需的纹理")
+        }
+        try serializer.restore(snapshot: snapshot, into: source)
+        let scale = min(Double(canvas.width) / Double(snapshot.width), Double(canvas.height) / Double(snapshot.height))
+        let width = max(1, (Double(snapshot.width) * scale).rounded())
+        let height = max(1, (Double(snapshot.height) * scale).rounded())
+        let bounds = CanvasRect(origin: .init(x: floor((Double(canvas.width) - width) / 2),
+                                             y: floor((Double(canvas.height) - height) / 2)),
+                                size: .init(x: width, y: height))
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+        guard let command = metal.commandQueue.makeCommandBuffer(),
+              presenter.encodePreview(texture: source, opacity: 1, canvasSize: canvas, bounds: bounds,
+                preview: .identity, into: pass, commandBuffer: command) else {
+            throw CanvasResourceError(message: "无法准备快照图层")
+        }
+        command.commit()
+        command.waitUntilCompleted()
+        guard command.status == .completed else { throw CanvasResourceError(message: "快照缩放未完成") }
+    }
 }

@@ -194,7 +194,7 @@ enum IncrementalRecoveryArchive {
         let bytes = manifest.resources.reduce(0) { $0 + $1.tiles.reduce(0) { $0 + $1.byteCount } }
         let (total, overflow) = bytes.addingReportingOverflow(metadata.totalUncompressedAssetBytes)
         guard !overflow, total <= limits.maximumTotalUncompressedBytes else { throw ProjectArchiveV2Error.totalAssetSizeTooLarge }
-        return .init(workspace: metadata.workspace, savedSnapshotCount: metadata.savedSnapshotCount,
+        return .init(workspace: metadata.workspace, savedSnapshotByteCounts: metadata.savedSnapshotByteCounts,
                      referenceArchiveBytes: metadata.referenceArchiveBytes,
                      estimatedReferenceResidentBytes: metadata.estimatedReferenceResidentBytes,
                      totalUncompressedAssetBytes: total, storageFormat: .archiveV2)

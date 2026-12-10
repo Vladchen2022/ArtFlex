@@ -4,7 +4,7 @@ import Metal
 struct BucketFillPlan: Sendable {
     var referenceReadbackByteCount: Int = 0
     var layerID: LayerID
-    var historySnapshot: LayerHistorySnapshot?
+    var historySnapshot: LayerHistorySnapshot
     var restoreSnapshot: LayerTextureSnapshot
     var destinationX: Int
     var destinationY: Int
@@ -526,7 +526,8 @@ final class BucketFillEngine: @unchecked Sendable {
                 settings: settings, cancellation: cancellation
             )
         }
-        guard let referencePlan, let referenceBefore = referencePlan.historySnapshot else { return nil }
+        guard let referencePlan else { return nil }
+        let referenceBefore = referencePlan.historySnapshot
 
         let destinationBefore = try serializer.snapshot(
             texture: destinationTexture,
@@ -758,23 +759,29 @@ final class BucketFillEngine: @unchecked Sendable {
         )
     }
 
+    /// Finish the GPU write on a private target before accepting an undo record.
+    /// Callers capture history synchronously, so the source cannot change between
+    /// its identity check and publication on the editing thread.
     func apply(
         _ plan: BucketFillPlan,
-        layerSurfaceStore: StageOneLayerSurfaceStore
+        layerSurfaceStore: StageOneLayerSurfaceStore,
+        captureHistory: () throws -> Void = {}
     ) throws {
-        guard
-            let surfaceID = layerSurfaceStore.surfaceID(for: plan.layerID),
-            let texture = layerSurfaceStore.texture(for: surfaceID)
-        else {
-            return
+        guard let surfaceID = layerSurfaceStore.surfaceID(for: plan.layerID) else {
+            throw CanvasResourceError(message: "找不到填充图层")
         }
-
-        try serializer.restore(
-            snapshot: plan.restoreSnapshot,
-            into: texture,
-            destinationX: plan.destinationX,
-            destinationY: plan.destinationY
-        )
+        let region = PixelRegion(originX: plan.destinationX, originY: plan.destinationY,
+            width: plan.restoreSnapshot.width, height: plan.restoreSnapshot.height)
+        let edit = try layerSurfaceStore.preparePixelEdit(for: surfaceID, region: region, overwritesRegion: true)
+        try serializer.restore(snapshot: plan.restoreSnapshot, into: edit.texture,
+            destinationX: region.originX, destinationY: region.originY)
+        guard layerSurfaceStore.canPublish(edit) else {
+            throw CanvasResourceError(message: "填充图层已变化，已取消本次填充")
+        }
+        try captureHistory()
+        guard layerSurfaceStore.publish(edit) else {
+            throw CanvasResourceError(message: "填充图层已变化，已取消本次填充")
+        }
     }
 
     private func makeKnownTransparentFillPlan(

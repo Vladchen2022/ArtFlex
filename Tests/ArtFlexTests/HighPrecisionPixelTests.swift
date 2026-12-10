@@ -5,6 +5,95 @@ import Testing
 @testable import ArtFlex
 
 struct HighPrecisionPixelTests {
+    @Test @MainActor func translucentSRGBImportAndSystemClipboardUseCanvasPremultiplication() throws {
+        let raw = Data([191, 107, 64, 128])
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let provider = try #require(CGDataProvider(data: raw as CFData))
+        let image = try #require(CGImage(width: 1, height: 1, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: 4, space: space, bitmapInfo: .init(rawValue: CGImageAlphaInfo.last.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let imported = try #require(CanonicalImageDecoder.snapshot(from: image))
+        let reference = LinearPremultipliedColor(srgb: .init(red: 191 / 255, green: 107 / 255, blue: 64 / 255, alpha: 128 / 255))
+        #expect(imported.encoding == .premultipliedBGRA8SRGB)
+        let color = imported.linearPixel(x: 0, y: 0)
+        #expect(abs(color.red - reference.red) < 0.004)
+        #expect(abs(color.green - reference.green) < 0.004)
+        #expect(abs(color.blue - reference.blue) < 0.004)
+        #expect(abs(color.alpha - reference.alpha) < 0.002)
+
+        // Seed the canvas independently from the decoder, then inspect the published system image.
+        var bytes = Data(count: 4)
+        bytes.withUnsafeMutableBytes { CanvasPixelCodec.write(reference, into: $0, offset: 0, encoding: .premultipliedBGRA8SRGB) }
+        let canvas = LayerTextureSnapshot(width: 1, height: 1, bytesPerRow: 4, pixelData: bytes)
+        let board = NSPasteboard(name: .init("ArtFlex-srgb-clipboard-\(UUID())"))
+        defer { board.releaseGlobally() }
+        PixelClipboardController().store(.init(snapshot: canvas, originX: 0, originY: 0,
+            sourceCanvasSize: .init(width: 1, height: 1)), pasteboard: board)
+        let published = try #require((board.readObjects(forClasses: [NSImage.self]) as? [NSImage])?.first)
+        let graphics = try #require(published.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let actual = try #require(CanonicalImageDecoder.snapshot(from: graphics, preservesWideGamut: true)).linearPixel(x: 0, y: 0)
+        #expect(abs(actual.red - reference.red) < 0.005)
+        #expect(abs(actual.green - reference.green) < 0.005)
+        #expect(abs(actual.blue - reference.blue) < 0.005)
+        #expect(abs(actual.alpha - reference.alpha) < 0.003)
+    }
+
+    @Test func opaqueSRGBImportPreservesByteOrderAndCanvasFit() throws {
+        let pixels = Data(Array(repeating: [UInt8(167), 126, 85, 0], count: 12).flatMap { $0 })
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let provider = try #require(CGDataProvider(data: pixels as CFData))
+        let image = try #require(CGImage(width: 4, height: 3, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: 16, space: space, bitmapInfo: .init(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let result = try #require(CanonicalImageDecoder.snapshot(from: image, fittingWithin: .init(width: 2, height: 2)))
+        #expect(result.encoding == .premultipliedBGRA8SRGB)
+        #expect(result.width == 2 && result.height == 2)
+        #expect(result.pixelData == Data(Array(repeating: [UInt8(85), 126, 167, 255], count: 4).flatMap { $0 }))
+    }
+
+    @Test func ordinarySRGBImageRowsRemainAlignedAcrossDecodeBands() throws {
+        let width = 1024, height = 514
+        var data = Data(repeating: 0, count: width * height * 4)
+        data.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            for y in 0..<height {
+                for x in 0..<width {
+                    let offset = (y * width + x) * 4
+                    bytes[offset] = UInt8(y % 2 == 0 ? 160 : 250)
+                    bytes[offset + 1] = UInt8(y % 256)
+                    bytes[offset + 3] = 128
+                }
+            }
+        }
+        let provider = try #require(CGDataProvider(data: data as CFData))
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let image = try #require(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: width * 4, space: space, bitmapInfo: .init(rawValue: CGImageAlphaInfo.last.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let result = try #require(CanonicalImageDecoder.snapshot(from: image))
+        for y in [0, 1, 255, 511, 512, 513] {
+            let expected = LinearPremultipliedColor(srgb: .init(red: Float(y % 2 == 0 ? 160 : 250) / 255,
+                green: Float(y % 256) / 255, blue: 0, alpha: 128 / 255))
+            let color = result.linearPixel(x: 9, y: y)
+            #expect(abs(color.red - expected.red) < 0.006)
+            #expect(abs(color.green - expected.green) < 0.006)
+        }
+    }
+
+    @Test @MainActor func localClipboardFallbackExpiresWhenTheSystemPasteboardChanges() throws {
+        let board = NSPasteboard(name: .init("ArtFlex-local-only-\(UUID())"))
+        defer { board.releaseGlobally() }
+        let clipboard = PixelClipboardController()
+        // A mask snapshot has no external NSImage representation.
+        let local = PixelClipboardPayload(snapshot: .init(width: 1, height: 1, bytesPerRow: 1,
+            pixelData: Data([255]), encoding: .grayscale8), originX: 0, originY: 0,
+            sourceCanvasSize: .init(width: 1, height: 1))
+        clipboard.store(local, pasteboard: board)
+        #expect(clipboard.preferredPayload(from: board) == local)
+        board.clearContents()
+        #expect(board.setString("新拷贝的文字", forType: .string))
+        #expect(clipboard.preferredPayload(from: board) == nil)
+    }
+
     @Test @MainActor func finderCopyImportsOriginalSixteenBitImageRatherThanFileIcon() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ArtFlex-file-clipboard-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

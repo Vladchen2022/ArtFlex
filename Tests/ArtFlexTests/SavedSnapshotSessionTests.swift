@@ -5,6 +5,78 @@ import Testing
 @testable import ArtFlex
 
 struct SavedSnapshotSessionTests {
+    @Test(arguments: [ArtPixelFormat.rgba8, .rgba16Float]) @MainActor
+    func cropPreservesOriginalSnapshotAcrossSaveRecoveryAndApplication(format: ArtPixelFormat) async throws {
+        let originalSize = CanvasSize(width: 64, height: 32)
+        let croppedSize = CanvasSize(width: 32, height: 32)
+        let harness = try SavedSnapshotHarness(canvasSize: originalSize,
+            colorStandard: format == .rgba16Float ? .highPrecision : .stageOneDefault)
+        let vm = harness.viewModel
+        let projectURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).artflex")
+        defer {
+            try? FileManager.default.removeItem(at: projectURL)
+            try? FileManager.default.removeItem(at: harness.recoveryRootURL)
+        }
+
+        vm.setSelectedColor(.black)
+        vm.fillAtPoint(.init(x: 4, y: 4))
+        vm.selectTool(.rectangleSelection)
+        vm.beginSelection(kind: .rectangle, at: .init(x: 0, y: 0), modifiers: [])
+        vm.commitSelection(at: .init(x: 32, y: 16), modifiers: [])
+        vm.setSelectedColor(.init(red: 1, green: 0, blue: 0, alpha: 1))
+        vm.fillSelectionContents()
+        vm.clearSelection()
+        vm.handleSnapshotSavePrimaryAction()
+        let original = try #require(vm.savedSnapshots.first)
+        vm.selectTool(.canvasCrop)
+        vm.beginCanvasCrop(at: .init(x: 16, y: 0), handleRadius: 1)
+        vm.endCanvasCrop(at: .init(x: 48, y: 32))
+        vm.applyCanvasCrop()
+        try await vm.waitForDocumentPreparation()
+        try #require(vm.workspace.document.canvasSize == croppedSize)
+        vm.handleSnapshotSavePrimaryAction()
+
+        vm.debugPerformRecoveryAutosaveNowForTests()
+        for _ in 0..<500 where vm.debugRecoveryAutosaveWriteInFlight {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let persistence = harness.bootstrap.persistenceController
+        try #require(vm.hasRecoveryProject, "\(vm.status?.message ?? "")")
+        let recovered = try persistence.openProject(from: persistence.recoveryProjectURL)
+        #expect(recovered.savedSnapshots.first?.pixels == original.snapshot)
+        #expect(recovered.savedSnapshots.map(\.descriptor.canvasSize) == [originalSize, croppedSize])
+        harness.bootstrap.filePanelService.selectURLsForTesting = { _, finish in finish([projectURL]) }
+        var saved: Bool?
+        try #require(vm.saveProject { saved = $0 })
+        for _ in 0..<500 where saved == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(saved == true, "\(vm.status?.message ?? "")")
+
+        let opened = try persistence.openProject(from: projectURL)
+        #expect(opened.workspace.document.canvasSize == croppedSize)
+        #expect(opened.savedSnapshots.map(\.descriptor.canvasSize) == [originalSize, croppedSize])
+        #expect(opened.savedSnapshots.first?.pixels == original.snapshot)
+        let inspection = try persistence.inspectProject(from: projectURL)
+        #expect(inspection.savedSnapshotByteCounts == opened.savedSnapshots.map { $0.pixels.pixelData.count })
+        vm.openProject(from: projectURL, isRecovery: false)
+        for _ in 0..<500 where vm.isProjectOpening { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(vm.status?.kind == .success)
+        #expect(vm.savedSnapshots.first?.id == original.id)
+        vm.openSnapshotCompare()
+        vm.assignSavedSnapshot(original.id, to: .topLeading)
+        vm.selectSavedSnapshotForCompare(original.id)
+        #expect(vm.snapshotCompareSession?.assignedSnapshotID(for: .topLeading) == original.id)
+        let layerCount = vm.workspace.document.layers.count
+        vm.applySelectedSavedSnapshotToMainCanvas()
+        try #require(vm.workspace.document.layers.count == layerCount + 1)
+        #expect(try harness.samplePixel(in: vm, x: 16, y: 16).alpha > 0.99)
+        #expect(try harness.samplePixel(in: vm, x: 16, y: 0).alpha == 0)
+        #expect(try harness.samplePixel(in: vm, x: 6, y: 10).red > 0.98)
+        #expect(try harness.samplePixel(in: vm, x: 6, y: 20).red < 0.02)
+        vm.undo()
+        #expect(vm.workspace.document.layers.count == layerCount)
+        #expect(vm.savedSnapshots.first?.snapshot == original.snapshot)
+    }
+
     @Test
     func continuedEditingCannotPostponeAnExpiredRecoveryRetry() {
         let now = ContinuousClock().now
@@ -470,13 +542,14 @@ private struct SavedSnapshotHarness {
     let viewModel: WorkspaceViewModel
     let recoveryRootURL: URL
 
-    init(canvasSize: CanvasSize = .init(width: 64, height: 64)) throws {
+    init(canvasSize: CanvasSize = .init(width: 64, height: 64), colorStandard: ArtColorStandard = .stageOneDefault) throws {
         guard let metalContext = MetalDeviceContext() else {
             throw SavedSnapshotHarnessError.metalUnavailable
         }
         let workspaceStore = WorkspaceStore(state: .stageOneDefault)
         workspaceStore.updateDocument { document in
             document.canvasSize = canvasSize
+            document.colorStandard = colorStandard
         }
         let recoveryRootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(
