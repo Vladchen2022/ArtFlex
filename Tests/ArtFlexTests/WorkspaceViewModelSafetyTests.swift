@@ -189,7 +189,7 @@ struct WorkspaceViewModelSafetyTests {
             ]
         )
 
-        let resolvedWorkspace = WorkspaceViewModel.workspaceForOpenedProject(
+        let resolvedWorkspace = WorkspaceLibraryMerge.workspaceForOpenedProject(
             openedWorkspace,
             currentWorkspace: currentWorkspace
         )

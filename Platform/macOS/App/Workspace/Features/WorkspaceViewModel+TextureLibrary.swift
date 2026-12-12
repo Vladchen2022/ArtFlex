@@ -98,7 +98,7 @@ extension WorkspaceViewModel {
             )
         }
         guard let savedItem else { return }
-        persistTextureFillLibrary()
+        libraries.saveTextures()
         refreshLightweight()
         showStatus(.init(kind: .success, message: "已保存纹理：\(savedItem.displayName)"))
     }
@@ -117,7 +117,7 @@ extension WorkspaceViewModel {
             )
         }
         guard let savedItem else { return }
-        persistTextureFillLibrary()
+        libraries.saveTextures()
         refreshLightweight()
         showStatus(.init(kind: .success, message: "已另存纹理：\(savedItem.displayName)"))
     }
@@ -134,7 +134,7 @@ extension WorkspaceViewModel {
             updated = library.replaceItem(id: itemID, settings: settings, sourceBrush: sourceBrush)
         }
         guard let updated else { return }
-        persistTextureFillLibrary()
+        libraries.saveTextures()
         refreshLightweight()
         showStatus(.init(kind: .success, message: "已更新纹理：\(updated.displayName)"))
     }
@@ -159,7 +159,7 @@ extension WorkspaceViewModel {
             library.selectItem(id: itemID)
             library.noteItemUsed(itemID)
         }
-        persistTextureFillLibrary()
+        libraries.saveTextures()
         refreshLightweight()
         if appliesToColorVitalization {
             refreshColorVitalizationMaterialFromCurrentTexture()
@@ -173,7 +173,7 @@ extension WorkspaceViewModel {
             moved = library.moveItem(id: itemID, toSlot: targetSlotIndex)
         }
         guard moved else { return }
-        persistTextureFillLibrary()
+        libraries.saveTextures()
         refreshLightweight()
     }
 
@@ -181,7 +181,7 @@ extension WorkspaceViewModel {
         bootstrap.workspaceStore.updateTextureFillLibrary { library in
             library.setColorTag(tag, forItemID: itemID)
         }
-        persistTextureFillLibrary()
+        libraries.saveTextures()
         refreshLightweight()
     }
 
@@ -189,7 +189,7 @@ extension WorkspaceViewModel {
         bootstrap.workspaceStore.updateTextureFillLibrary { library in
             library.setFavorite(isFavorite, forItemID: itemID)
         }
-        persistTextureFillLibrary()
+        libraries.saveTextures()
         refreshLightweight()
     }
 
@@ -199,7 +199,7 @@ extension WorkspaceViewModel {
             renamed = library.renameItem(id: itemID, to: name)
         }
         guard renamed else { return }
-        persistTextureFillLibrary()
+        libraries.saveTextures()
         refreshLightweight()
         showStatus(.init(kind: .success, message: "已重命名纹理"))
     }
@@ -210,7 +210,7 @@ extension WorkspaceViewModel {
             duplicate = library.duplicateItem(id: itemID)
         }
         guard let duplicate else { return }
-        persistTextureFillLibrary()
+        libraries.saveTextures()
         refreshLightweight()
         showStatus(.init(kind: .success, message: "已复制纹理：\(duplicate.displayName)"))
     }
@@ -221,7 +221,7 @@ extension WorkspaceViewModel {
             didDelete = library.removeItem(id: itemID)
         }
         guard didDelete else { return }
-        persistTextureFillLibrary()
+        libraries.saveTextures()
         refreshLightweight()
         showStatus(.init(kind: .success, message: "已删除纹理预设"))
     }
@@ -232,7 +232,7 @@ extension WorkspaceViewModel {
             restored = library.restoreMostRecentlyDeletedItem()
         }
         guard let restored else { return }
-        persistTextureFillLibrary()
+        libraries.saveTextures()
         refreshLightweight()
         showStatus(.init(kind: .success, message: "已恢复纹理：\(restored.displayName)"))
     }
@@ -243,7 +243,7 @@ extension WorkspaceViewModel {
             moved = library.moveItem(id: assetID, to: targetIndex)
         }
         guard moved else { return }
-        persistBrushLibrary()
+        libraries.saveBrushes()
         refresh()
     }
 
@@ -266,7 +266,7 @@ extension WorkspaceViewModel {
         }
 
         StageOneBrushPreviewRasterizer.resetCache()
-        persistBrushLibrary()
+        libraries.saveBrushes()
         refresh()
         showStatus(.init(kind: .success, message: "已删除笔尖图片"))
         return true

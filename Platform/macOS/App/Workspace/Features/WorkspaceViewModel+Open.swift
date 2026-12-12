@@ -114,7 +114,7 @@ extension WorkspaceViewModel {
         isRecovery: Bool
     ) throws {
         let existingWorkspace = workspaceForNewDocumentSession
-        var openedWorkspace = Self.workspaceForOpenedProject(
+        var openedWorkspace = WorkspaceLibraryMerge.workspaceForOpenedProject(
             result.workspace,
             currentWorkspace: existingWorkspace
         )
@@ -174,7 +174,7 @@ extension WorkspaceViewModel {
         if !isRecovery { projectAccess.record(sourceURL) }
         // Opening is read-only. Finder metadata is updated only after a successful save.
         hasUnsavedChanges = isRecovery
-        persistBrushLibrary()
+        libraries.saveBrushes()
         syncTimelapseDocumentContext()
         syncDrawingStatsDocumentContext()
         let message: String

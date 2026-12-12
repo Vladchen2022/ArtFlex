@@ -37,7 +37,7 @@ extension WorkspaceViewModel {
             moved = library.moveItem(id: itemID, toSlot: targetSlotIndex)
         }
         if moved {
-            persistPatternLibrary()
+            libraries.savePatterns()
             refreshLightweight()
         }
     }
@@ -46,7 +46,7 @@ extension WorkspaceViewModel {
         bootstrap.workspaceStore.updatePatternLibrary { library in
             library.setColorTag(tag, forItemID: itemID)
         }
-        persistPatternLibrary()
+        libraries.savePatterns()
         refreshLightweight()
     }
 
@@ -54,7 +54,7 @@ extension WorkspaceViewModel {
         bootstrap.workspaceStore.updatePatternLibrary { library in
             library.setFavorite(isFavorite, forItemID: itemID)
         }
-        persistPatternLibrary()
+        libraries.savePatterns()
         refreshLightweight()
     }
 
@@ -64,7 +64,7 @@ extension WorkspaceViewModel {
             renamed = library.renameItem(id: itemID, to: name)
         }
         guard renamed else { return }
-        persistPatternLibrary()
+        libraries.savePatterns()
         refreshLightweight()
         showStatus(.init(kind: .success, message: "已重命名图案"))
     }
@@ -75,7 +75,7 @@ extension WorkspaceViewModel {
             duplicate = library.duplicateItem(id: itemID)
         }
         guard let duplicate else { return }
-        persistPatternLibrary()
+        libraries.savePatterns()
         refreshLightweight()
         showStatus(.init(kind: .success, message: "已复制图案：\(duplicate.displayName)"))
     }
@@ -91,7 +91,7 @@ extension WorkspaceViewModel {
             if patternPlacementPhase.itemID == itemID {
                 patternPlacementPhase = .idle
             }
-            persistPatternLibrary()
+            libraries.savePatterns()
             refreshLightweight()
             if let deletedItem {
                 showStatus(.init(kind: .success, message: "已删除图案：\(deletedItem.displayName)，可撤销"))
@@ -105,7 +105,7 @@ extension WorkspaceViewModel {
             restored = library.restoreMostRecentlyDeletedItem()
         }
         guard let restored else { return }
-        persistPatternLibrary()
+        libraries.savePatterns()
         refreshLightweight()
         showStatus(.init(kind: .success, message: "已恢复图案：\(restored.displayName)"))
     }
@@ -439,7 +439,7 @@ extension WorkspaceViewModel {
                     guard checkpoint else { return }
                     self.publishLayerDocument(candidate.value)
                     self.bootstrap.workspaceStore.updatePatternLibrary { $0.noteItemUsed(draft.itemID) }
-                    self.persistPatternLibrary()
+                    self.libraries.savePatterns()
                     if isNew {
                         self.noteCanvasContentChanged(changedLayerIDs: [targetID])
                         self.refresh(invalidatedLayerIDs: [targetID]); self.recordDrawingActivityIfNeeded()

@@ -195,7 +195,7 @@ extension WorkspaceViewModel: WorkspacePersistenceBoundary {
 
     func didSaveProject() {
         refreshDocumentOverlayOnly()
-        persistBrushLibrary()
+        libraries.saveBrushes()
         syncTimelapseDocumentContext()
         syncDrawingStatsDocumentContext()
     }

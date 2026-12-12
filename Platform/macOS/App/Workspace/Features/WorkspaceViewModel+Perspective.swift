@@ -349,7 +349,7 @@ extension WorkspaceViewModel {
             transform(&library)
             library.normalize()
         }
-        persistBlockReferenceModuleLibrary()
+        libraries.saveBlocks()
         refreshLightweight(reason: "block-reference-module-library")
     }
 }

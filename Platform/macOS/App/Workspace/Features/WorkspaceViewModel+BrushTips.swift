@@ -138,7 +138,7 @@ extension WorkspaceViewModel {
         discardPendingBrushTipDraft()
         notePrimaryBrushTipDefinitionChanged()
         StageOneBrushPreviewRasterizer.resetCache()
-        persistBrushLibrary()
+        libraries.saveBrushes()
         refreshToolSessionOnly()
         let message = disabledCompoundBrush
             ? "已应用新笔尖、关闭组合笔刷并切换到画笔"
@@ -254,7 +254,7 @@ extension WorkspaceViewModel {
         discardPendingBrushTipDraft()
         notePrimaryBrushTipDefinitionChanged()
         StageOneBrushPreviewRasterizer.resetCache()
-        persistBrushLibrary()
+        libraries.saveBrushes()
         refresh()
         showStatus(.init(kind: .success, message: "已从\(sourceDescription)导入笔尖"))
         return true
@@ -291,7 +291,7 @@ extension WorkspaceViewModel {
                 sourceInfo: item.sourceInfo
             )
         )
-        persistBrushLibrary()
+        libraries.saveBrushes()
         refreshToolSessionOnly()
         showStatus(.init(kind: .success, message: "已载入笔尖草稿，确认后应用"))
         return true
@@ -327,7 +327,7 @@ extension WorkspaceViewModel {
             session.brush.compoundBrush.secondary.customTipMaskData = importedTip.item.maskData
         }
         StageOneBrushPreviewRasterizer.resetCache()
-        persistBrushLibrary()
+        libraries.saveBrushes()
         refresh()
         showStatus(.init(kind: .success, message: "已为组合笔刷次笔尖导入\(sourceDescription)"))
         return true
@@ -367,7 +367,7 @@ extension WorkspaceViewModel {
         }
 
         StageOneBrushPreviewRasterizer.resetCache()
-        persistBrushLibrary()
+        libraries.saveBrushes()
         refresh()
 
         let successCount = importedItems.count

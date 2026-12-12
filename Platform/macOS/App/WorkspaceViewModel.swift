@@ -228,7 +228,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         generation: { [weak self] in self?.documentRenderGeneration ?? .max },
         presentationChanged: { [weak self] in self?.objectWillChange.send() },
         libraryUpdated: { [weak self] changed in
-            if changed { self?.persistPatternLibrary() }
+            if changed { self?.libraries.savePatterns() }
             self?.refreshLightweight()
         },
         showStatus: { [weak self] status in self?.showStatus(status) }
@@ -285,6 +285,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     var samePathPreviewDebugShape: SelectionShape?
 
     let bootstrap: AppBootstrap
+    let libraries: WorkspaceLibraryPersistence
     var sharedDocumentFiles: DocumentFileRegistry { bootstrap.documentFiles }
     var sharedLibraryServices: AppLibraryServices { bootstrap.libraryServices }
     var ideationBranchActivityHandler: (() -> Void)?
@@ -504,19 +505,11 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     ) {
         self.bootstrap = bootstrap
         resetSelectionTraceLog()
-        let libraries = bootstrap.libraryServices.store
-        var didSanitizePersistedBrushResources = false
-        var didSanitizePersistedPatternLibrary = false
-        if !libraries.hasLoadedPersistence {
-            didSanitizePersistedBrushResources = Self.restorePersistedBrushLibraryIfAvailable(in: bootstrap)
-            didSanitizePersistedPatternLibrary = Self.restorePersistedPatternLibraryIfAvailable(in: bootstrap)
-            Self.restorePersistedTextureFillLibraryIfAvailable(in: bootstrap)
-            Self.restorePersistedBlockReferenceModuleLibraryIfAvailable(in: bootstrap)
-            libraries.hasLoadedPersistence = true
-        }
+        self.libraries = WorkspaceLibraryPersistence(services: bootstrap.libraryServices, workspaceStore: bootstrap.workspaceStore)
+        let restoredLibraries = libraries.loadOnce()
         Self.normalizeLegacySelectionIfNeeded(in: bootstrap.workspaceStore)
         Self.normalizeDisabledToolsIfNeeded(in: bootstrap.workspaceStore)
-        let didApplyLaunchDefaultBrushPreset = Self.applyLaunchDefaultBrushPresetIfNeeded(in: bootstrap.workspaceStore)
+        let didApplyLaunchDefaultBrushPreset = libraries.applyLaunchDefaultBrushPresetIfNeeded()
         let state = bootstrap.workspaceStore.state
         if preparesInitialTextures {
             bootstrap.layerSurfaceStore.prepareTextures(
@@ -566,21 +559,17 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             setupZoomKeyboardMonitor()
             setupMemoryPressureMonitor()
         }
-        if didSanitizePersistedBrushResources || didApplyLaunchDefaultBrushPreset {
-            persistBrushLibrary()
+        libraries.reportError = { [weak self] in self?.showStatus($0) }
+        if restoredLibraries.brushesChanged || didApplyLaunchDefaultBrushPreset {
+            libraries.saveBrushes()
         }
-        if didSanitizePersistedPatternLibrary {
-            persistPatternLibrary()
+        if restoredLibraries.patternsChanged {
+            libraries.savePatterns()
         }
         if hasRecoveryProject {
             status = .init(kind: .info, message: "检测到自动恢复工程，可从顶部工具栏恢复")
         }
-        let libraryLoadFailures = [
-            bootstrap.brushLibraryPersistenceController.loadFailureDescription,
-            bootstrap.patternLibraryPersistenceController.loadFailureDescription,
-            bootstrap.textureFillLibraryPersistenceController.loadFailureDescription,
-            bootstrap.blockReferenceModuleLibraryPersistenceController.loadFailureDescription
-        ].compactMap { $0 }
+        let libraryLoadFailures = libraries.loadFailures
         if !libraryLoadFailures.isEmpty {
             status = .init(kind: .error, message: libraryLoadFailures.joined(separator: "；"))
         }

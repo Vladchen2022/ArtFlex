@@ -40,7 +40,7 @@ extension WorkspaceViewModel {
             library.selectPreset(id: presetID)
             library.notePresetUsed(presetID)
         }
-        persistBrushLibrary()
+        libraries.saveBrushes()
         _ = synchronizeTipImageLibraryFromWorkspace(persistIfChanged: true)
         refresh()
         if showFeedback {
@@ -55,7 +55,7 @@ extension WorkspaceViewModel {
             )
         }
         _ = synchronizeTipImageLibraryFromWorkspace(persistIfChanged: false)
-        persistBrushLibrary()
+        libraries.saveBrushes()
         refresh()
         showStatus(.init(kind: .success, message: "已保存画笔"))
     }
@@ -97,7 +97,7 @@ extension WorkspaceViewModel {
             )
         }
         _ = synchronizeTipImageLibraryFromWorkspace(persistIfChanged: false)
-        persistBrushLibrary()
+        libraries.saveBrushes()
         refresh()
 
         guard let resolved = result else {
@@ -137,7 +137,7 @@ extension WorkspaceViewModel {
             _ = synchronizeCurrentBrushToSelectedPresetIfNeeded(
                 previousSelectedPresetID: previousSelectedPresetID
             )
-            persistBrushLibrary()
+            libraries.saveBrushes()
         }
         refresh()
         if didDelete, let deletedName {
@@ -153,7 +153,7 @@ extension WorkspaceViewModel {
             renamed = library.renamePreset(id: presetID, to: name)
         }
         guard renamed else { return }
-        persistBrushLibrary()
+        libraries.saveBrushes()
         refreshLightweight()
         showStatus(.init(kind: .success, message: "已重命名画笔"))
     }
@@ -164,7 +164,7 @@ extension WorkspaceViewModel {
             duplicate = library.duplicatePreset(id: presetID)
         }
         guard let duplicate else { return }
-        persistBrushLibrary()
+        libraries.saveBrushes()
         refresh()
         showStatus(.init(kind: .success, message: "已复制画笔：\(duplicate.name)"))
     }
@@ -173,7 +173,7 @@ extension WorkspaceViewModel {
         bootstrap.workspaceStore.updateBrushLibrary { library in
             library.setFavorite(isFavorite, forPresetID: presetID)
         }
-        persistBrushLibrary()
+        libraries.saveBrushes()
         refreshLightweight()
     }
 
@@ -208,7 +208,7 @@ extension WorkspaceViewModel {
             restored = library.restoreMostRecentlyDeletedPreset()
         }
         guard let restored else { return }
-        persistBrushLibrary()
+        libraries.saveBrushes()
         refresh()
         showStatus(.init(kind: .success, message: "已恢复画笔：\(restored.name)"))
     }
@@ -219,7 +219,7 @@ extension WorkspaceViewModel {
             moved = library.movePreset(id: presetID, toSlot: targetSlotIndex)
         }
         if moved {
-            persistBrushLibrary()
+            libraries.saveBrushes()
             refresh()
         }
     }
@@ -228,7 +228,7 @@ extension WorkspaceViewModel {
         bootstrap.workspaceStore.updateBrushLibrary { library in
             library.setColorTag(tag, forPresetID: presetID)
         }
-        persistBrushLibrary()
+        libraries.saveBrushes()
         refresh()
     }
 
@@ -281,7 +281,7 @@ extension WorkspaceViewModel {
                 imported,
                 replacingExistingLibrary: mode == .replace
             )
-            persistBrushLibrary()
+            libraries.saveBrushes()
             refresh()
             let message = mode == .replace ? "已替换画笔库" : "已追加导入画笔库"
             showStatus(.init(kind: .success, message: message))
@@ -296,14 +296,14 @@ extension WorkspaceViewModel {
         replacingExistingLibrary: Bool
     ) -> Bool {
         let previousSelectedPresetID = bootstrap.workspaceStore.state.brushLibrary.selectedPresetID
-        let normalizedLibrary = Self.normalizeImportedBrushLibrary(imported.library)
-        let normalizedTipImageLibrary = Self.normalizeImportedTipImageLibrary(imported.tipImageLibrary)
+        let normalizedLibrary = WorkspaceLibraryMerge.normalizeImportedBrushLibrary(imported.library)
+        let normalizedTipImageLibrary = WorkspaceLibraryMerge.normalizeImportedTipImageLibrary(imported.tipImageLibrary)
 
         bootstrap.workspaceStore.updateBrushLibrary { library in
             let resolvedLibrary = (
                 replacingExistingLibrary
                 ? normalizedLibrary
-                : Self.mergeBrushLibraries(base: library, imported: normalizedLibrary)
+                : WorkspaceLibraryMerge.mergeBrushLibraries(base: library, imported: normalizedLibrary)
             )
             .removingLikelyAutoSavedDuplicatePresets()
             .removingRetiredBrushDemoPresets()
@@ -316,7 +316,7 @@ extension WorkspaceViewModel {
             if replacingExistingLibrary {
                 tipImageLibrary = normalizedTipImageLibrary
             } else {
-                tipImageLibrary = Self.mergeTipImageLibraries(
+                tipImageLibrary = WorkspaceLibraryMerge.mergeTipImageLibraries(
                     base: tipImageLibrary,
                     imported: normalizedTipImageLibrary
                 )
@@ -329,86 +329,6 @@ extension WorkspaceViewModel {
         )
         _ = synchronizeTipImageLibraryFromWorkspace(persistIfChanged: false)
         return didRealignCurrentBrush
-    }
-
-    nonisolated static func normalizeImportedBrushLibrary(_ library: BrushLibraryState) -> BrushLibraryState {
-        var seen = Set<String>()
-        var presets: [BrushPreset] = []
-
-        for preset in library.presets {
-            var normalized = preset
-            if seen.contains(normalized.id) {
-                normalized = BrushPreset(
-                    id: UUID().uuidString,
-                    name: normalized.name,
-                    brush: normalized.brush,
-                    isBuiltIn: false,
-                    slotIndex: normalized.slotIndex
-                )
-            } else {
-                normalized.isBuiltIn = normalized.id == BrushPreset.pressureGrainCrayonPresetID
-            }
-            seen.insert(normalized.id)
-            presets.append(normalized)
-        }
-
-        let selectedPresetID = presets.contains(where: { $0.id == library.selectedPresetID }) ? library.selectedPresetID : presets.first?.id
-        return BrushLibraryState(
-            presets: presets,
-            selectedPresetID: selectedPresetID
-        ).removingLikelyAutoSavedDuplicatePresets()
-    }
-
-    private nonisolated static func mergeBrushLibraries(base: BrushLibraryState, imported: BrushLibraryState) -> BrushLibraryState {
-        var merged = base
-        var existingIDs = Set(merged.presets.map(\.id))
-
-        for preset in imported.presets {
-            let normalizedID = existingIDs.contains(preset.id) ? UUID().uuidString : preset.id
-            let normalized = BrushPreset(
-                id: normalizedID,
-                name: preset.name,
-                brush: preset.brush,
-                isBuiltIn: false,
-                slotIndex: preset.slotIndex
-            )
-            existingIDs.insert(normalized.id)
-            merged.presets.append(normalized)
-        }
-
-        if merged.selectedPresetID == nil {
-            merged.selectedPresetID = imported.selectedPresetID ?? merged.presets.first?.id
-        }
-        return merged
-    }
-
-    nonisolated static func normalizeImportedTipImageLibrary(_ library: TipImageLibraryState) -> TipImageLibraryState {
-        library.normalizedMergingDuplicates()
-    }
-
-    private nonisolated static func mergeTipImageLibraries(
-        base: TipImageLibraryState,
-        imported: TipImageLibraryState
-    ) -> TipImageLibraryState {
-        var merged = base
-        _ = merged.mergeItems(from: imported.normalizedMergingDuplicates())
-        return merged
-    }
-
-    nonisolated static func workspaceForOpenedProject(
-        _ openedWorkspace: WorkspaceState,
-        currentWorkspace: WorkspaceState
-    ) -> WorkspaceState {
-        var resolvedWorkspace = openedWorkspace
-        resolvedWorkspace.brushLibrary = currentWorkspace.brushLibrary
-        resolvedWorkspace.patternLibrary = currentWorkspace.patternLibrary
-        resolvedWorkspace.textureFillLibrary = currentWorkspace.textureFillLibrary
-        resolvedWorkspace.blockReferenceModuleLibrary = currentWorkspace.blockReferenceModuleLibrary
-        resolvedWorkspace.tipImageLibrary = mergeTipImageLibraries(
-            base: currentWorkspace.tipImageLibrary,
-            imported: normalizeImportedTipImageLibrary(openedWorkspace.tipImageLibrary)
-        )
-        return resolvedWorkspace
     }
 
     @discardableResult
@@ -433,7 +353,7 @@ extension WorkspaceViewModel {
         }
 
         if changed, persistIfChanged {
-            persistBrushLibrary()
+            libraries.saveBrushes()
         }
         return changed
     }
