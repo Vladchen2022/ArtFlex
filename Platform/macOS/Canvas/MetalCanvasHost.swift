@@ -1001,6 +1001,8 @@ final class StrokeCaptureMTKView: MTKView {
     private var hoverLocation: CGPoint?
     private var activeModifierFlags: NSEvent.ModifierFlags = []
     private var pendingBrushInputQueue = PendingBrushInputQueue()
+    // Queue contents can be empty between frames while the pointer is still down.
+    private var hasCapturedStroke = false
     private var continuousStrokeRenderGraceWorkItem: DispatchWorkItem?
     private var brushOutlineRevealWorkItem: DispatchWorkItem?
     private var brushSizePreviewSettleWorkItem: DispatchWorkItem?
@@ -1127,10 +1129,10 @@ final class StrokeCaptureMTKView: MTKView {
         NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         if window == nil {
             layerPickerPopover?.close(); layerPickerPopover = nil
-            finishMomentaryInteraction()
+            finishCanvasInputOnFocusLoss()
         }
         if let window {
-            NotificationCenter.default.addObserver(self, selector: #selector(momentaryToolWindowResigned(_:)),
+            NotificationCenter.default.addObserver(self, selector: #selector(canvasWindowResigned(_:)),
                 name: NSWindow.didResignKeyNotification, object: window)
         }
         if cursorIndicatorContrastLayer.superlayer == nil {
@@ -1279,6 +1281,8 @@ final class StrokeCaptureMTKView: MTKView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        // A popover or another application may have consumed mouseUp.
+        if hasCapturedStroke { finishCapturedStroke(); pointerGestureChangedHandler?(false) }
         isLayerPickGesture = false // A transient popover may consume the preceding mouse-up.
         guard !blocksEditingInput else { return }
         if event.modifierFlags.intersection([.command, .control, .option, .shift]) == [.command, .option],
@@ -1661,6 +1665,7 @@ final class StrokeCaptureMTKView: MTKView {
         if diagnosticsEnabled {
             brushStrokeLogger.debug("[brush-feel] eventTimestampToCursorUpdateMs=\((ProcessInfo.processInfo.systemUptime - event.timestamp) * 1_000, privacy: .public)")
         }
+        guard hasCapturedStroke else { return }
         let current = smoothed(sample(from: event))
         emitCoalescedStrokeSamples([current])
         lastSample = current
@@ -1678,6 +1683,17 @@ final class StrokeCaptureMTKView: MTKView {
     override func mouseUp(with event: NSEvent) {
         if isLayerPickGesture { isLayerPickGesture = false; return }
         defer { pointerGestureChangedHandler?(false) }
+        if hasCapturedStroke {
+            if !blocksEditingInput && !isPanModeActive {
+                activeModifierFlags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                hoverLocation = convert(event.locationInWindow, from: nil)
+                updateCursorIndicator()
+                updateCursorAppearance()
+                emitCoalescedStrokeSamples([smoothed(sample(from: event))])
+            }
+            finishCapturedStroke()
+            return
+        }
         guard !blocksEditingInput else { return }
         activeModifierFlags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         hoverLocation = convert(event.locationInWindow, from: nil)
@@ -1828,23 +1844,7 @@ final class StrokeCaptureMTKView: MTKView {
             return
         }
 
-        if activeTool == .canvasCrop {
-            return
-        }
-
-        let current = smoothed(sample(from: event))
-        emitCoalescedStrokeSamples([current])
-        enqueuePendingBrushEnd()
-        let _ = flushPendingBrushInputQueue()
-        endContinuousStrokeRendering()
-        endBrushStrokeDiagnostics()
-        scheduleBrushOutlineRevealAfterIdle()
-        strokePacketIndex = 0
-        strokeInputSampleCount = 0
-        lastSample = nil
-        smoothedPosition = nil
-        lastPressure = nil
-        setNeedsDisplay(bounds)
+        // A delayed mouseUp after focus loss has no matching stroke.
     }
 
     override func keyDown(with event: NSEvent) {
@@ -1936,17 +1936,12 @@ final class StrokeCaptureMTKView: MTKView {
         super.keyDown(with: event)
     }
 
-    @objc private func momentaryToolWindowResigned(_ notification: Notification) { finishMomentaryInteraction() }
+    @objc private func canvasWindowResigned(_ notification: Notification) { finishCanvasInputOnFocusLoss() }
 
-    private func finishMomentaryInteraction() {
-        guard hasMomentaryTool?() == true else { pointerGestureChangedHandler?(false); return }
-        if isBrushStrokeActive {
-            enqueuePendingBrushEnd()
-            _ = flushPendingBrushInputQueue()
-            endContinuousStrokeRendering()
-            endBrushStrokeDiagnostics()
-        }
-        lastSample = nil; lastPressure = nil; smoothedPosition = nil
+    private func finishCanvasInputOnFocusLoss() {
+        let momentary = hasMomentaryTool?() == true
+        finishCapturedStroke()
+        guard momentary else { pointerGestureChangedHandler?(false); return }
         canvasRotationBaseDegrees = nil; canvasRotationPreviousAngleDegrees = nil
         canvasRotationStartDistanceFromCenter = nil; canvasRotationAccumulatedDeltaDegrees = 0
         pointerGestureChangedHandler?(false)
@@ -2329,11 +2324,8 @@ final class StrokeCaptureMTKView: MTKView {
     }
 
     private func enqueuePendingBrushBegin() {
+        hasCapturedStroke = true
         pendingBrushInputQueue.enqueue(.begin)
-    }
-
-    private func enqueuePendingBrushEnd() {
-        pendingBrushInputQueue.enqueue(.end)
     }
 
     // Converted once at flush so DispatchTime and presentation host clocks are not mixed.
@@ -2465,7 +2457,7 @@ final class StrokeCaptureMTKView: MTKView {
     }
 
     func beginOutsideCanvasBrushStroke(with event: NSEvent) {
-        guard activeTool == .brush, !isPanModeActive, !isOutsideCanvasBrushStrokeActive else { return }
+        guard activeTool == .brush, !isPanModeActive, !hasCapturedStroke else { return }
         activeModifierFlags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard !activeModifierFlags.contains(.option) else { return }
         pointerGestureChangedHandler?(true)
@@ -2520,8 +2512,14 @@ final class StrokeCaptureMTKView: MTKView {
     }
 
     private func finishOutsideCanvasBrushStroke() {
-        defer { pointerGestureChangedHandler?(false) }
-        enqueuePendingBrushEnd()
+        finishCapturedStroke()
+        pointerGestureChangedHandler?(false)
+    }
+
+    private func finishCapturedStroke() {
+        guard hasCapturedStroke else { return }
+        hasCapturedStroke = false
+        pendingBrushInputQueue.enqueue(.end)
         _ = flushPendingBrushInputQueue()
         endContinuousStrokeRendering()
         endBrushStrokeDiagnostics()

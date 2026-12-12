@@ -3,7 +3,7 @@ import AppKit
 
 extension WorkspaceViewModel {
     func setGeneratorKind(_ kind: GeneratorKind) {
-        bootstrap.strokeEngine.endStroke()
+        guard flushBrushEditingBoundary(reason: "generator.switch") else { return }
         strokeResetToken &+= 1
         let support = GeneratorFeatureSupport.support(for: kind)
         isGeneratorStrokeModeEnabled = support.supports(.directStroke)

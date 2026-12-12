@@ -21,7 +21,7 @@ extension WorkspaceViewModel {
             return
         }
 
-        bootstrap.strokeEngine.endStroke()
+        guard flushBrushEditingBoundary(reason: "brush.preset") else { return }
         strokeResetToken &+= 1
 
         let currentTool = workspace.toolSession.activeTool
@@ -378,7 +378,7 @@ extension WorkspaceViewModel {
             return false
         }
 
-        bootstrap.strokeEngine.endStroke()
+        guard flushBrushEditingBoundary(reason: "brush.resync") else { return false }
         strokeResetToken &+= 1
         bootstrap.workspaceStore.updateToolSession { session in
             session.brush = selectedPreset.brush

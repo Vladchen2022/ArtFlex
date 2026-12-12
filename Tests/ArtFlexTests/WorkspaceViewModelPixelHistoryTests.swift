@@ -73,6 +73,14 @@ struct WorkspaceViewModelPixelHistoryTests {
         vm.beginStrokeIfNeeded()
         vm.applyStroke(samples: [.init(location: .init(x: 25, y: 25), pressure: 1)])
         try flushPendingPixelHistoryBrushWork(viewModel: vm, metalContext: h.bootstrap.metalContext)
+        let generator = vm.workspace.generator.kind
+        let resetToken = vm.strokeResetToken
+        vm.setGeneratorKind(generator == .driftDraw ? .automaticLines : .driftDraw)
+        #expect(vm.workspace.generator.kind == generator)
+        if let preset = vm.workspace.brushLibrary.preset(atSlot: 0) {
+            vm.applyBrushPreset(preset.id)
+        }
+        #expect(vm.strokeResetToken == resetToken)
         vm.selectLayer(other)
         #expect(vm.workspace.document.activeLayerID == target)
         vm.endStroke()

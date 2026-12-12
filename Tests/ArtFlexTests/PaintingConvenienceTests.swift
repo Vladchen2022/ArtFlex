@@ -99,6 +99,42 @@ struct PaintingConvenienceTests {
         #expect(h.vm.workspace.toolSession.activeTool == .brush)
     }
 
+    @Test func ordinaryStrokeLosingFocusFlushesOnceAndIgnoresLateInput() throws {
+        let h = try ConvenienceHarness(); defer { h.cleanUp() }
+        let previous = NSEvent.isMouseCoalescingEnabled
+        defer { NSEvent.isMouseCoalescingEnabled = previous }
+        NSEvent.isMouseCoalescingEnabled = true
+        let bounds = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let window = NSWindow(contentRect: bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        let view = StrokeCaptureMTKView(frame: bounds, device: h.bootstrap.metalContext.device)
+        view.canvasSize = .init(width: 64, height: 64)
+        view.activeTool = .brush
+        view.hasMomentaryTool = { false }
+        window.contentView = view
+        func mouse(_ type: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: .init(x: 20, y: 20), modifierFlags: [],
+                timestamp: 1, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        }
+        view.mouseDown(with: mouse(.leftMouseDown))
+        #expect(!NSEvent.isMouseCoalescingEnabled)
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        #expect(NSEvent.isMouseCoalescingEnabled)
+        #expect(view.flushPendingBrushInputQueue() == 0)
+        view.mouseDragged(with: mouse(.leftMouseDragged))
+        #expect(view.flushPendingBrushInputQueue() == 0)
+        view.mouseUp(with: mouse(.leftMouseUp))
+        view.mouseDown(with: mouse(.leftMouseDown))
+        view.blocksEditingInput = true
+        view.mouseUp(with: mouse(.leftMouseUp))
+        #expect(NSEvent.isMouseCoalescingEnabled)
+        #expect(view.flushPendingBrushInputQueue() == 0)
+        view.blocksEditingInput = false
+        view.mouseDown(with: mouse(.leftMouseDown))
+        #expect(view.flushPendingBrushInputQueue() == 1)
+        view.mouseUp(with: mouse(.leftMouseUp))
+        #expect(NSEvent.isMouseCoalescingEnabled)
+    }
+
     @Test func canvasDrawingResumesWhenPopoverConsumesMouseUp() throws {
         let h = try ConvenienceHarness(); defer { h.cleanUp() }
         let view = StrokeCaptureMTKView(frame: .init(x: 0, y: 0, width: 64, height: 64), device: h.bootstrap.metalContext.device)
