@@ -775,26 +775,39 @@ final class PersistenceController {
         let compatible = !incrementalRecoveryNeedsFullCapture
             && previous?.documentID == workspace.document.metadata.drawingStatsID
             && previous?.canvasSize == workspace.document.canvasSize
-        let oldResources = compatible ? Dictionary(uniqueKeysWithValues: previous!.resources.map { ($0.key, $0) }) : [:]
+        let prior = compatible ? previous?.resources ?? [] : []
+        let oldResources = Dictionary(uniqueKeysWithValues: prior.map { ($0.key, $0) })
+        guard let grid = TileGrid(canvasSize: workspace.document.canvasSize) else { throw CocoaError(.fileWriteUnknown) }
+        let entries = grid.intersections(with: grid.canvasBounds)
         var resources: [RecoveryResource] = []
         var sources: [(MTLTexture, PixelRegion)] = []
-        var keys: [LayerResourceKey] = []
+        var descriptors: [RecoveryTileDescriptor] = []
+        var clearTiles: [FrozenRecoveryTile] = []
         var placeholders: [LayerHistorySnapshot] = []
         var byteCount = 0
         for layer in workspace.document.paintLayers {
             for kind in (layer.mask == nil ? [LayerHistoryResourceKind.content] : [.content, .mask]) {
                 let key = LayerResourceKey(layerID: layer.id, kind: kind)
-                let texture = kind == .mask ? layerSurfaceStore.readMaskTexture(for: layer.id)
-                    : layerSurfaceStore.surfaceID(for: layer.id).flatMap(layerSurfaceStore.readTexture(for:))
-                guard let texture else { throw PersistenceError.missingLayerTexture(layer.id) }
+                let read = try layerSurfaceStore.freezeRead(for: key)
+                let texture = read.texture
                 let encoding = CanvasPixelEncoding(metalPixelFormat: texture.pixelFormat)
                 let journal = layerSurfaceStore.changeJournal(for: key)
                 let old = oldResources[key].flatMap { $0.encoding == encoding ? $0 : nil }
-                let regions = journal.changedRegions(since: old?.cursor, canvasSize: workspace.document.canvasSize)
-                for region in regions {
-                    sources.append((texture, region))
-                    keys.append(key)
-                    byteCount += region.width * region.height * encoding.bytesPerPixel
+                let priorIDs = Dictionary(uniqueKeysWithValues: (old?.tiles ?? []).map { ($0.region, $0.editID) })
+                for entry in entries {
+                    let region = entry.canvasRegion
+                    let editID = journal.identity(of: entry.tile)
+                    // A legacy manifest has no identities and gets a complete refresh.
+                    if let priorID = priorIDs[region], priorID == editID { continue }
+                    let description = RecoveryTileDescriptor(key: key, region: region, editID: editID)
+                    let size = region.width * region.height * encoding.bytesPerPixel
+                    if read.needsReadback(in: region) {
+                        sources.append((texture, region))
+                        descriptors.append(description)
+                        byteCount += size
+                    } else {
+                        clearTiles.append(.init(descriptor: description, source: .clear(size)))
+                    }
                 }
                 resources.append(.init(key: key, cursor: journal.cursor, tiles: old?.tiles ?? [], pixelEncoding: encoding))
                 let bpp = encoding.bytesPerPixel
@@ -808,7 +821,7 @@ final class PersistenceController {
                             referenceImages: referenceImages, savedSnapshots: savedSnapshots),
             manifest: .init(canvasSize: workspace.document.canvasSize,
                             documentID: workspace.document.metadata.drawingStatsID, resources: resources),
-            tileDescriptors: sources.indices.map { (keys[$0], sources[$0].1) },
+            tileDescriptors: descriptors, clearTiles: clearTiles,
             textureBatch: pending,
             previousURL: compatible ? recoveryProjectURL : nil, copiedPixelBytes: byteCount,
             preview: previewTexture.map(RecoveryPreviewTexture.init))

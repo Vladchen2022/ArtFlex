@@ -3,6 +3,28 @@ import Testing
 @testable import ArtFlex
 
 struct IncrementalRecoveryTests {
+    @Test func repeatedTilesDecodeOnceAndRejectInconsistentLengths() throws {
+        let size = CanvasSize(width: 1024, height: 512)
+        let grid = try #require(TileGrid(canvasSize: size))
+        let key = LayerResourceKey(layerID: LayerID(), kind: .content)
+        let tiles = grid.intersections(with: grid.canvasBounds).map {
+            RecoveryTile(region: $0.canvasRegion, sha256: String(repeating: "a", count: 64),
+                storedBytes: 25, byteCount: 512 * 512 * 4)
+        }
+        var manifest = IncrementalRecoveryManifest(canvasSize: size, documentID: UUID(),
+            resources: [.init(key: key, cursor: LayerChangeJournal().cursor, tiles: tiles)])
+        try IncrementalRecoveryArchive.validate(manifest, limits: .standard)
+        var reads = 0
+        let result = try IncrementalRecoveryArchive.assemble(manifest, context: nil, consumeLayer: nil) { tile in
+            reads += 1
+            return Data(repeating: 198, count: tile.byteCount)
+        }
+        #expect(reads == 1)
+        #expect(result.first?.texture.pixelData == Data(repeating: 198, count: 1024 * 512 * 4))
+        manifest.resources[0].tiles[1].storedBytes += 1
+        #expect(throws: (any Error).self) { try IncrementalRecoveryArchive.validate(manifest, limits: .standard) }
+    }
+
     @Test @MainActor func legacyRecoveryUpgradesAndFailedStagingKeepsAcceptedGeneration() throws {
         let metal = try #require(MetalDeviceContext())
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ArtFlex-RecoveryUpgrade-\(UUID().uuidString)")
@@ -75,9 +97,18 @@ struct IncrementalRecoveryTests {
         let backup = try #require(RecoveryCatalog.candidates(in: root).dropFirst().first)
         let older = try controller.openProject(from: backup)
         #expect(older.layerSnapshots.allSatisfy { $0.texture.pixelData.allSatisfy { $0 == 0 } })
+        // An in-place overwrite (not atomic replacement) must not damage another generation.
+        let oldManifest = try IncrementalRecoveryArchive.manifest(at: backup, limits: .standard)
+        let common = try #require(oldManifest.resources.first?.tiles.first)
+        let oldURL = backup.appendingPathComponent("tiles").appendingPathComponent(common.filename)
+        let writer = try FileHandle(forWritingTo: oldURL)
+        try writer.truncate(atOffset: 0)
+        try writer.close()
+        #expect(throws: (any Error).self) { try controller.openProject(from: backup) }
+        #expect(try controller.openProject(from: controller.recoveryProjectURL).layerSnapshots == restored.layerSnapshots)
         try FileManager.default.removeItem(at: backup)
         #expect(try controller.openProject(from: controller.recoveryProjectURL).layerSnapshots == restored.layerSnapshots)
-        // Removing one hard-link owner does not remove any current-generation data.
+        // Removing one generation does not remove any current-generation data.
         let manifest = try IncrementalRecoveryArchive.manifest(at: controller.recoveryProjectURL, limits: .standard)
         let file = try #require(manifest.resources.first?.tiles.first)
         try Data([255]).write(to: controller.recoveryProjectURL.appendingPathComponent("tiles").appendingPathComponent(file.filename), options: .atomic)

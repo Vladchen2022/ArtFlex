@@ -22,6 +22,10 @@ struct LayerChangeJournal: Sendable {
     private var fullIdentity = UUID()
     private var tileRevisions: [TileCoordinate: TileEdit] = [:]
 
+    func identity(of tile: TileCoordinate) -> UUID {
+        tileRevisions[tile]?.identity ?? fullIdentity
+    }
+
     var cursor: LayerChangeCursor { .init(epoch: epoch, revision: revision) }
 
     mutating func markAll() {
@@ -64,6 +68,7 @@ struct LayerChangeJournal: Sendable {
     private mutating func advance() {
         if revision == .max {
             epoch = UUID()
+            fullIdentity = UUID()
             revision = 1
             fullRevision = 1
             tileRevisions.removeAll()

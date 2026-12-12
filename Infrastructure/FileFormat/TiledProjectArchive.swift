@@ -138,13 +138,19 @@ enum TiledProjectArchive {
         let allRegions = grid.intersections(with: grid.canvasBounds).map(\.canvasRegion)
         let old = Dictionary(uniqueKeysWithValues: (previous?.1.resources ?? []).map { ($0.key, $0) })
         let oldHashes = Set(old.values.flatMap { $0.tiles.map(\.sha256) })
-        var verifiedSizes: [String: Int] = [:]
+        var encoder = ProjectTileEncoder(existing: { hash in
+            try oldHashes.contains(hash) ? database.read(hash, maximum: limits.maximumStoredAssetBytes) : nil
+        }) { tile, compressed in
+            try database.put(tile.sha256, compressed)
+            let stored = try database.read(tile.sha256, maximum: limits.maximumStoredAssetBytes)
+            _ = try IncrementalRecoveryArchive.decode(tile, stored: stored)
+        }
         let audit = PerformanceAuditStore.shared
         let recording = audit.isRecordingEnabled
         var readbackNS: UInt64 = 0
         var manifest = IncrementalRecoveryManifest(canvasSize: document.canvasSize, documentID: document.metadata.drawingStatsID, resources: [])
         var placeholders: [LayerHistorySnapshot] = []
-        var bytesRead = 0, bytesWritten = 0, count = 0
+        var bytesRead = 0, count = 0
         for (index, resource) in capture.layerResources.enumerated() {
             try context?.check()
             context?.report(.materializing, completed: index, total: capture.layerResources.count)
@@ -155,8 +161,19 @@ enum TiledProjectArchive {
                   let journal = capture.tileJournals[key] else { throw PersistenceError.invalidProject("保存图层尺寸或变更记录不符") }
             let prior = old[key].flatMap { $0.encoding == encoding ? $0 : nil }
             let saved = prior == nil ? nil : capture.tiledBaseline?.journals[key]
-            let regions = journal.changedRegions(comparedTo: saved, canvasSize: document.canvasSize)
+            let changes = journal.changedRegions(comparedTo: saved, canvasSize: document.canvasSize)
+            count += changes.count
             var tiles = Dictionary(uniqueKeysWithValues: (prior?.tiles ?? []).map { ($0.region, $0) })
+            var regions = changes
+            if !changes.isEmpty, capture.pinnedResources.indices.contains(index),
+               capture.pinnedResources[index].texture === texture {
+                regions = try changes.filter { region in
+                    if capture.pinnedResources[index].needsReadback(in: region) { return true }
+                    tiles[region] = try encoder.clear(region: region,
+                        byteCount: region.width * region.height * encoding.bytesPerPixel)
+                    return false
+                }
+            }
             for start in stride(from: 0, to: regions.count, by: 4) {
                 try context?.check()
                 let batch = regions[start..<min(start + 4, regions.count)]
@@ -168,27 +185,8 @@ enum TiledProjectArchive {
                     if recording { readbackNS += DispatchTime.now().uptimeNanoseconds - start }
                     guard snapshots.count == batch.count else { throw CocoaError(.fileReadCorruptFile) }
                     for (region, snapshot) in zip(batch, snapshots) {
-                        let pixels = snapshot.pixelData
-                        let hash = ProjectReferenceImageHash.sha256Hex(pixels)
-                        bytesRead += pixels.count
-                        count += 1
-                        if let same = tiles[region], same.sha256 == hash { continue }
-                        let storedBytes: Int
-                        if let checked = verifiedSizes[hash] {
-                            storedBytes = checked
-                        } else {
-                            if !oldHashes.contains(hash) {
-                                let compressed = try ZlibCodec.compress(pixels)
-                                try database.put(hash, compressed)
-                                bytesWritten += compressed.count
-                            }
-                            let checked = try database.read(hash, maximum: limits.maximumStoredAssetBytes)
-                            let tile = RecoveryTile(region: region, sha256: hash, storedBytes: checked.count, byteCount: pixels.count)
-                            _ = try IncrementalRecoveryArchive.decode(tile, stored: checked)
-                            verifiedSizes[hash] = checked.count
-                            storedBytes = checked.count
-                        }
-                        tiles[region] = RecoveryTile(region: region, sha256: hash, storedBytes: storedBytes, byteCount: pixels.count)
+                        bytesRead += snapshot.pixelData.count
+                        tiles[region] = try encoder.encode(region: region, pixels: snapshot.pixelData)
                     }
                 }
             }
@@ -212,7 +210,7 @@ enum TiledProjectArchive {
         try database.execute("COMMIT")
         if recording { audit.recordDuration("ProjectSave.tileReadback", ms: Double(readbackNS) / 1_000_000) }
         return .init(baseline: .init(generation: generation, journals: capture.tileJournals),
-                     statistics: .init(pixelBytesRead: bytesRead, compressedPixelBytesWritten: bytesWritten, changedTileCount: count))
+                     statistics: .init(pixelBytesRead: bytesRead, compressedPixelBytesWritten: encoder.bytesWritten, changedTileCount: count))
     }
 
     private static func writeMetadata(_ metadata: ProjectArchivePayload, manifest: IncrementalRecoveryManifest,

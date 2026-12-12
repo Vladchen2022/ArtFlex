@@ -6,6 +6,7 @@ struct RecoveryTile: Codable, Sendable, Equatable {
     var sha256: String
     var storedBytes: Int
     var byteCount: Int
+    var editID: UUID? = nil
     var filename: String { sha256 + ".zlib" }
 }
 
@@ -25,10 +26,19 @@ struct IncrementalRecoveryManifest: Codable, Sendable {
     var resources: [RecoveryResource]
 }
 
+struct RecoveryTileDescriptor: Sendable {
+    let key: LayerResourceKey
+    let region: PixelRegion
+    let editID: UUID
+}
+
 struct FrozenRecoveryTile: @unchecked Sendable {
-    var key: LayerResourceKey
-    var region: PixelRegion
-    var texture: MTLTexture
+    enum Source {
+        case texture(MTLTexture)
+        case clear(Int)
+    }
+    let descriptor: RecoveryTileDescriptor
+    let source: Source
 }
 
 /// An independently owned composite; callers never mutate it after capture.
@@ -50,7 +60,8 @@ struct FrozenRecoveryCapture: @unchecked Sendable {
 struct QueuedRecoveryCapture: Sendable {
     var metadata: ProjectArchivePayload
     var manifest: IncrementalRecoveryManifest
-    var tileDescriptors: [(key: LayerResourceKey, region: PixelRegion)]
+    var tileDescriptors: [RecoveryTileDescriptor]
+    var clearTiles: [FrozenRecoveryTile]
     var textureBatch: DeferredTextureCloneBatch
     var previousURL: URL?
     var copiedPixelBytes: Int
@@ -62,14 +73,14 @@ struct QueuedRecoveryCapture: Sendable {
             throw PersistenceError.invalidProject("自动恢复冻结区域数量不一致")
         }
         return .init(metadata: metadata, manifest: manifest,
-            changedTiles: zip(tileDescriptors, textures).map { descriptor, texture in
-                .init(key: descriptor.key, region: descriptor.region, texture: texture)
+            changedTiles: clearTiles + zip(tileDescriptors, textures).map { descriptor, texture in
+                .init(descriptor: descriptor, source: .texture(texture))
             }, previousURL: previousURL, copiedPixelBytes: copiedPixelBytes, preview: preview)
     }
 }
 
-/// Recovery generations are self-contained. Immutable compressed tiles are hard-linked between
-/// generations, never referenced by a mutable chain; deleting an older generation is safe.
+/// Each generation owns independent files. APFS clones share unmodified blocks
+/// while keeping a damaged or overwritten file isolated from older generations.
 enum IncrementalRecoveryArchive {
     static func exists(at url: URL) -> Bool {
         FileManager.default.fileExists(atPath: url.appendingPathComponent(IncrementalRecoveryManifest.filename).path)
@@ -94,6 +105,7 @@ enum IncrementalRecoveryArchive {
         }
         let expected = Set(grid.intersections(with: grid.canvasBounds).map(\.canvasRegion))
         var total = 0
+        var sizes: [String: (Int, Int)] = [:]
         for resource in result.resources {
             guard resource.tiles.count == expected.count,
                   Set(resource.tiles.map(\.region)) == expected else {
@@ -106,6 +118,11 @@ enum IncrementalRecoveryArchive {
                       tile.byteCount == tile.region.width * tile.region.height * bpp else {
                     throw PersistenceError.invalidProject("增量恢复分块描述无效")
                 }
+                let size = (tile.storedBytes, tile.byteCount)
+                if let prior = sizes[tile.sha256], prior != size {
+                    throw PersistenceError.invalidProject("重复分块的长度不一致")
+                }
+                sizes[tile.sha256] = size
                 let (sum, overflow) = total.addingReportingOverflow(tile.byteCount)
                 guard !overflow, sum <= limits.maximumTotalUncompressedBytes else { throw ProjectArchiveV2Error.totalAssetSizeTooLarge }
                 total = sum
@@ -120,33 +137,47 @@ enum IncrementalRecoveryArchive {
         try manager.createDirectory(at: url.appendingPathComponent("tiles"), withIntermediateDirectories: true)
         var manifest = capture.manifest
         var changed: [LayerResourceKey: [PixelRegion: RecoveryTile]] = [:]
+        let directory = url.appendingPathComponent("tiles")
+        var encoder = ProjectTileEncoder { tile, compressed in
+            try compressed.write(to: directory.appendingPathComponent(tile.filename), options: .atomic)
+        }
         for item in capture.changedTiles {
             try Task.checkCancellation()
-            let pixels = try serializer.snapshot(texture: item.texture).pixelData
-            let compressed = try ZlibCodec.compress(pixels)
-            let tile = RecoveryTile(region: item.region, sha256: ProjectReferenceImageHash.sha256Hex(pixels),
-                                    storedBytes: compressed.count, byteCount: pixels.count)
-            let target = url.appendingPathComponent("tiles").appendingPathComponent(tile.filename)
-            if !manager.fileExists(atPath: target.path) { try compressed.write(to: target, options: .atomic) }
-            changed[item.key, default: [:]][item.region] = tile
+            let d = item.descriptor
+            var tile: RecoveryTile
+            switch item.source {
+            case .clear(let count):
+                tile = try encoder.clear(region: d.region, byteCount: count)
+            case .texture(let texture):
+                tile = try encoder.encode(region: d.region, pixels: serializer.snapshot(texture: texture).pixelData)
+            }
+            tile.editID = d.editID
+            changed[d.key, default: [:]][d.region] = tile
         }
+        guard let grid = TileGrid(canvasSize: manifest.canvasSize) else { throw CocoaError(.fileWriteUnknown) }
+        let entries = grid.intersections(with: grid.canvasBounds)
+        var inherited = Set<String>()
         for index in manifest.resources.indices {
             let key = manifest.resources[index].key
             let old = Dictionary(uniqueKeysWithValues: manifest.resources[index].tiles.map { ($0.region, $0) })
-            guard let grid = TileGrid(canvasSize: manifest.canvasSize) else { throw CocoaError(.fileWriteUnknown) }
-            manifest.resources[index].tiles = try grid.intersections(with: grid.canvasBounds).map { entry in
+            manifest.resources[index].tiles = try entries.map { entry in
                 let region = entry.canvasRegion
                 if let tile = changed[key]?[region] { return tile }
                 guard let tile = old[region], let previous = capture.previousURL else {
                     throw PersistenceError.invalidProject("缺少增量恢复底稿分块")
                 }
-                let target = url.appendingPathComponent("tiles").appendingPathComponent(tile.filename)
-                if !manager.fileExists(atPath: target.path) {
-                    let source = previous.appendingPathComponent("tiles").appendingPathComponent(tile.filename)
-                    // Verify before inheriting; a corrupt old tile must not silently poison all generations.
-                    _ = try readTile(tile, at: previous, limits: limits)
-                    do { try manager.linkItem(at: source, to: target) }
-                    catch { try manager.copyItem(at: source, to: target) }
+                let target = directory.appendingPathComponent(tile.filename)
+                if inherited.insert(tile.sha256).inserted && !manager.fileExists(atPath: target.path) {
+                    try Task.checkCancellation()
+                    let priorDirectory = previous.appendingPathComponent("tiles")
+                    guard try priorDirectory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    let source = priorDirectory.appendingPathComponent(tile.filename)
+                    _ = try regularFileSize(source, maximumBytes: limits.maximumStoredAssetBytes)
+                    try ProjectFileAccess.cloneOrCopy(from: source, to: target)
+                    // Validate the actual staged bytes, including a concurrent change to the source.
+                    _ = try readTile(tile, at: url, limits: limits)
                 }
                 return tile
             }
@@ -224,7 +255,10 @@ enum IncrementalRecoveryArchive {
     static func assemble(_ manifest: IncrementalRecoveryManifest, context: ProjectReadContext?,
                          consumeLayer: ((LayerHistorySnapshot, CanvasSize) throws -> Void)?,
                          pixelsForTile: (RecoveryTile) throws -> Data) throws -> [LayerHistorySnapshot] {
-        try manifest.resources.enumerated().map { index, resource in
+        // Bound reuse to one decoded tile. Clear tiles need neither another
+        // decompression nor a copy into the already zero-initialized output.
+        var cached: (tile: RecoveryTile, pixels: Data, clear: Bool)?
+        return try manifest.resources.enumerated().map { index, resource in
             try context?.check()
             context?.report(.layers, completed: index, total: manifest.resources.count)
             let bpp = resource.encoding.bytesPerPixel
@@ -232,7 +266,20 @@ enum IncrementalRecoveryArchive {
             var pixels = Data(count: rowBytes * manifest.canvasSize.height)
             for tile in resource.tiles {
                 try context?.check()
-                let bytes = try pixelsForTile(tile)
+                let bytes: Data
+                if let hit = cached, hit.tile.sha256 == tile.sha256 {
+                    guard hit.tile.byteCount == tile.byteCount, hit.tile.storedBytes == tile.storedBytes else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    if hit.clear { continue }
+                    bytes = hit.pixels
+                } else {
+                    bytes = try pixelsForTile(tile)
+                    guard bytes.count == tile.byteCount else { throw CocoaError(.fileReadCorruptFile) }
+                    let clear = bytes == Data(count: tile.byteCount)
+                    cached = (tile, bytes, clear)
+                    if clear { continue }
+                }
                 pixels.withUnsafeMutableBytes { target in
                     bytes.withUnsafeBytes { source in
                         for row in 0..<tile.region.height {

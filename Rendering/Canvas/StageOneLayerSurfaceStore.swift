@@ -22,6 +22,13 @@ final class StageOneLayerSurfaceStore {
         var texture: MTLTexture { resource.texture }
         var allocatedBytes: Int { resource.sparse?.allocatedBytes ?? texture.allocatedSize }
         var mappedRegions: [PixelRegion]? { resource.sparse.map { $0.regions(for: $0.mappedTiles) } }
+        /// Native Metal tiles and archive tiles have different sizes. A partial
+        /// intersection still requires reading the entire archive tile.
+        func needsReadback(in region: PixelRegion) -> Bool {
+            guard let sparse = resource.sparse else { return true }
+            return !sparse.mappedTiles.isEmpty && !sparse.mappedTiles.isDisjoint(with: sparse.tiles(intersecting: region))
+        }
+
         fileprivate init(_ resource: LayerTextureResource) { self.resource = resource }
     }
 
@@ -429,6 +436,8 @@ final class StageOneLayerSurfaceStore {
         texturesBySurfaceID[target.surfaceID] = pixels
         maskTexturesByLayerID[destinationID] = maskTexturesByLayerID[sourceID]
         contentStateByLayerID[destinationID] = contentStateByLayerID[sourceID]
+        changes[.init(layerID: destinationID, kind: .content)] = LayerChangeJournal()
+        changes[.init(layerID: destinationID, kind: .mask)] = maskTexturesByLayerID[destinationID] == nil ? nil : LayerChangeJournal()
     }
 
     private func prepareTexturesInPlace(
@@ -439,6 +448,9 @@ final class StageOneLayerSurfaceStore {
         let records = surfaceRecords(for: document)
 
         for record in records where texturesBySurfaceID[record.surfaceID] == nil {
+            // Allocate the identity with the texture so unedited COW siblings
+            // agree, and a recreated resource can never inherit stale pixels.
+            changes[.init(layerID: record.layerID, kind: .content)] = LayerChangeJournal()
 #if DEBUG
             if debugPreventsTextureAllocation { throw CanvasResourceError(message: "无法分配图层资源") }
 #endif
@@ -470,6 +482,7 @@ final class StageOneLayerSurfaceStore {
                 throw CanvasResourceError(message: "蒙版资源分配或初始化失败")
             }
             maskTexturesByLayerID[layer.id] = LayerTextureResource(texture)
+            changes[.init(layerID: layer.id, kind: .mask)] = LayerChangeJournal()
         }
 
         let validLayerIDs = Set(document.layers.filter(\.isPaintLayer).map(\.id))
@@ -487,11 +500,9 @@ final class StageOneLayerSurfaceStore {
             changes.removeValue(forKey: .init(layerID: layerID, kind: .mask))
         }
 
-        let unmaskedLayerIDs = maskTexturesByLayerID.keys.filter { layerID in
-            document.layers.first(where: { $0.id == layerID })?.mask == nil
-        }
-        for layerID in unmaskedLayerIDs {
-            maskTexturesByLayerID.removeValue(forKey: layerID)
+        let masked = Set(document.layers.lazy.filter { $0.isPaintLayer && $0.mask != nil }.map(\.id))
+        for layerID in maskTexturesByLayerID.keys where !masked.contains(layerID) {
+            removeMaskTexture(for: layerID)
         }
 
     }
@@ -634,6 +645,7 @@ final class StageOneLayerSurfaceStore {
 
     func removeMaskTexture(for layerID: LayerID) {
         maskTexturesByLayerID.removeValue(forKey: layerID)
+        changes.removeValue(forKey: .init(layerID: layerID, kind: .mask))
     }
 
     @discardableResult

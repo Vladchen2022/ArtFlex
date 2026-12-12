@@ -15,14 +15,14 @@ struct PersistenceOptimizationTests {
     }
 
     private func fixture(format: ArtPixelFormat = .rgba8, cacheBytes: Int = 64 * 1024 * 1024,
-                         size: CanvasSize = .init(width: 64, height: 48)) throws -> Fixture {
+                         size: CanvasSize = .init(width: 64, height: 48), sparse: Bool = false) throws -> Fixture {
         let metal = try #require(MetalDeviceContext())
         var state = WorkspaceState.stageOneDefault
         state.document.canvasSize = size
         state.document.colorStandard = format == .rgba16Float ? .highPrecision : .stageOneDefault
         state.document.layers[0].mask = LayerMaskDescriptor()
         let workspace = WorkspaceStore(state: state)
-        let surfaces = StageOneLayerSurfaceStore()
+        let surfaces = StageOneLayerSurfaceStore(usesSparseStorage: sparse)
         surfaces.prepareTextures(for: state.document, metal: metal)
         let serializer = LayerTextureSerializer(metalContext: metal)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ArtFlex-SaveReuse-\(UUID().uuidString)")
@@ -32,6 +32,106 @@ struct PersistenceOptimizationTests {
             versionBackupRootURL: root.appendingPathComponent("versions"), saveResourceCacheMaximumBytes: cacheBytes)
         return .init(metal: metal, workspace: workspace, surfaces: surfaces, serializer: serializer,
                      controller: controller, root: root)
+    }
+
+    @Test func recreatedMaskCannotReuseTheDeletedMaskPixels() throws {
+        let f = try fixture(size: .init(width: 2048, height: 2048))
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let url = f.root.appendingPathComponent("mask.artflex")
+        let doc = f.workspace.state.document
+        let id = doc.layers[0].id
+        let filled = f.surfaces.fillMaskTexture(for: id, value: 0, metal: f.metal)
+        try #require(filled)
+        func save() throws {
+            let capture = try f.controller.enqueueProjectCapture(formalDestination: url).waitUntilReady()
+            _ = try f.controller.writeTiledCapture(capture, to: url, recordsVersionBackup: false)
+        }
+        try save()
+        let before = try f.controller.openProject(from: url).layerSnapshots
+        f.surfaces.removeMaskTexture(for: id)
+        try f.surfaces.requireTextures(for: doc, metal: f.metal)
+        try save()
+        let after = try f.controller.openProject(from: url).layerSnapshots
+        #expect(before != after)
+        #expect(after == (try f.controller.captureProjectPayload()).package.layerSnapshots)
+    }
+
+    @Test func recoveryDistinguishesIndependentBranchesAtEqualRevision() throws {
+        let f = try fixture(size: .init(width: 1025, height: 16))
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let id = f.workspace.state.document.activeLayerID
+        let surface = try #require(f.surfaces.surfaceID(for: id))
+        let key = LayerResourceKey(layerID: id, kind: .content)
+        _ = f.surfaces.changeJournal(for: key)
+        let origin = f.surfaces.sharedCopy()
+        func draw(_ x: Int, _ value: UInt8) throws {
+            let region = PixelRegion(originX: x, originY: 0, width: 1, height: 1)
+            let texture = try #require(f.surfaces.writableTexture(for: surface, region: region))
+            try f.serializer.restore(snapshot: .init(width: 1, height: 1, bytesPerRow: 4,
+                pixelData: Data(repeating: value, count: 4)), into: texture, destinationX: x, destinationY: 0)
+        }
+        func install(_ capture: FrozenRecoveryCapture) throws {
+            let stage = try f.controller.makeRecoveryStagingURL()
+            try f.controller.writeIncrementalRecovery(capture, to: stage)
+            try f.controller.installRecoveryProject(from: stage)
+        }
+        try draw(2, 42)
+        let cursor = f.surfaces.changeJournal(for: key).cursor
+        try install(f.controller.freezeIncrementalRecovery())
+        f.surfaces.adoptContents(of: origin)
+        try draw(1024, 73)
+        #expect(cursor == f.surfaces.changeJournal(for: key).cursor)
+        let changed = try f.controller.freezeIncrementalRecovery()
+        #expect(changed.changedTiles.filter { $0.descriptor.key == key }.count == 2)
+        try install(changed)
+        let url = f.controller.recoveryProjectURL
+        let restored = try f.controller.openProject(from: url)
+        #expect(restored.layerSnapshots == (try f.controller.captureProjectPayload()).package.layerSnapshots)
+        #expect(try f.controller.freezeIncrementalRecovery().changedTiles.isEmpty)
+
+        var legacy = try IncrementalRecoveryArchive.manifest(at: url, limits: .standard)
+        for index in legacy.resources.indices {
+            for tile in legacy.resources[index].tiles.indices { legacy.resources[index].tiles[tile].editID = nil }
+        }
+        try JSONEncoder().encode(legacy).write(to: url.appendingPathComponent(IncrementalRecoveryManifest.filename))
+        #expect(try f.controller.openProject(from: url).layerSnapshots == restored.layerSnapshots)
+        #expect(try f.controller.freezeIncrementalRecovery().changedTiles.count == legacy.resources.count * 3)
+    }
+
+    @Test func sparseSaveAndRecoveryRetainPartialTilesMasksAndClearedPixels() throws {
+        for format in [ArtPixelFormat.rgba8, .rgba16Float] {
+            let f = try fixture(format: format, size: .init(width: 2051, height: 2048), sparse: true)
+            defer { try? FileManager.default.removeItem(at: f.root) }
+            let url = f.root.appendingPathComponent("sparse.artflex")
+            let id = f.workspace.state.document.activeLayerID
+            let surface = try #require(f.surfaces.surfaceID(for: id))
+            let sparse = try f.surfaces.freezeRead(for: .init(layerID: id, kind: .content)).mappedRegions != nil
+            let empty = f.surfaces.sharedCopy()
+            let region = PixelRegion(originX: 2047, originY: 511, width: 4, height: 2)
+            let bpp = format.encoding.bytesPerPixel
+            let texture = try #require(f.surfaces.writableTexture(for: surface, region: region))
+            try f.serializer.restore(snapshot: .init(width: 4, height: 2, bytesPerRow: 4 * bpp,
+                pixelData: Data(repeating: 44, count: 8 * bpp), encoding: format.encoding),
+                into: texture, destinationX: 2047, destinationY: 511)
+            for clear in [false, true] {
+                if clear { f.surfaces.adoptContents(of: empty) }
+                let expected = try f.controller.captureProjectPayload().package.layerSnapshots
+                let capture = try f.controller.enqueueProjectCapture(formalDestination: url).waitUntilReady()
+                let result = try f.controller.writeTiledCapture(capture, to: url, recordsVersionBackup: false)
+                let work = try #require(result.tileWork)
+                let recovery = try f.controller.freezeIncrementalRecovery()
+                if sparse {
+                    let budget = clear ? 0 : 2051 * 2048 + 4 * 512 * 512 * bpp
+                    #expect(work.pixelBytesRead <= budget)
+                    #expect(recovery.copiedPixelBytes <= budget)
+                }
+                let stage = try f.controller.makeRecoveryStagingURL()
+                try f.controller.writeIncrementalRecovery(recovery, to: stage)
+                try f.controller.installRecoveryProject(from: stage)
+                #expect(try f.controller.openProject(from: url).layerSnapshots == expected)
+                #expect(try f.controller.openProject(from: f.controller.recoveryProjectURL).layerSnapshots == expected)
+            }
+        }
     }
 
     @Test func unchangedSaveReusesContentAndMaskButChangedRegionInvalidatesOnlyItsResource() throws {
