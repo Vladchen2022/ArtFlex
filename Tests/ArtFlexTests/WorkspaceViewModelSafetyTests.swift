@@ -676,6 +676,11 @@ struct WorkspaceViewModelSafetyTests {
         #expect(initialImage.width == 36)
         #expect(initialImage.height == 36)
 
+        let alternate = await harness.viewModel.loadLayerThumbnail(for: layerID, maxDimension: 21)
+        #expect(alternate?.width == 21 && alternate?.height == 21)
+        #expect(await harness.viewModel.loadLayerThumbnail(for: layerID, maxDimension: 0) == nil)
+        #expect(await harness.viewModel.currentCanvasPreview(maxDimension: 0) == nil)
+
         let initialRevision = harness.viewModel.layerThumbnailRevision
         harness.viewModel.fillAtPoint(.init(x: 24, y: 24))
         #expect(harness.viewModel.layerThumbnailRevision > initialRevision)

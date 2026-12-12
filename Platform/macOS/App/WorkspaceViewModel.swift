@@ -95,6 +95,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     }
     lazy var momentaryTools = WorkspaceMomentaryTools(owner: self)
     private let canvasLayerPicker = CanvasLayerPicker()
+    private lazy var thumbnailRenderer = try? LayerThumbnailRenderer(device: bootstrap.metalContext.device)
     weak var commandHost: WorkspaceViewModel?
     private lazy var editingSessions: WorkspaceEditingSessions = {
         let sessions = WorkspaceEditingSessions()
@@ -6399,7 +6400,10 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     }
 
     func loadLayerThumbnail(for layerID: LayerID, maxDimension: Int = 40) async -> CGImage? {
-        if let cached = layerThumbnailCache[layerID] {
+        guard maxDimension > 0, !Task.isCancelled else { return nil }
+        let canvas = workspace.document.canvasSize
+        let size = Self.fittedSnapshotPreviewSize(width: canvas.width, height: canvas.height, maxDimension: maxDimension)
+        if let cached = layerThumbnailCache[layerID], cached.width == size.width, cached.height == size.height {
             return cached
         }
 
@@ -6425,70 +6429,24 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         }
 
         let capturedRevision = layerThumbnailRevision
-        let canvasSize = workspace.document.canvasSize
-        let serializerBox = WorkspaceUncheckedBox(bootstrap.textureSerializer)
-        let detectorBox = WorkspaceUncheckedBox(bootstrap.layerContentBoundsDetector)
-        let commandQueueBox = WorkspaceUncheckedBox(bootstrap.metalContext.commandQueue)
-        let textureBox = WorkspaceUncheckedBox(texture)
+        let pending: DeferredLayerRegionSnapshots
+        if let read = try? thumbnailRenderer?.enqueue(texture: texture, width: size.width, height: size.height,
+                                                       queue: bootstrap.metalContext.commandQueue) {
+            pending = read
+        } else {
+            // Compatibility fallback for unavailable compute pipelines and full-size requests.
+            guard let read = try? bootstrap.textureSerializer.enqueueRegionSnapshots([
+                .init(texture: texture, originX: 0, originY: 0, width: texture.width, height: texture.height)
+            ]) else { return nil }
+            pending = read
+        }
         let image = await Task.detached(priority: .utility) {
-            guard let result = try? detectorBox.value.detect(
-                texture: textureBox.value,
-                commandQueue: commandQueueBox.value
-            ) else {
-                return nil as CGImage?
-            }
-            guard case .bounds(let bounds) = result else {
-                return WorkspaceViewModel.positionedSnapshotImage(
-                    from: LayerTextureSnapshot(
-                        width: 1,
-                        height: 1,
-                        bytesPerRow: 4,
-                        pixelData: Data(repeating: 0, count: 4)
-                    ),
-                    originX: 0,
-                    originY: 0,
-                    canvasSize: canvasSize,
-                    maxDimension: maxDimension
-                )
-            }
-            let originX = max(0, Int(bounds.minX.rounded(.down)))
-            let originY = max(0, Int(bounds.minY.rounded(.down)))
-            let width = min(
-                textureBox.value.width - originX,
-                max(1, Int(bounds.maxX.rounded(.up)) - originX)
-            )
-            let height = min(
-                textureBox.value.height - originY,
-                max(1, Int(bounds.maxY.rounded(.up)) - originY)
-            )
-            guard let snapshot = try? serializerBox.value.snapshot(
-                texture: textureBox.value,
-                originX: originX,
-                originY: originY,
-                width: width,
-                height: height
-            ) else { return nil }
-            return WorkspaceViewModel.positionedSnapshotImage(
-                from: snapshot,
-                originX: originX,
-                originY: originY,
-                canvasSize: canvasSize,
-                maxDimension: maxDimension
-            )
+            guard let snapshot = try? pending.read().first else { return nil as CGImage? }
+            return Self.snapshotImage(from: snapshot, maxDimension: maxDimension)
         }.value
-
-        guard !Task.isCancelled, capturedRevision == layerThumbnailRevision else {
-            return nil
-        }
-        if !usesMaskedComposite {
-            guard
-                bootstrap.layerSurfaceStore.surfaceID(for: layerID) == surfaceID,
-                let currentTexture = bootstrap.layerSurfaceStore.readTexture(for: surfaceID),
-                ObjectIdentifier(currentTexture as AnyObject) == ObjectIdentifier(textureBox.value as AnyObject)
-            else {
-                return nil
-            }
-        }
+        guard !Task.isCancelled, capturedRevision == layerThumbnailRevision,
+              bootstrap.layerSurfaceStore.surfaceID(for: layerID) == surfaceID,
+              bootstrap.layerSurfaceStore.readTexture(for: surfaceID) === contentTexture else { return nil }
 
         if let image {
             layerThumbnailCache[layerID] = image
@@ -14741,62 +14699,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         )
     }
 
-    nonisolated private static func positionedSnapshotImage(
-        from snapshot: LayerTextureSnapshot,
-        originX: Int,
-        originY: Int,
-        canvasSize: CanvasSize,
-        maxDimension: Int
-    ) -> CGImage? {
-        let (targetWidth, targetHeight) = fittedSnapshotPreviewSize(
-            width: canvasSize.width,
-            height: canvasSize.height,
-            maxDimension: maxDimension
-        )
-        let bytesPerPixel = 4
-        let bytesPerRow = targetWidth * bytesPerPixel
-        var rgba = [UInt8](repeating: 0, count: targetHeight * bytesPerRow)
-        snapshot.pixelData.withUnsafeBytes { rawBuffer in
-            for targetY in 0..<targetHeight {
-                let canvasY = min(
-                    canvasSize.height - 1,
-                    (targetY * canvasSize.height) / targetHeight
-                )
-                let sourceY = canvasY - originY
-                guard sourceY >= 0, sourceY < snapshot.height else { continue }
-                for targetX in 0..<targetWidth {
-                    let canvasX = min(
-                        canvasSize.width - 1,
-                        (targetX * canvasSize.width) / targetWidth
-                    )
-                    let sourceX = canvasX - originX
-                    guard sourceX >= 0, sourceX < snapshot.width else { continue }
-                    let sourceOffset = sourceY * snapshot.bytesPerRow + sourceX * snapshot.encoding.bytesPerPixel
-                    let targetOffset = targetY * bytesPerRow + targetX * bytesPerPixel
-                    let color = CanvasPixelCodec.read(rawBuffer, offset: sourceOffset, encoding: snapshot.encoding).bgra8PremultipliedBytes
-                    rgba[targetOffset] = color.red
-                    rgba[targetOffset + 1] = color.green
-                    rgba[targetOffset + 2] = color.blue
-                    rgba[targetOffset + 3] = color.alpha
-                }
-            }
-        }
-        guard let provider = CGDataProvider(data: Data(rgba) as CFData) else { return nil }
-        return CGImage(
-            width: targetWidth,
-            height: targetHeight,
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: bytesPerRow,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: true,
-            intent: .defaultIntent
-        )
-    }
-
     nonisolated private static func fittedSnapshotPreviewSize(
         width: Int,
         height: Int,
@@ -16705,7 +16607,7 @@ extension WorkspaceViewModel {
     }
 
     func currentCanvasPreview(maxDimension: Int) async -> CGImage? {
-        guard let texture = try? makeVisibleCompositeTexture(waitUntilCompleted: false, includesLiveBrushContent: true) else { return nil }
+        guard maxDimension > 0, let texture = try? makeVisibleCompositeTexture(waitUntilCompleted: false, includesLiveBrushContent: true) else { return nil }
         let serializer = WorkspaceUncheckedBox(bootstrap.textureSerializer)
         let textureBox = WorkspaceUncheckedBox(texture)
         return await Task.detached(priority: .utility) {

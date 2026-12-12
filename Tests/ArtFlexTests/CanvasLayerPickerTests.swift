@@ -6,6 +6,41 @@ import Testing
 @MainActor
 struct CanvasLayerPickerTests {
     @Test(arguments: [ArtPixelFormat.rgba8, .rgba16Float])
+    func thumbnailMatchesOriginalSamplePositionsAndColor(format: ArtPixelFormat) throws {
+        let h = try PickerHarness(format: format)
+        let texture = try h.texture(h.top)
+        let renderer = try LayerThumbnailRenderer(device: h.metal.device)
+        let bpp = format.encoding.bytesPerPixel
+        var data = Data(count: texture.width * texture.height * bpp)
+        data.withUnsafeMutableBytes { pixels in
+            for y in 0..<texture.height {
+                for x in 0..<texture.width {
+                    let alpha = Float((x ^ y) % 256) / 255
+                    let color = LinearPremultipliedColor(red: Float(x % 73) / 72 * alpha,
+                        green: Float(y % 49) / 48 * alpha, blue: 0.5 * alpha, alpha: alpha)
+                    CanvasPixelCodec.write(color, into: pixels, offset: (y * texture.width + x) * bpp, encoding: format.encoding)
+                }
+            }
+        }
+        let source = LayerTextureSnapshot(width: texture.width, height: texture.height,
+            bytesPerRow: texture.width * bpp, pixelData: data, encoding: format.encoding)
+        try h.serializer.restore(snapshot: source, into: texture, destinationX: 0, destinationY: 0)
+        let ticket = try renderer.enqueue(texture: texture, width: 39, height: 20, queue: h.metal.commandQueue)
+        let result = try #require(ticket.read().first)
+        #expect(result.pixelData.count == 39 * 20 * 8)
+        for y in 0..<20 {
+            for x in 0..<39 {
+                let expected = source.linearPixel(x: x * texture.width / 39, y: y * texture.height / 20)
+                let actual = result.linearPixel(x: x, y: y)
+                guard expected.bgra8PremultipliedBytes == actual.bgra8PremultipliedBytes else {
+                    Issue.record("缩略图采样与原图不一致 (\(x), \(y)) 预期 \(expected) 实际 \(actual)")
+                    return
+                }
+            }
+        }
+    }
+
+    @Test(arguments: [ArtPixelFormat.rgba8, .rgba16Float])
     func hitsUseStackOrderTransparencyGroupOpacityAndLocks(format: ArtPixelFormat) throws {
         let h = try PickerHarness(format: format)
         var doc = h.document
