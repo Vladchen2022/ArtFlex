@@ -7,6 +7,34 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct FileWorkflowSafetyTests {
+    @Test func retainedServicesAndLateSavePanelCannotKeepAnEditorAlive() throws {
+        weak var editor: WorkspaceViewModel?
+        var finish: (([URL]?) -> Void)?
+        var outcomes: [Bool] = []
+        let (root, services) = try autoreleasepool { () throws -> (URL, [AnyObject]) in
+            let h = try FileWorkflowHarness()
+            let model = h.viewModel
+            editor = model
+            h.bootstrap.filePanelService.selectURLsForTesting = { _, completion in finish = completion }
+            let accepted = model.saveProject(asNewFile: true) { outcomes.append($0) }
+            #expect(accepted && outcomes.isEmpty)
+            // Simulate views, tasks and a file panel outliving their document tab.
+            return (h.root, [
+                model.documentSession, model.historyNavigator, model.composites, model.thumbnails,
+                model.snapshots, model.rasterJobs, model.rasterExport, model.patternImport, model.libraries
+            ])
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+        try withExtendedLifetime(services) {
+            #expect(editor == nil)
+            let destination = root.appendingPathComponent("closed.artflex")
+            let resolve = try #require(finish)
+            resolve([destination])
+            #expect(outcomes == [false])
+            #expect(!FileManager.default.fileExists(atPath: destination.path))
+        }
+    }
+
     @Test func closedImportSheetCannotReceiveFilesFromEarlierPanel() throws {
         let h = try FileWorkflowHarness()
         defer { h.cleanUp() }
