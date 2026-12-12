@@ -215,7 +215,10 @@ private struct ArtFlexWorkspaceMenuItems: View {
                 Button("管理保存的方案…") { host.branches.isPresented = true }
             }
             if let documents {
-                Button("关闭当前文档") { documents.close(documents.activeID) }.keyboardShortcut("w", modifiers: .command)
+                Button("关闭当前文档") {
+                    guard !PerformanceDiagnosticsWindow.returnToCanvasIfKey() else { return }
+                    documents.close(documents.activeID)
+                }.keyboardShortcut("w", modifiers: .command)
                 Button("恢复其他未完成文档…") { documents.presentRecoveryBrowser() }
                 if !host.isSimplePainting {
                     Menu("复制当前图层到文档") {

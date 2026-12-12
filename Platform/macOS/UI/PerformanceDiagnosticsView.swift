@@ -4,8 +4,10 @@ import SwiftUI
 @MainActor
 enum PerformanceDiagnosticsWindow {
     private static var window: NSWindow?
+    private static weak var drawingWindow: NSWindow?
 
     static func show() {
+        if let owner = NSApp.keyWindow, owner !== window { drawingWindow = owner }
         if let window { window.makeKeyAndOrderFront(nil); return }
         let created = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 430),
             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -15,6 +17,15 @@ enum PerformanceDiagnosticsWindow {
         window = created
         created.center()
         created.makeKeyAndOrderFront(nil)
+    }
+
+    /// The app-wide document shortcut is also active in auxiliary windows.
+    /// Closing diagnostics must leave the drawing tab and recording intact.
+    static func returnToCanvasIfKey() -> Bool {
+        guard let window, window.isKeyWindow else { return false }
+        window.close()
+        if let drawingWindow, drawingWindow.isVisible { drawingWindow.makeKeyAndOrderFront(nil) }
+        return true
     }
 }
 
@@ -35,6 +46,8 @@ private struct PerformanceDiagnosticsView: View {
                 Button("导出记录…") { export() }
                 Spacer()
                 Text(recording ? "正在记录，请返回画布绘画" : "已停止").foregroundStyle(.secondary)
+                Button("返回画布") { _ = PerformanceDiagnosticsWindow.returnToCanvasIfKey() }
+                    .help("关闭诊断窗口，保留当前记录状态")
             }
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 let distributions = PerformanceAuditStore.shared.snapshot().distributions
