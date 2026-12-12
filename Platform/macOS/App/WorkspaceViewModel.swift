@@ -264,29 +264,21 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     @Published var isPixelGridEnabled = true
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
-    @Published private(set) var visibleHistoryPreviewTargetCount: Int?
+    var visibleHistoryPreviewTargetCount: Int? { historyNavigator.visibleHistoryPreviewTargetCount }
     // Content edits and autosave scheduling are separate clocks. Rescheduling a
     // backup (for example on app deactivation) must not invalidate a completed save.
     var hasUnsavedChanges: Bool {
         get { documentSession.hasUnsavedChanges }
         set {
-            if newValue, (isHistoryNavigating || historyPreviewOrigin != nil), !isApplyingHistoryState { abandonHistoryPreviewForEditing() }
+            if newValue, (isHistoryNavigating || historyNavigator.isPreviewing), !historyNavigator.isApplyingHistoryState { historyNavigator.abandonHistoryPreviewForEditing() }
             documentSession.setDirty(newValue)
         }
     }
-    @Published private(set) var isHistoryNavigating = false
-    private var historyNavigationTask: Task<Void, Never>?
-    private var historyNavigationRequestID: UUID?
-    private var isApplyingHistoryState = false
-
-    private func noteHistoryNavigationChangedContent() {
-        isApplyingHistoryState = true
-        defer { isApplyingHistoryState = false }
-        noteCanvasContentChanged()
-        documentSession.reconcileSavedHistoryPoint()
-    }
-
-    private var historyPreviewOrigin: HistoryPreviewOrigin?
+    var isHistoryNavigating: Bool { historyNavigator.isHistoryNavigating }
+    private lazy var historyNavigator = WorkspaceHistoryNavigator(
+        history: bootstrap.historyController, session: documentSession, editor: self,
+        onChange: { [weak self] in self?.objectWillChange.send() }
+    )
     var hasRecoveryProject: Bool { documentSession.hasRecoveryProject }
     var isProjectSaving: Bool { documentSession.isProjectSaving }
     @Published var isNewCanvasSheetPresented = false
@@ -10687,9 +10679,9 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         }
 
         if event.keyCode == 53, isHistoryNavigating {
-            if historyPreviewOrigin != nil { cancelVisibleHistoryPreview() }
+            if historyNavigator.isPreviewing { cancelVisibleHistoryPreview() }
             else {
-                cancelPendingHistoryNavigation()
+                historyNavigator.cancelPendingHistoryNavigation()
                 showStatus(.init(kind: .info, message: "已取消历史准备，保留当前画布"))
             }
             return true
@@ -11245,7 +11237,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
     func applyStroke(samples: [CanvasStrokeSample]) {
         guard paintingBlocker == nil, selectionRefinementDraft == nil, textureAdjustmentSettings == nil else { return }
-        if !samples.isEmpty, isHistoryNavigating || historyPreviewOrigin != nil { abandonHistoryPreviewForEditing() }
+        if !samples.isEmpty, isHistoryNavigating || historyNavigator.isPreviewing { historyNavigator.abandonHistoryPreviewForEditing() }
         if !samples.isEmpty, generatorRequestID != nil { cancelActiveRasterizationTask() }
         if applyLayerMaskStrokeIfNeeded(samples: samples) {
             return
@@ -11588,13 +11580,22 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         }
     }
 
-    func undo() {
+    func undo() { requestHistoryStep(.undo) }
+    func redo() { requestHistoryStep(.redo) }
+
+    private func requestHistoryStep(_ direction: VisibleHistoryNavigationDirection) {
         endLayerOpacityChange()
         if isPreparingDocumentEdit { cancelDocumentPreparation(); return }
         if let draft = editableLayerDraft { draft.cancel(); editableLayerDraft = nil; return }
         if branches.importDraft != nil { branches.importDraft = nil; return }
-        if selectionRefinementDraft != nil { cancelSelectionRefinementPreview(); return }
-        if textureAdjustmentSettings != nil { finishRecentTextureAdjustment(apply: false); return }
+        if selectionRefinementDraft != nil {
+            cancelSelectionRefinementPreview()
+            if direction == .undo { return }
+        }
+        if textureAdjustmentSettings != nil {
+            finishRecentTextureAdjustment(apply: false)
+            if direction == .undo { return }
+        }
         discardRecentTextureFill()
         if gradientSession.hasDraft || isApplyingGradientCommit {
             gradientSession.cancel()
@@ -11608,7 +11609,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         defer {
             if auditEnabled {
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000
-                PerformanceAuditStore.shared.recordDuration("WorkspaceViewModel.undo", ms: ms)
+                PerformanceAuditStore.shared.recordDuration(direction == .undo ? "WorkspaceViewModel.undo" : "WorkspaceViewModel.redo", ms: ms)
             }
         }
         ideationBranchActivityHandler?()
@@ -11618,10 +11619,16 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             return
         }
         guard finishBrushWorkBeforeHistoryNavigation() else { return }
-        if ideationUndoHandler?() == true {
-            return
-        }
-        performUndoLocally()
+        let handler = direction == .undo ? ideationUndoHandler : ideationRedoHandler
+        guard handler?() != true, resolveHistoryEditingBoundary(), permitsSimplePaintingHistoryStep(direction) else { return }
+        historyNavigator.step(direction)
+    }
+
+    private func resolveHistoryEditingBoundary() -> Bool {
+        canvasCropState.cancel()
+        guard resolveColorAdjustmentSessionIfNeeded(reason: .historyNavigation),
+              resolveCurveAdjustmentSessionIfNeeded(reason: .historyNavigation) else { return false }
+        return !resolveTransformSession(reason: .historyNavigation)
     }
 
     var visibleHistoryTimeline: VisibleHistoryTimeline {
@@ -11640,381 +11647,31 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
     func prepareVisibleHistoryPresentation() {
         _ = flushBrushEditingBoundary(reason: "openVisibleHistory")
-        guard historyPreviewOrigin == nil, !isHistoryNavigating else { return }
-        let currentCount = visibleHistoryTimeline.currentAppliedEntryCount
-        historyPreviewOrigin = .init(stateID: bootstrap.historyController.currentStateID, wasDirty: hasUnsavedChanges, selection: workspace.selection)
-        visibleHistoryPreviewTargetCount = currentCount
+        historyNavigator.preparePreview(selection: workspace.selection)
     }
 
-    func previewVisibleHistory(toAppliedEntryCount targetCount: Int) {
-        if historyPreviewOrigin == nil {
-            prepareVisibleHistoryPresentation()
-        }
-        guard let plan = visibleHistoryTimeline.navigationPlan(toAppliedEntryCount: targetCount) else {
-            showStatus(.init(kind: .info, message: "历史记录已经变化，请重新打开预览"))
-            return
-        }
-        if performVisibleHistoryNavigation(plan, marksDocumentDirty: false, showsCompletionStatus: false) {
-            visibleHistoryPreviewTargetCount = targetCount
-        }
+    func previewVisibleHistory(toAppliedEntryCount count: Int) {
+        if !historyNavigator.isPreviewing { prepareVisibleHistoryPresentation() }
+        historyNavigator.previewVisibleHistory(toAppliedEntryCount: count)
     }
 
-    func applyVisibleHistoryPreview() {
-        guard !isHistoryNavigating else { return }
-        guard let origin = historyPreviewOrigin else { return }
-        let changed = bootstrap.historyController.currentStateID != origin.stateID
-        historyPreviewOrigin = nil
-        visibleHistoryPreviewTargetCount = nil
-        hasUnsavedChanges = changed ? true : origin.wasDirty
-        documentSession.reconcileSavedHistoryPoint()
-        showStatus(.init(
-            kind: .info,
-            message: changed ? "已应用预览中的历史状态" : "画布保持在原历史状态"
-        ))
-    }
-
-    func cancelVisibleHistoryPreview() {
-        cancelPendingHistoryNavigation()
-        guard let origin = historyPreviewOrigin else { return }
-        guard let plan = bootstrap.historyController.navigationPlan(toStateID: origin.stateID) else {
-            abandonUnreachableHistoryPreview()
-            return
-        }
-        if plan.totalStepCount > 1 || bootstrap.historyController.makePreparation(direction: plan.direction)?.requiresBackgroundPreparation == true {
-            startPreparedHistoryNavigation(direction: plan.direction, steps: plan.totalStepCount) { [weak self] in
-                self?.finishCancellingVisibleHistoryPreview()
-            }
-            return
-        }
-        guard performVisibleHistoryNavigation(plan, marksDocumentDirty: false, showsCompletionStatus: false) else {
-            // A failed restore is retryable. Setting the edit-facing dirty property
-            // here would discard the very preview the user is trying to cancel.
-            documentSession.setDirty(true)
-            return
-        }
-        finishCancellingVisibleHistoryPreview()
-    }
-
-    private func abandonUnreachableHistoryPreview() {
-        abandonHistoryPreviewForEditing()
-        showStatus(.init(kind: .error, message: "原历史状态已不可恢复，已保留当前画布，请保存工程"))
-    }
-
-    private func finishCancellingVisibleHistoryPreview() {
-        guard let origin = historyPreviewOrigin, origin.stateID == bootstrap.historyController.currentStateID else {
-            abandonUnreachableHistoryPreview()
-            return
-        }
-        bootstrap.workspaceStore.updateSelection { $0 = origin.selection }
-        refreshLightweight(reason: "visibleHistoryPreview.restoreSelection")
-        historyPreviewOrigin = nil
-        visibleHistoryPreviewTargetCount = nil
-        hasUnsavedChanges = origin.wasDirty
-        showStatus(.init(kind: .info, message: "已退出历史预览，画布已恢复"))
-    }
+    func applyVisibleHistoryPreview() { historyNavigator.applyVisibleHistoryPreview() }
+    func cancelVisibleHistoryPreview() { historyNavigator.cancelVisibleHistoryPreview() }
 
     func navigateVisibleHistory(to entryID: UUID) {
+        jumpToHistory(visibleHistoryTimeline.navigationPlan(to: entryID))
+    }
+
+    func navigateVisibleHistory(toAppliedEntryCount count: Int) {
+        jumpToHistory(visibleHistoryTimeline.navigationPlan(toAppliedEntryCount: count))
+    }
+
+    private func jumpToHistory(_ plan: VisibleHistoryNavigationPlan?) {
         guard ideationSession == nil, snapshotCompareSession == nil else {
             showStatus(.init(kind: .info, message: "当前模式下不可跳转编辑历史"))
             return
         }
-        guard let plan = visibleHistoryTimeline.navigationPlan(to: entryID) else {
-            showStatus(.init(kind: .info, message: "历史记录已经变化，请重新选择"))
-            return
-        }
-        _ = performVisibleHistoryNavigation(plan)
-    }
-
-    func navigateVisibleHistory(toAppliedEntryCount targetCount: Int) {
-        guard ideationSession == nil, snapshotCompareSession == nil else {
-            showStatus(.init(kind: .info, message: "当前模式下不可跳转编辑历史"))
-            return
-        }
-        guard let plan = visibleHistoryTimeline.navigationPlan(toAppliedEntryCount: targetCount) else {
-            showStatus(.init(kind: .info, message: "历史记录已经变化，请重新选择"))
-            return
-        }
-        _ = performVisibleHistoryNavigation(plan)
-    }
-
-    @discardableResult
-    private func performVisibleHistoryNavigation(
-        _ plan: VisibleHistoryNavigationPlan,
-        marksDocumentDirty: Bool = true,
-        showsCompletionStatus: Bool = true
-    ) -> Bool {
-        guard plan.totalStepCount > 0 else { return true }
-
-        guard finishBrushWorkBeforeHistoryNavigation() else { return false }
-        canvasCropState.cancel()
-        guard resolveColorAdjustmentSessionIfNeeded(reason: .historyNavigation) else { return false }
-        guard resolveCurveAdjustmentSessionIfNeeded(reason: .historyNavigation) else { return false }
-        if resolveTransformSession(reason: .historyNavigation) { return false }
-
-        if plan.totalStepCount > 1 || bootstrap.historyController.makePreparation(direction: plan.direction)?.requiresBackgroundPreparation == true {
-            startPreparedHistoryNavigation(direction: plan.direction, steps: plan.totalStepCount)
-            return false
-        }
-        let startingAppliedCount = visibleHistoryTimeline.currentAppliedEntryCount
-        do {
-            var restoredPixelContent = false
-            switch plan.direction {
-            case .undo:
-                for _ in 0..<plan.undoStepCount {
-                    restoredPixelContent = restoredPixelContent
-                        || !bootstrap.historyController.nextUndoRestoresWorkspaceOnly
-                    guard try bootstrap.historyController.undo() else { break }
-                }
-            case .redo:
-                for _ in 0..<plan.redoStepCount {
-                    restoredPixelContent = restoredPixelContent
-                        || !bootstrap.historyController.nextRedoRestoresWorkspaceOnly
-                    guard try bootstrap.historyController.redo() else { break }
-                }
-            case .none:
-                return true
-            }
-
-            if restoredPixelContent {
-                bootstrap.layerSurfaceStore.markContentUnknown(
-                    for: bootstrap.workspaceStore.state.document.layers.map(\.id), recordsChange: false
-                )
-                refresh()
-                scheduleNavigatorPreviewRefresh()
-            } else {
-                refreshDocumentOverlayOnly()
-            }
-            canUndo = bootstrap.historyController.canUndo
-            canRedo = bootstrap.historyController.canRedo
-            if visibleHistoryTimeline.currentAppliedEntryCount != startingAppliedCount {
-                noteHistoryNavigationChangedContent()
-            }
-            if showsCompletionStatus {
-                showStatus(.init(kind: .info, message: "已跳转到所选历史状态"))
-            }
-            return true
-        } catch {
-            if visibleHistoryTimeline.currentAppliedEntryCount != startingAppliedCount {
-                bootstrap.layerSurfaceStore.markContentUnknown(for: bootstrap.workspaceStore.state.document.layers.map(\.id), recordsChange: false)
-                refresh()
-                scheduleNavigatorPreviewRefresh()
-                hasUnsavedChanges = true
-                visibleHistoryPreviewTargetCount = visibleHistoryTimeline.currentAppliedEntryCount
-            }
-            showStatus(.init(kind: .error, message: error.localizedDescription))
-            return false
-        }
-    }
-
-    private func abandonHistoryPreviewForEditing() {
-        cancelPendingHistoryNavigation()
-        historyPreviewOrigin = nil
-        visibleHistoryPreviewTargetCount = nil
-        documentSession.setDirty(true)
-    }
-
-    private func cancelPendingHistoryNavigation() {
-        historyNavigationRequestID = nil
-        historyNavigationTask?.cancel()
-        historyNavigationTask = nil
-        isHistoryNavigating = false
-    }
-
-    private func startPreparedHistoryNavigation(direction: VisibleHistoryNavigationDirection,
-        steps: Int, completion: (() -> Void)? = nil) {
-        cancelPendingHistoryNavigation()
-        let requestID = UUID()
-        historyNavigationRequestID = requestID
-        isHistoryNavigating = true
-        cancelActiveRasterizationTask()
-        let version = documentSession.version
-        let validation = Result { () throws -> HistoryNavigationValidation? in
-            guard steps > 1 else { return nil }
-            let current = visibleHistoryTimeline.currentAppliedEntryCount
-            let target = direction == .undo ? current - steps : current + steps
-            guard let plan = visibleHistoryTimeline.navigationPlan(toAppliedEntryCount: target) else { throw CancellationError() }
-            return try bootstrap.historyController.makeNavigationValidation(plan)
-        }
-        showStatus(.init(kind: .info, message: "正在准备历史记录…"))
-        historyNavigationTask = Task { [weak self] in
-            guard let self else { return }
-            var expectedVersion = version
-            var applied = 0
-            defer {
-                if self.historyNavigationRequestID == requestID {
-                    self.historyNavigationRequestID = nil
-                    self.historyNavigationTask = nil
-                    self.isHistoryNavigating = false
-                }
-            }
-            do {
-                if let validation = try validation.get() { try await validation.validate() }
-                try Task.checkCancellation()
-                guard self.historyNavigationRequestID == requestID,
-                      self.documentSession.version == expectedVersion else { throw CancellationError() }
-                for _ in 0..<steps {
-                    try Task.checkCancellation()
-                    guard let preparation = self.bootstrap.historyController.makePreparation(direction: direction) else { break }
-                    let prepared = try await preparation.prepare()
-                    try Task.checkCancellation()
-                    guard self.historyNavigationRequestID == requestID,
-                          self.documentSession.version == expectedVersion,
-                          !self.bootstrap.strokeEngine.hasPendingBrushWork else { throw CancellationError() }
-                    guard try self.bootstrap.historyController.applyPrepared(prepared) else { throw CancellationError() }
-                    applied += 1
-                    self.showStatus(.init(kind: .info, message: "历史跳转 \(applied) / \(steps)"))
-                    self.noteHistoryNavigationChangedContent()
-                    expectedVersion = self.documentSession.version
-                    self.refresh()
-                    if self.historyPreviewOrigin != nil {
-                        self.visibleHistoryPreviewTargetCount = self.visibleHistoryTimeline.currentAppliedEntryCount
-                    }
-                    await Task.yield()
-                }
-                guard applied == steps else { throw CancellationError() }
-                self.showStatus(.init(kind: .info, message: direction == .undo ? "已撤销" : "已重做"))
-                completion?()
-            } catch is CancellationError {
-                if self.historyNavigationRequestID == requestID {
-                    self.showStatus(.init(kind: .info, message: "历史准备已取消，保留当前画布状态"))
-                }
-            } catch {
-                guard self.historyNavigationRequestID == requestID else { return }
-                // Each published step already reconciles the saved state. A failed
-                // read or restore publishes nothing and must keep that result.
-                self.showStatus(.init(kind: .error, message: error.localizedDescription))
-            }
-        }
-    }
-
-    private func performUndoLocally() {
-        canvasCropState.cancel()
-        guard resolveColorAdjustmentSessionIfNeeded(reason: .historyNavigation) else {
-            return
-        }
-        guard resolveCurveAdjustmentSessionIfNeeded(reason: .historyNavigation) else {
-            return
-        }
-        if resolveTransformSession(reason: .historyNavigation) {
-            return
-        }
-        guard permitsSimplePaintingHistoryStep(.undo) else { return }
-        if bootstrap.historyController.makePreparation(direction: .undo)?.requiresBackgroundPreparation == true {
-            startPreparedHistoryNavigation(direction: .undo, steps: 1)
-            return
-        }
-        do {
-            let restoresWorkspaceOnly = bootstrap.historyController.nextUndoRestoresWorkspaceOnly
-            let didUndo = try bootstrap.historyController.undo()
-            if didUndo { noteHistoryNavigationChangedContent() }
-            if didUndo, !restoresWorkspaceOnly {
-                bootstrap.layerSurfaceStore.markContentUnknown(
-                    for: bootstrap.workspaceStore.state.document.layers.map(\.id), recordsChange: false
-                )
-            }
-            if restoresWorkspaceOnly {
-                refreshDocumentOverlayOnly()
-            } else {
-                refresh()
-            }
-            if didUndo, !restoresWorkspaceOnly {
-                scheduleNavigatorPreviewRefresh()
-            }
-            if didUndo, workspace.toolSession.activeTool == .blockReference {
-                blockReferenceEditorState.instruction = "已撤销上一项操作。"
-            }
-            showStatus(
-                .init(
-                    kind: .info,
-                    message: didUndo ? "已撤销" : "没有可撤销的操作"
-                )
-            )
-        } catch {
-            showStatus(.init(kind: .error, message: error.localizedDescription))
-        }
-    }
-
-    func redo() {
-        endLayerOpacityChange()
-        if isPreparingDocumentEdit { cancelDocumentPreparation(); return }
-        if let draft = editableLayerDraft { draft.cancel(); editableLayerDraft = nil; return }
-        if branches.importDraft != nil { branches.importDraft = nil; return }
-        cancelSelectionRefinementPreview()
-        finishRecentTextureAdjustment(apply: false)
-        discardRecentTextureFill()
-        if gradientSession.hasDraft || isApplyingGradientCommit {
-            gradientSession.cancel()
-            relayIdeationOperation(.cancelGradientSession)
-            showStatus(.init(kind: .info, message: "已取消未提交的渐变"))
-            return
-        }
-        if cancelPendingBlockReferenceEditForHistory() { return }
-        let auditEnabled = PerformanceAuditStore.shared.isRecordingEnabled
-        let startNs = auditEnabled ? DispatchTime.now().uptimeNanoseconds : 0
-        defer {
-            if auditEnabled {
-                let ms = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000
-                PerformanceAuditStore.shared.recordDuration("WorkspaceViewModel.redo", ms: ms)
-            }
-        }
-        ideationBranchActivityHandler?()
-        if workspace.toolSession.activeTool == .straightLine,
-           straightLineState.phase != .idle {
-            cancelStraightLineInteraction()
-            return
-        }
-        guard finishBrushWorkBeforeHistoryNavigation() else { return }
-        if ideationRedoHandler?() == true {
-            return
-        }
-        performRedoLocally()
-    }
-
-    private func performRedoLocally() {
-        canvasCropState.cancel()
-        guard resolveColorAdjustmentSessionIfNeeded(reason: .historyNavigation) else {
-            return
-        }
-        guard resolveCurveAdjustmentSessionIfNeeded(reason: .historyNavigation) else {
-            return
-        }
-        if resolveTransformSession(reason: .historyNavigation) {
-            return
-        }
-        guard permitsSimplePaintingHistoryStep(.redo) else { return }
-        if bootstrap.historyController.makePreparation(direction: .redo)?.requiresBackgroundPreparation == true {
-            startPreparedHistoryNavigation(direction: .redo, steps: 1)
-            return
-        }
-        do {
-            let restoresWorkspaceOnly = bootstrap.historyController.nextRedoRestoresWorkspaceOnly
-            let didRedo = try bootstrap.historyController.redo()
-            if didRedo { noteHistoryNavigationChangedContent() }
-            if didRedo, !restoresWorkspaceOnly {
-                bootstrap.layerSurfaceStore.markContentUnknown(
-                    for: bootstrap.workspaceStore.state.document.layers.map(\.id), recordsChange: false
-                )
-            }
-            if restoresWorkspaceOnly {
-                refreshDocumentOverlayOnly()
-            } else {
-                refresh()
-            }
-            if didRedo, !restoresWorkspaceOnly {
-                scheduleNavigatorPreviewRefresh()
-            }
-            if didRedo, workspace.toolSession.activeTool == .blockReference {
-                blockReferenceEditorState.instruction = "已重做上一项操作。"
-            }
-            showStatus(
-                .init(
-                    kind: .info,
-                    message: didRedo ? "已重做" : "没有可重做的操作"
-                )
-            )
-        } catch {
-            showStatus(.init(kind: .error, message: error.localizedDescription))
-        }
+        historyNavigator.jump(plan)
     }
 
     func exportPNG() {
@@ -13236,7 +12893,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     var persistenceEditingActivity: PersistenceEditingActivity {
         var activity = editingSessions.persistenceActivity
         if branches.importDraft != nil || layerExchange.isBusy { activity.insert(.gesture) }
-        if historyPreviewOrigin != nil { activity.insert(.historyPreview) }
+        if historyNavigator.isPreviewing { activity.insert(.historyPreview) }
         if isSavingSnapshot || isPreparingSnapshotCompare || isRasterExporting { activity.insert(.snapshotOrExport) }
         if bootstrap.strokeEngine.hasPendingBrushWork { activity.insert(.brushInput) }
         return activity
@@ -13286,6 +12943,8 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
     private func resetTransientDocumentInteractionsForReplacement() {
         momentaryTools.discard()
+        historyNavigator.reset()
+        historyPreviewImageTask?.cancel()
         editingSessions.disposeForReplacement()
         colorProofProfile = nil
         paintingBlocker = nil
@@ -15914,7 +15573,7 @@ extension WorkspaceViewModel {
     private func prepareSimplePaintingTransition() -> Bool {
         guard !momentaryTools.pointerIsDown,
               !isWorkflowAdjustmentActive, editingSessions.persistenceActivity.isEmpty,
-              !isProjectSaving, !isProjectOpening, !isHistoryNavigating, historyPreviewOrigin == nil,
+              !isProjectSaving, !isProjectOpening, !isHistoryNavigating, !historyNavigator.isPreviewing,
               snapshotCompareSession == nil, ideationSession == nil,
               patternPlacementPhase == .idle, straightLineState.phase == .idle, !hasPendingBrushTipDraft,
               finishBrushWorkBeforePixelEdit(reason: "simplePainting.transition") else {
@@ -16569,6 +16228,8 @@ extension WorkspaceViewModel {
     func finishDocumentSessionClose() {
         isSessionActive = false
         bootstrap.documentFiles.unregister(self)
+        historyNavigator.reset()
+        historyPreviewImageTask?.cancel()
         editingSessions.disposeForReplacement()
         documentSession.close()
         pauseDrawingStatsTracking()
@@ -16577,7 +16238,7 @@ extension WorkspaceViewModel {
 }
 
 extension WorkspaceViewModel: WorkspacePersistenceBoundary {
-    var isBrowsingHistory: Bool { historyPreviewOrigin != nil || isHistoryNavigating }
+    var isBrowsingHistory: Bool { historyNavigator.isPreviewing || isHistoryNavigating }
     var isTimelapseBusy: Bool { timelapseRecorder.isBusy }
     var hasPendingBrushCommits: Bool { bootstrap.strokeEngine.hasPendingBrushCommitJobs }
 
@@ -16602,5 +16263,29 @@ extension WorkspaceViewModel: WorkspacePersistenceBoundary {
         persistBrushLibrary()
         syncTimelapseDocumentContext()
         syncDrawingStatsDocumentContext()
+    }
+}
+
+extension WorkspaceViewModel: HistoryNavigationBoundary {
+    func prepareHistoryJump() -> Bool {
+        finishBrushWorkBeforeHistoryNavigation() && resolveHistoryEditingBoundary()
+    }
+
+    func cancelHistoryRasterization() { cancelActiveRasterizationTask() }
+
+    func restorePreviewSelection(_ selection: SelectionState) {
+        bootstrap.workspaceStore.updateSelection { $0 = selection }
+        refreshLightweight(reason: "visibleHistoryPreview.restoreSelection")
+    }
+
+    func publishHistoryStep(restoredPixels: Bool, direction: VisibleHistoryNavigationDirection) {
+        noteCanvasContentChanged()
+        if restoredPixels { refresh() }
+        else { refreshDocumentOverlayOnly() }
+        canUndo = bootstrap.historyController.canUndo
+        canRedo = bootstrap.historyController.canRedo
+        if workspace.toolSession.activeTool == .blockReference {
+            blockReferenceEditorState.instruction = direction == .undo ? "已撤销上一项操作。" : "已重做上一项操作。"
+        }
     }
 }
