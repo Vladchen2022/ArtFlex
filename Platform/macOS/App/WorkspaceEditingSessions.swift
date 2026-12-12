@@ -22,8 +22,7 @@ final class WorkspaceEditingSessions {
     }
     var layerPickContext: LayerPickContext?
     var activeMaskEditingLayerID: LayerID? { willSet { onStateChange?() } }
-    var lastLayerMaskStrokeSample: CanvasStrokeSample?
-    var maskStrokeHistoryAccepted = false
+    var maskStroke: StageOneLayerSurfaceStore.MaskStroke?
     var isPreparingDocumentEdit: Bool = false { willSet { onStateChange?() } }
     var editableLayerDraft: EditableLayerDraft? { willSet { onStateChange?() } didSet { if oldValue !== editableLayerDraft { oldValue?.cancel() } } }
     var selectionRefinementDraft: SelectionRefinementDraft? { willSet { onStateChange?() } }
@@ -53,8 +52,7 @@ final class WorkspaceEditingSessions {
 
     private func clearMaskTarget() {
         activeMaskEditingLayerID = nil
-        lastLayerMaskStrokeSample = nil
-        maskStrokeHistoryAccepted = false
+        maskStroke = nil
     }
 
     var hasModalDraft: Bool {
@@ -64,6 +62,7 @@ final class WorkspaceEditingSessions {
     var persistenceActivity: PersistenceEditingActivity {
         var value: PersistenceEditingActivity = []
         if hasModalDraft { value.insert(.gesture) }
+        if maskStroke != nil { value.insert(.brushInput) }
         if isApplyingPatternPlacementCommit || gradient.isCommitting || transform.applying || bucket.isRunning || preparation.isRunning {
             value.insert(.pixelCommit)
         }

@@ -215,9 +215,14 @@ final class LayerMaskStrokeRenderer {
         targetValue: Float,
         into texture: MTLTexture,
         commandQueue: MTLCommandQueue,
-        waitUntilCompleted: Bool = false
-    ) -> BrushPixelBounds? {
+        waitUntilCompleted: Bool = false,
+        submitted: ((MTLCommandBuffer) -> Void)? = nil
+    ) throws -> BrushPixelBounds? {
         guard !samples.isEmpty else { return nil }
+        guard samples.count <= Int(UInt32.max), brush.size.isFinite, brush.opacity.isFinite,
+              targetValue.isFinite, samples.allSatisfy({
+                  Float($0.location.x).isFinite && Float($0.location.y).isFinite && $0.pressure.isFinite
+              }) else { throw CanvasResourceError(message: "蒙版笔触参数无效，已保留原蒙版") }
         let points: [LayerMaskStrokePointGPU] = samples.enumerated().map { index, sample in
             let pressure = min(max(sample.pressure, 0), 1)
             let curvedSizePressure = BrushSettings.resolvedSizeCurvePressure(
@@ -263,15 +268,25 @@ final class LayerMaskStrokeRenderer {
             )
         }
         let maximumRadius = Double((points.map(\.radius).max() ?? 0.5) + 3)
-        let minX = max(Int(floor(samples.map(\.location.x).min()! - maximumRadius)), 0)
-        let minY = max(Int(floor(samples.map(\.location.y).min()! - maximumRadius)), 0)
-        let maxX = min(Int(ceil(samples.map(\.location.x).max()! + maximumRadius)), texture.width)
-        let maxY = min(Int(ceil(samples.map(\.location.y).max()! + maximumRadius)), texture.height)
+        guard maximumRadius.isFinite else { throw CanvasResourceError(message: "蒙版笔触范围无效") }
+        func bound(_ value: Double, _ limit: Int) -> Int { Int(min(max(value, 0), Double(limit))) }
+        let minX = bound(floor(samples.map(\.location.x).min()! - maximumRadius), texture.width)
+        let minY = bound(floor(samples.map(\.location.y).min()! - maximumRadius), texture.height)
+        let maxX = bound(ceil(samples.map(\.location.x).max()! + maximumRadius), texture.width)
+        let maxY = bound(ceil(samples.map(\.location.y).max()! + maximumRadius), texture.height)
         guard minX < maxX, minY < maxY else { return nil }
 
+        // Metal only accepts up to 4 KiB of inline compute arguments.
+        let pointBuffer: MTLBuffer? = try points.withUnsafeBytes { bytes in
+            guard bytes.count > 4096 else { return nil }
+            guard bytes.count <= device.maxBufferLength, let base = bytes.baseAddress,
+                  let buffer = device.makeBuffer(bytes: base, length: bytes.count, options: .storageModeShared)
+            else { throw CanvasResourceError(message: "无法分配蒙版笔触缓冲区") }
+            return buffer
+        }
         guard let commandBuffer = commandQueue.makeCommandBuffer(),
               let encoder = commandBuffer.makeComputeCommandEncoder() else {
-            return nil
+            throw CanvasResourceError(message: "无法处理蒙版笔触")
         }
         var uniforms = LayerMaskStrokeUniforms(
             origin: SIMD2(UInt32(minX), UInt32(minY)),
@@ -287,10 +302,10 @@ final class LayerMaskStrokeRenderer {
         encoder.setComputePipelineState(pipeline)
         encoder.setTexture(texture, index: 0)
         encoder.setTexture(customTipTexture(for: brush) ?? fallbackTipTexture, index: 1)
-        points.withUnsafeBytes { rawBuffer in
-            if let baseAddress = rawBuffer.baseAddress {
-                encoder.setBytes(baseAddress, length: rawBuffer.count, index: 0)
-            }
+        if let pointBuffer {
+            encoder.setBuffer(pointBuffer, offset: 0, index: 0)
+        } else {
+            points.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 0) }
         }
         encoder.setBytes(&uniforms, length: MemoryLayout<LayerMaskStrokeUniforms>.stride, index: 1)
         let width = pipeline.threadExecutionWidth
@@ -301,8 +316,10 @@ final class LayerMaskStrokeRenderer {
         )
         encoder.endEncoding()
         commandBuffer.commit()
+        submitted?(commandBuffer)
         if waitUntilCompleted {
             commandBuffer.waitUntilCompleted()
+            guard commandBuffer.status == .completed else { throw CanvasResourceError(message: "蒙版笔触渲染失败") }
         }
         return BrushPixelBounds(originX: minX, originY: minY, width: maxX - minX, height: maxY - minY)
     }

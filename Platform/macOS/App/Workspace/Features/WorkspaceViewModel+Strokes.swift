@@ -3,16 +3,6 @@ import os
 @preconcurrency import Metal
 
 extension WorkspaceViewModel {
-    var maskStrokeHistoryAccepted: Bool {
-        get { editingSessions.maskStrokeHistoryAccepted }
-        set { editingSessions.maskStrokeHistoryAccepted = newValue }
-    }
-
-    var lastLayerMaskStrokeSample: CanvasStrokeSample? {
-        get { editingSessions.lastLayerMaskStrokeSample }
-        set { editingSessions.lastLayerMaskStrokeSample = newValue }
-    }
-
     func applyStroke(samples: [CanvasStrokeSample]) {
         guard paintingBlocker == nil, selectionRefinementDraft == nil, textureAdjustmentSettings == nil else { return }
         if !samples.isEmpty, isHistoryNavigating || historyNavigator.isPreviewing { historyNavigator.abandonHistoryPreviewForEditing() }
@@ -123,13 +113,12 @@ extension WorkspaceViewModel {
            layerID == workspace.document.activeLayerID,
            workspace.document.layer(layerID)?.mask != nil,
            workspace.toolSession.activeTool == .brush || workspace.toolSession.activeTool == .eraser {
-            lastLayerMaskStrokeSample = nil
-            maskStrokeHistoryAccepted = false
-            maskStrokeHistoryAccepted = checkpointHistoryIfPossible(
-                operationKind: "layerMask.stroke",
-                candidateChangedLayerIDs: [layerID],
-                captureMode: .inPlaceChangedLayers([layerID])
-            )
+            guard editingSessions.maskStroke == nil, flushBrushEditingBoundary(reason: "mask.begin") else { return }
+            do {
+                editingSessions.maskStroke = try bootstrap.layerSurfaceStore.prepareMaskStroke(for: layerID)
+            } catch {
+                showStatus(.init(kind: .error, message: error.localizedDescription))
+            }
             return
         }
 
@@ -187,10 +176,20 @@ extension WorkspaceViewModel {
            layerID == workspace.document.activeLayerID,
            workspace.document.layer(layerID)?.mask != nil,
            workspace.toolSession.activeTool == .brush || workspace.toolSession.activeTool == .eraser {
-            guard maskStrokeHistoryAccepted else { return }
-            maskStrokeHistoryAccepted = false
-            lastLayerMaskStrokeSample = nil
+            guard let edit = editingSessions.maskStroke else { return }
+            editingSessions.maskStroke = nil
             strokePacketCount = 0
+            do {
+                let applied = try bootstrap.layerSurfaceStore.commitMask(edit) { region in
+                    checkpointHistoryIfPossible(operationKind: "layerMask.stroke", candidateChangedLayerIDs: [layerID],
+                        captureMode: .inPlaceChangedLayers([layerID]), pixelRegion: region)
+                }
+                guard applied else { discardMaskStroke(edit); return }
+            } catch {
+                discardMaskStroke(edit)
+                showStatus(.init(kind: .error, message: error.localizedDescription))
+                return
+            }
             noteCanvasContentChanged(changedLayerIDs: [layerID])
             refresh(invalidatedLayerIDs: [layerID])
             return
@@ -225,20 +224,35 @@ extension WorkspaceViewModel {
               !samples.isEmpty else {
             return false
         }
-        guard maskStrokeHistoryAccepted else { return true }
+        guard let edit = editingSessions.maskStroke, edit.layerID == layerID else { return true }
         var continuousSamples = samples
-        if let lastLayerMaskStrokeSample,
-           continuousSamples.first != lastLayerMaskStrokeSample {
-            continuousSamples.insert(lastLayerMaskStrokeSample, at: 0)
+        if let previous = edit.lastSample, continuousSamples.first != previous {
+            continuousSamples.insert(previous, at: 0)
         }
-        bootstrap.layerSurfaceStore.editMask(for: layerID) { texture in
-            bootstrap.layerMaskStrokeRenderer.render(samples: continuousSamples, brush: workspace.toolSession.brush,
-                targetValue: resolvedLayerMaskStrokeTargetValue(), into: texture, commandQueue: bootstrap.metalContext.commandQueue)
+        do {
+            let bounds = try bootstrap.layerMaskStrokeRenderer.render(samples: continuousSamples,
+                brush: workspace.toolSession.brush, targetValue: resolvedLayerMaskStrokeTargetValue(),
+                into: edit.texture, commandQueue: bootstrap.metalContext.commandQueue, submitted: edit.track)
+            edit.lastSample = samples.last
+            if let bounds {
+                edit.include(bounds)
+                canvasContentRevision &+= 1
+                refreshCanvasContentOnly()
+            }
+        } catch {
+            discardMaskStroke(edit)
+            showStatus(.init(kind: .error, message: error.localizedDescription))
         }
-        lastLayerMaskStrokeSample = samples.last
-        canvasContentRevision &+= 1
-        refreshCanvasContentOnly()
         return true
+    }
+
+    private func discardMaskStroke(_ edit: StageOneLayerSurfaceStore.MaskStroke) {
+        editingSessions.maskStroke = nil
+        bootstrap.layerSurfaceStore.dismissMaskPreview(edit)
+        if edit.region != nil {
+            canvasContentRevision &+= 1
+            refreshCanvasContentOnly()
+        }
     }
 
     private func resolvedLayerMaskStrokeTargetValue() -> Float {
@@ -319,7 +333,7 @@ extension WorkspaceViewModel {
     }
 
     func requireCommittedBrush(reason: String) throws {
-        guard !maskStrokeHistoryAccepted else { throw CanvasResourceError(message: "请先完成蒙版笔触") }
+        guard editingSessions.maskStroke == nil else { throw CanvasResourceError(message: "请先完成蒙版笔触") }
         let linePending = straightLineState.phase == .pending
         if linePending && !commitPendingStraightLine() {
             throw CanvasResourceError(message: "直线尚未提交，已保留预览，请重试")

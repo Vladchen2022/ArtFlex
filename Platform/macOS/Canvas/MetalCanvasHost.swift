@@ -3177,7 +3177,7 @@ final class MetalCanvasCoordinator: NSObject, MTKViewDelegate, StrokeCaptureDele
                 plan = try CanvasCompositeInputPlan.make(
                     document: snapshot.renderSnapshot.document,
                     textureForLayer: { resolvedTextureByLayerID[$0] },
-                    enabledMaskTextureForLayer: layerSurfaceStore.readMaskTexture(for:)
+                    enabledMaskTextureForLayer: layerSurfaceStore.displayedMaskTexture(for:)
                 )
             } catch {
                 keepPreviousFrame("\(error.localizedDescription)，已保留上一帧")

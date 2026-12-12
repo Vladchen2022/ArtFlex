@@ -602,6 +602,87 @@ final class StageOneLayerSurfaceStore {
         return texture
     }
 
+    // The display can see a mask gesture. History, saving and sampling
+    // keep reading the original until the complete gesture succeeds.
+    final class MaskStroke {
+        let layerID: LayerID
+        fileprivate let source: LayerTextureResource
+        let texture: MTLTexture
+        var lastSample: CanvasStrokeSample?
+        private(set) var region: PixelRegion?
+        private var inFlight: [MTLCommandBuffer] = []
+
+        fileprivate init(layerID: LayerID, source: LayerTextureResource, texture: MTLTexture) {
+            self.layerID = layerID
+            self.source = source
+            self.texture = texture
+        }
+
+        func track(_ command: MTLCommandBuffer) {
+            inFlight.removeAll { $0.status == .completed }
+            inFlight.append(command)
+        }
+
+        func include(_ bounds: BrushPixelBounds) {
+            let area = PixelRegion(originX: bounds.originX, originY: bounds.originY,
+                                   width: bounds.width, height: bounds.height)
+            region = region?.union(area) ?? area
+        }
+
+        func verifyRendering() throws {
+            for command in inFlight {
+                if command.status != .completed { command.waitUntilCompleted() }
+                guard command.status == .completed else { throw CanvasResourceError(message: "蒙版绘制失败，已保留原蒙版") }
+            }
+        }
+    }
+
+    private weak var maskPreview: MaskStroke?
+
+    func prepareMaskStroke(for id: LayerID) throws -> MaskStroke {
+#if DEBUG
+        if debugPreventsTextureAllocation || debugRejectsTextureCommands {
+            throw CanvasResourceError(message: "无法准备蒙版笔触")
+        }
+#endif
+        guard let source = maskTexturesByLayerID[id], let metal = metalContext,
+              let command = metal.commandQueue.makeCommandBuffer() else {
+            throw CanvasResourceError(message: "无法读取原蒙版")
+        }
+        let copy = try Self.makeDenseCopy(of: source.texture, metal: metal, commandBuffer: command)
+        let edit = MaskStroke(layerID: id, source: source, texture: copy)
+        command.commit()
+        edit.track(command)
+        maskPreview = edit
+        return edit
+    }
+
+    func displayedMaskTexture(for id: LayerID) -> MTLTexture? {
+        if let edit = maskPreview, edit.layerID == id, edit.region != nil, canPublish(edit) { return edit.texture }
+        return readMaskTexture(for: id)
+    }
+
+    func canPublish(_ edit: MaskStroke) -> Bool {
+        maskPreview === edit && maskTexturesByLayerID[edit.layerID] === edit.source
+    }
+
+    /// Must be called on the editor's actor without suspension between the
+    /// ownership check, history capture and publication.
+    func commitMask(_ edit: MaskStroke, checkpoint: (PixelRegion) throws -> Bool) throws -> Bool {
+        guard let region = edit.region else { return false }
+        try edit.verifyRendering()
+        guard canPublish(edit) else { throw CanvasResourceError(message: "蒙版已变化，未覆盖新内容") }
+        guard try checkpoint(region) else { return false }
+        maskTexturesByLayerID[edit.layerID] = LayerTextureResource(edit.texture)
+        maskPreview = nil
+        recordChange(for: .init(layerID: edit.layerID, kind: .mask), region: region)
+        return true
+    }
+
+    func dismissMaskPreview(_ edit: MaskStroke) {
+        if maskPreview === edit { maskPreview = nil }
+    }
+
     func editMask(for layerID: LayerID, _ render: (MTLTexture) -> BrushPixelBounds?) {
         guard let texture = writableMask(for: layerID), let bounds = render(texture) else { return }
         recordChange(for: .init(layerID: layerID, kind: .mask),

@@ -19,7 +19,7 @@ extension WorkspaceViewModel {
             deferredGradientAction = .toolSwitch(normalizedTool)
             return
         }
-        if currentTool != normalizedTool, bootstrap.strokeEngine.hasOpenStroke || maskStrokeHistoryAccepted {
+        if currentTool != normalizedTool, bootstrap.strokeEngine.hasOpenStroke || editingSessions.maskStroke != nil {
             showStatus(.init(kind: .info, message: "请先抬笔，再切换工具"))
             return
         }
@@ -152,8 +152,7 @@ extension WorkspaceViewModel {
         }
         if tool != .brush, tool != .eraser {
             activeMaskEditingLayerID = nil
-            lastLayerMaskStrokeSample = nil
-            maskStrokeHistoryAccepted = false
+            editingSessions.maskStroke = nil
         }
         if previousTool == .freeTransform, tool != .freeTransform, freeTransformUsesImplicitSelection {
             freeTransformUsesImplicitSelection = false

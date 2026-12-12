@@ -21,7 +21,7 @@ struct LayerMaskStrokeRendererTests {
 
         let lowTexture = try makeMaskTexture(device: device, width: 64, height: 64)
         let highTexture = try makeMaskTexture(device: device, width: 64, height: 64)
-        _ = renderer.render(
+        _ = try renderer.render(
             samples: [.init(location: .init(x: 32, y: 32), pressure: 0.1)],
             brush: brush,
             targetValue: 1,
@@ -29,7 +29,7 @@ struct LayerMaskStrokeRendererTests {
             commandQueue: queue,
             waitUntilCompleted: true
         )
-        _ = renderer.render(
+        _ = try renderer.render(
             samples: [.init(location: .init(x: 32, y: 32), pressure: 1)],
             brush: brush,
             targetValue: 1,
@@ -60,7 +60,7 @@ struct LayerMaskStrokeRendererTests {
         brush.pressureOpacityAmount = 0
         let texture = try makeMaskTexture(device: device, width: 64, height: 64)
 
-        _ = renderer.render(
+        _ = try renderer.render(
             samples: [.init(location: .init(x: 32, y: 32), pressure: 1)],
             brush: brush,
             targetValue: 1,
@@ -89,7 +89,7 @@ struct LayerMaskStrokeRendererTests {
         brush.pressureOpacityAmount = 0
         let texture = try makeMaskTexture(device: device, width: 48, height: 48)
 
-        _ = renderer.render(
+        _ = try renderer.render(
             samples: [.init(location: .init(x: 24, y: 24), pressure: 1)],
             brush: brush,
             targetValue: 1,
@@ -99,7 +99,7 @@ struct LayerMaskStrokeRendererTests {
         )
         #expect(readMask(texture)[(24 * 48) + 24] > 245)
 
-        _ = renderer.render(
+        _ = try renderer.render(
             samples: [.init(location: .init(x: 24, y: 24), pressure: 1)],
             brush: brush,
             targetValue: 0,
@@ -108,6 +108,32 @@ struct LayerMaskStrokeRendererTests {
             waitUntilCompleted: true
         )
         #expect(readMask(texture)[(24 * 48) + 24] < 10)
+    }
+
+    @Test
+    func longMaskPacketUsesBufferAndRejectsInvalidCoordinates() throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let queue = try #require(device.makeCommandQueue())
+        let renderer = try LayerMaskStrokeRenderer(device: device)
+        var brush = BrushSettings.stageOneDefault
+        brush.size = 8
+        brush.opacity = 1
+        brush.tipShape = .hardRound
+        let texture = try makeMaskTexture(device: device, width: 256, height: 32)
+        let points = (0..<512).map {
+            CanvasStrokeSample(location: .init(x: Double($0) * 0.48 + 5, y: 16), pressure: 1)
+        }
+        _ = try renderer.render(samples: points, brush: brush, targetValue: 1, into: texture,
+                                commandQueue: queue, waitUntilCompleted: true)
+        let result = readMask(texture)
+        #expect((6...249).allSatisfy { result[16 * 256 + $0] > 245 })
+        for x in [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude] {
+            #expect(throws: CanvasResourceError.self) {
+                try renderer.render(samples: [.init(location: .init(x: x, y: 2), pressure: 1)],
+                    brush: brush, targetValue: 0, into: texture, commandQueue: queue, waitUntilCompleted: true)
+            }
+        }
+        #expect(result == readMask(texture))
     }
 
     @Test
@@ -127,7 +153,7 @@ struct LayerMaskStrokeRendererTests {
         for x in stride(from: 12, through: 244, by: 2) {
             let current = CanvasStrokeSample(location: .init(x: Double(x), y: 32), pressure: 1)
             let samples = previous.map { [$0, current] } ?? [current]
-            _ = renderer.render(
+            _ = try renderer.render(
                 samples: samples,
                 brush: brush,
                 targetValue: 1,

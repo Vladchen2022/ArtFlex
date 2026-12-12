@@ -30,8 +30,7 @@ extension WorkspaceViewModel {
         adjustmentLayerCheckpointLayerID = nil
         if workspace.document.activeLayerID != layerID {
             activeMaskEditingLayerID = nil
-            lastLayerMaskStrokeSample = nil
-            maskStrokeHistoryAccepted = false
+            editingSessions.maskStroke = nil
             guard resolveColorAdjustmentSessionIfNeeded(reason: .layerChange) else { return }
             guard resolveCurveAdjustmentSessionIfNeeded(reason: .layerChange) else { return }
             resolveTransformSession(reason: .layerChange)
@@ -81,15 +80,15 @@ extension WorkspaceViewModel {
             showStatus(.init(kind: .info, message: "当前图层没有蒙版"))
             return
         }
+        guard flushBrushEditingBoundary(reason: "mask.enter") else { return }
         activeMaskEditingLayerID = layerID
         selectTool(.brush)
         showStatus(.init(kind: .info, message: "正在编辑图层蒙版：白色显示，黑色隐藏，灰色部分显示；橡皮擦隐藏"))
     }
 
     func stopEditingLayerMask() {
-        maskStrokeHistoryAccepted = false
+        guard flushBrushEditingBoundary(reason: "mask.exit") else { return }
         activeMaskEditingLayerID = nil
-        lastLayerMaskStrokeSample = nil
         showStatus(.init(kind: .info, message: "已返回图层内容编辑"))
     }
 
@@ -150,7 +149,6 @@ extension WorkspaceViewModel {
         }
         bootstrap.layerSurfaceStore.removeMaskTexture(for: layerID)
         activeMaskEditingLayerID = nil
-        lastLayerMaskStrokeSample = nil
         noteCanvasContentChanged(changedLayerIDs: [layerID])
         refresh(invalidatedLayerIDs: [layerID])
         showStatus(.init(kind: .success, message: "已删除图层蒙版"))

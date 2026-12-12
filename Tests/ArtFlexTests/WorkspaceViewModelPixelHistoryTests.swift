@@ -207,6 +207,109 @@ struct WorkspaceViewModelPixelHistoryTests {
     }
 
     @Test @MainActor
+    func emptyAndOffCanvasMaskGesturesPreserveHistoryAndRedo() throws {
+        let h = try PixelHistoryHarness()
+        let vm = h.viewModel
+        let id = vm.workspace.document.activeLayerID
+        vm.addMaskToActiveLayer()
+        vm.setSelectedColor(.init(red: 0, green: 0, blue: 0, alpha: 1))
+        vm.beginStrokeIfNeeded()
+        vm.applyStroke(samples: [.init(location: .init(x: 20, y: 20), pressure: 1)])
+        vm.endStroke()
+        vm.undo()
+        vm.beginEditingActiveLayerMask()
+        let timeline = h.bootstrap.historyController.visibleTimeline
+        let revision = vm.documentChangeRevision
+        vm.beginStrokeIfNeeded()
+        vm.stopEditingLayerMask()
+        #expect(vm.activeMaskEditingLayerID == id)
+        vm.endStroke()
+        vm.beginEditingActiveLayerMask()
+        vm.beginStrokeIfNeeded()
+        vm.applyStroke(samples: [.init(location: .init(x: -10000, y: -10000), pressure: 1)])
+        vm.endStroke()
+        #expect(h.bootstrap.historyController.visibleTimeline == timeline)
+        #expect(vm.documentChangeRevision == revision)
+        #expect(vm.canRedo)
+    }
+
+    @Test @MainActor
+    func maskPreviewStaysSeparateAndPublishesOneRegionalUndo() throws {
+        for standard in [ArtColorStandard.stageOneDefault, .highPrecision] {
+            let h = try PixelHistoryHarness(canvasSize: .init(width: 512, height: 512), colorStandard: standard)
+            let vm = h.viewModel
+            vm.addMaskToActiveLayer()
+            vm.setBrushSize(8)
+            vm.setSelectedColor(.init(red: 0, green: 0, blue: 0, alpha: 1))
+            let id = vm.workspace.document.activeLayerID
+            let surfaces = h.bootstrap.layerSurfaceStore
+            let history = h.bootstrap.historyController
+            let before = history.visibleTimeline
+            func pixels(preview: Bool = false) throws -> LayerTextureSnapshot {
+                let texture = preview ? surfaces.displayedMaskTexture(for: id) : surfaces.readMaskTexture(for: id)
+                return try h.bootstrap.textureSerializer.snapshot(texture: #require(texture))
+            }
+            let mask = try pixels()
+            vm.beginStrokeIfNeeded()
+            for x in [24, 30, 41] {
+                vm.applyStroke(samples: [.init(location: .init(x: Double(x), y: 240), pressure: 1)])
+            }
+            let live = try pixels(preview: true)
+            #expect(live != mask)
+            #expect(try pixels() == mask)
+            #expect(history.visibleTimeline == before)
+            #expect(vm.persistenceEditingActivity.contains(.brushInput))
+            vm.endStroke()
+            #expect(try pixels() == live)
+            #expect(!vm.persistenceEditingActivity.contains(.brushInput))
+            #expect(history.visibleTimeline.appliedEntries.count == before.appliedEntries.count + 1)
+            #expect(try #require(history.debugUndoEntryApproxByteCounts.last) < 100_000)
+            vm.undo()
+            #expect(try pixels() == mask)
+            vm.redo()
+            #expect(try pixels() == live)
+        }
+    }
+
+    @Test @MainActor
+    func lateMaskCommitCannotReplaceNewerResource() throws {
+        let h = try PixelHistoryHarness()
+        let vm = h.viewModel
+        vm.addMaskToActiveLayer()
+        let id = vm.workspace.document.activeLayerID
+        let store = h.bootstrap.layerSurfaceStore
+        let timeline = h.bootstrap.historyController.visibleTimeline
+        vm.beginStrokeIfNeeded()
+        vm.applyStroke(samples: [.init(location: .init(x: 20, y: 20), pressure: 1)])
+        #expect(store.fillMaskTexture(for: id, value: 0.5, metal: h.bootstrap.metalContext))
+        let replacement = try #require(store.readMaskTexture(for: id))
+        vm.endStroke()
+        #expect(store.readMaskTexture(for: id) === replacement)
+        #expect(store.displayedMaskTexture(for: id) === replacement)
+        #expect(h.bootstrap.historyController.visibleTimeline == timeline)
+    }
+
+    @Test @MainActor
+    func failedMaskCopyDoesNotPaintOrAdvanceHistory() throws {
+        let h = try PixelHistoryHarness()
+        let vm = h.viewModel
+        vm.addMaskToActiveLayer()
+        let id = vm.workspace.document.activeLayerID
+        vm.setSelectedColor(.init(red: 0, green: 0, blue: 0, alpha: 1))
+        let pinned = try h.bootstrap.layerSurfaceStore.freezeRead(for: .init(layerID: id, kind: .mask))
+        let timeline = h.bootstrap.historyController.visibleTimeline
+        let revision = vm.documentChangeRevision
+        h.bootstrap.layerSurfaceStore.debugPreventsTextureAllocation = true
+        vm.beginStrokeIfNeeded()
+        vm.applyStroke(samples: [.init(location: .init(x: 18, y: 18), pressure: 1)])
+        vm.endStroke()
+        h.bootstrap.layerSurfaceStore.debugPreventsTextureAllocation = false
+        #expect(h.bootstrap.layerSurfaceStore.readMaskTexture(for: id) === pinned.texture)
+        #expect(h.bootstrap.historyController.visibleTimeline == timeline)
+        #expect(vm.documentChangeRevision == revision)
+    }
+
+    @Test @MainActor
     func maskGestureRejectsPacketsWhenInitialHistoryFailsAndNextGestureCanRetry() throws {
         let h = try PixelHistoryHarness()
         let id = h.viewModel.workspace.document.activeLayerID
