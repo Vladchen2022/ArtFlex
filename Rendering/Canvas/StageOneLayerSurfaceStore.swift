@@ -29,6 +29,8 @@ final class StageOneLayerSurfaceStore {
             return !sparse.mappedTiles.isEmpty && !sparse.mappedTiles.isDisjoint(with: sparse.tiles(intersecting: region))
         }
 
+        convenience init(prepared texture: MTLTexture) { self.init(LayerTextureResource(texture)) }
+        convenience init(prepared sparse: SparseLayerTexture) { self.init(LayerTextureResource(sparse)) }
         fileprivate init(_ resource: LayerTextureResource) { self.resource = resource }
     }
 
@@ -47,31 +49,12 @@ final class StageOneLayerSurfaceStore {
 #endif
         guard snapshot.hasValidPixelLayout else { throw CocoaError(.fileReadCorruptFile) }
         let format = snapshot.encoding.metalPixelFormat
-        let bpp = snapshot.encoding.bytesPerPixel
-        if usesSparseStorage, snapshot.width * snapshot.height >= 1024 * 1024,
-           format == .bgra8Unorm_srgb || format == .rgba16Float,
-           snapshot.bytesPerRow == snapshot.width * bpp,
-           SparseLayerTexture.isSupported(by: metal.device) {
-            let tile = metal.device.sparseTileSize(with: .type2D, pixelFormat: format, sampleCount: 1)
-            var occupied = Set<TileCoordinate>()
-            let zeros = Data(count: tile.width * bpp)
-            snapshot.pixelData.withUnsafeBytes { pixels in
-                zeros.withUnsafeBytes { blank in
-                    for y in stride(from: 0, to: snapshot.height, by: tile.height) {
-                        for x in stride(from: 0, to: snapshot.width, by: tile.width) {
-                            let count = min(tile.width, snapshot.width - x) * bpp
-                            for row in y..<min(y + tile.height, snapshot.height) {
-                                if memcmp(pixels.baseAddress! + row * snapshot.bytesPerRow + x * bpp, blank.baseAddress!, count) != 0 {
-                                    occupied.insert(.init(x: x / tile.width, y: y / tile.height)); break
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if max(1, occupied.count) * metal.device.sparseTileSizeInBytes < snapshot.pixelData.count * 3 / 4 {
-                return FrozenRead(LayerTextureResource(try SparseLayerTexture.initialized(
-                    size: .init(width: snapshot.width, height: snapshot.height), format: format, tiles: occupied, metal: metal)))
+        let size = CanvasSize(width: snapshot.width, height: snapshot.height)
+        if usesSparseStorage, var layout = SparsePixelLayout(size: size, encoding: snapshot.encoding, metal: metal) {
+            try layout.include(snapshot)
+            if layout.prefersSparse {
+                return FrozenRead(prepared: try SparseLayerTexture.initialized(
+                    size: size, format: format, tiles: layout.occupied, metal: metal))
             }
         }
         guard let texture = makeTexture(width: snapshot.width, height: snapshot.height, pixelFormat: format, metal: metal) else {
@@ -309,7 +292,7 @@ final class StageOneLayerSurfaceStore {
     private var maskTexturesByLayerID: [LayerID: LayerTextureResource] = [:]
     private var metalContext: MetalDeviceContext?
     private var changes: [LayerResourceKey: LayerChangeJournal] = [:]
-    private var usesSparseStorage: Bool
+    private(set) var usesSparseStorage: Bool
     private var sparseScanner: SparseTileScanner?
     private var sparseScanCandidates: [LayerSurfaceID: Set<TileCoordinate>] = [:]
     private(set) var contentPixelFormat: MTLPixelFormat = .bgra8Unorm_srgb

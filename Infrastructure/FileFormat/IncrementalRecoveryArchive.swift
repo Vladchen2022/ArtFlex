@@ -1,6 +1,10 @@
 import Foundation
 import Metal
 
+/// A consumer can upload one verified layer a tile at a time. A nil tile
+/// is entirely zero, including for masks in a fully specified tile grid.
+typealias ProjectTileConsumer = (RecoveryResource, CanvasSize, (RecoveryTile) throws -> Data?) throws -> Void
+
 struct RecoveryTile: Codable, Sendable, Equatable {
     var region: PixelRegion
     var sha256: String
@@ -231,22 +235,30 @@ enum IncrementalRecoveryArchive {
         guard manifest.canvasSize == doc.canvasSize, manifest.documentID == doc.metadata.drawingStatsID,
               manifest.resources.allSatisfy({ $0.encoding == ($0.key.kind == .mask ? .grayscale8 : doc.colorStandard.pixelFormat.encoding) }),
               Set(manifest.resources.map(\.key)) == expected else { throw PersistenceError.invalidProject("增量恢复文档与像素不一致") }
-        let bytes = manifest.resources.reduce(0) { $0 + $1.tiles.reduce(0) { $0 + $1.byteCount } }
+        var bytes = 0
+        var largestTile = 0
+        for resource in manifest.resources {
+            for tile in resource.tiles {
+                bytes += tile.byteCount
+                largestTile = max(largestTile, tile.byteCount + tile.storedBytes)
+            }
+        }
         let (total, overflow) = bytes.addingReportingOverflow(metadata.totalUncompressedAssetBytes)
         guard !overflow, total <= limits.maximumTotalUncompressedBytes else { throw ProjectArchiveV2Error.totalAssetSizeTooLarge }
         return .init(workspace: metadata.workspace, savedSnapshotByteCounts: metadata.savedSnapshotByteCounts,
                      referenceArchiveBytes: metadata.referenceArchiveBytes,
                      estimatedReferenceResidentBytes: metadata.estimatedReferenceResidentBytes,
-                     totalUncompressedAssetBytes: total, storageFormat: .archiveV2)
+                     totalUncompressedAssetBytes: total, storageFormat: .archiveV2, largestTileBytes: largestTile)
     }
 
     static func read(at url: URL, limits: ProjectArchiveReadLimits, context: ProjectReadContext? = nil,
-                     consumeLayer: ((LayerHistorySnapshot, CanvasSize) throws -> Void)? = nil) throws -> ProjectArchivePayload {
+                     consumeLayer: ((LayerHistorySnapshot, CanvasSize) throws -> Void)? = nil,
+                     consumeTiles: ProjectTileConsumer? = nil) throws -> ProjectArchivePayload {
         try context?.check()
         let manifest = try manifest(at: url, limits: limits)
         _ = try inspect(at: url, manifest: manifest, limits: limits)
         var payload = try ProjectArchiveV2Reader(limits: limits, context: context).read(from: url.appendingPathComponent("metadata"))
-        payload.package.layerSnapshots = try assemble(manifest, context: context, consumeLayer: consumeLayer) {
+        payload.package.layerSnapshots = try assemble(manifest, context: context, consumeLayer: consumeLayer, consumeTiles: consumeTiles) {
             try readTile($0, at: url, limits: limits)
         }
         return payload
@@ -254,32 +266,38 @@ enum IncrementalRecoveryArchive {
 
     static func assemble(_ manifest: IncrementalRecoveryManifest, context: ProjectReadContext?,
                          consumeLayer: ((LayerHistorySnapshot, CanvasSize) throws -> Void)?,
+                         consumeTiles: ProjectTileConsumer? = nil,
                          pixelsForTile: (RecoveryTile) throws -> Data) throws -> [LayerHistorySnapshot] {
-        // Bound reuse to one decoded tile. Clear tiles need neither another
-        // decompression nor a copy into the already zero-initialized output.
-        var cached: (tile: RecoveryTile, pixels: Data, clear: Bool)?
+        // The materialized and streaming paths use exactly the same validated decoder.
+        var cached: (tile: RecoveryTile, pixels: Data?)?
+        func decode(_ tile: RecoveryTile) throws -> Data? {
+            try context?.check()
+            if let hit = cached, hit.tile.sha256 == tile.sha256 {
+                guard hit.tile.byteCount == tile.byteCount, hit.tile.storedBytes == tile.storedBytes else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                return hit.pixels
+            }
+            let bytes = try pixelsForTile(tile)
+            guard bytes.count == tile.byteCount else { throw CocoaError(.fileReadCorruptFile) }
+            let content = bytes == Data(count: tile.byteCount) ? nil : bytes
+            cached = (tile, content)
+            return content
+        }
         return try manifest.resources.enumerated().map { index, resource in
             try context?.check()
             context?.report(.layers, completed: index, total: manifest.resources.count)
             let bpp = resource.encoding.bytesPerPixel
             let rowBytes = manifest.canvasSize.width * bpp
+            if let consumeTiles {
+                try consumeTiles(resource, manifest.canvasSize, decode)
+                return LayerHistorySnapshot(layerID: resource.key.layerID, resourceKind: resource.key.kind,
+                    texture: .init(width: manifest.canvasSize.width, height: manifest.canvasSize.height,
+                                   bytesPerRow: rowBytes, pixelData: Data(), encoding: resource.encoding))
+            }
             var pixels = Data(count: rowBytes * manifest.canvasSize.height)
             for tile in resource.tiles {
-                try context?.check()
-                let bytes: Data
-                if let hit = cached, hit.tile.sha256 == tile.sha256 {
-                    guard hit.tile.byteCount == tile.byteCount, hit.tile.storedBytes == tile.storedBytes else {
-                        throw CocoaError(.fileReadCorruptFile)
-                    }
-                    if hit.clear { continue }
-                    bytes = hit.pixels
-                } else {
-                    bytes = try pixelsForTile(tile)
-                    guard bytes.count == tile.byteCount else { throw CocoaError(.fileReadCorruptFile) }
-                    let clear = bytes == Data(count: tile.byteCount)
-                    cached = (tile, bytes, clear)
-                    if clear { continue }
-                }
+                guard let bytes = try decode(tile) else { continue }
                 pixels.withUnsafeMutableBytes { target in
                     bytes.withUnsafeBytes { source in
                         for row in 0..<tile.region.height {

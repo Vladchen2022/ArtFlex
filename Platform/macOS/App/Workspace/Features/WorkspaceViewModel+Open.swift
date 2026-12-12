@@ -68,7 +68,7 @@ extension WorkspaceViewModel {
         let openedFromVersion = documentSession.version
         documentSession.open(from: url, isRecovery: isRecovery,
             policy: bootstrap.documentResourceBudgetPolicy, residentBytes: currentProcessInteractiveResidentByteCount(),
-            stager: ProjectOpenTextureStager(metal: bootstrap.metalContext, serializer: bootstrap.textureSerializer),
+            stager: projectTextureStager,
             recoverySourceRoot: recoverySourceRoot
         ) { [weak self] result in
             guard let self else { return }
@@ -121,10 +121,9 @@ extension WorkspaceViewModel {
         if !isRecovery {
             openedWorkspace.document.metadata.name = Self.projectDisplayName(for: sourceURL)
         }
-        let stagedLayerTextures = try result.preparedTextures?.textures ?? stageOpenedProjectTextures(
-            result.layerSnapshots,
-            canvasSize: openedWorkspace.document.canvasSize
-        )
+        let prepared = try result.preparedTextures ?? projectTextureStager.prepare(result, context: ProjectReadContext())
+        let layers = try prepared.makeStore(for: openedWorkspace.document, metal: bootstrap.metalContext,
+                                            sparse: bootstrap.layerSurfaceStore.usesSparseStorage)
 
         try requireCommittedBrush(reason: "project.replace")
         if isSimplePainting { restoreRegularPaintingTools() }
@@ -140,25 +139,7 @@ extension WorkspaceViewModel {
         bootstrap.workspaceStore.replaceState(openedWorkspace)
         _ = synchronizeTipImageLibraryFromWorkspace(persistIfChanged: false)
         Self.normalizeLegacySelectionIfNeeded(in: bootstrap.workspaceStore)
-        bootstrap.layerSurfaceStore.reset()
-        _ = bootstrap.layerSurfaceStore.surfaceRecords(
-            for: bootstrap.workspaceStore.state.document
-        )
-
-        for stagedLayer in stagedLayerTextures {
-            switch stagedLayer.resourceKind {
-            case .content:
-                guard let surfaceID = bootstrap.layerSurfaceStore.surfaceID(for: stagedLayer.layerID) else {
-                    throw PersistenceError.invalidProject(
-                        "无法恢复图层 \(stagedLayer.layerID.rawValue.uuidString)"
-                    )
-                }
-                bootstrap.layerSurfaceStore.swapTexture(for: surfaceID, with: stagedLayer.texture)
-                bootstrap.layerSurfaceStore.compactTexture(for: surfaceID)
-            case .mask:
-                bootstrap.layerSurfaceStore.setMaskTexture(stagedLayer.texture, for: stagedLayer.layerID)
-            }
-        }
+        bootstrap.layerSurfaceStore.adoptContents(of: layers)
         bootstrap.textureSerializer.purgeStagingTextures(
             exceeding: bootstrap.workspaceStore.state.document.canvasSize
         )
@@ -192,25 +173,9 @@ extension WorkspaceViewModel {
         refreshProcessResourceUsage()
     }
 
-    private func stageOpenedProjectTextures(
-        _ snapshots: [LayerHistorySnapshot],
-        canvasSize: CanvasSize
-    ) throws -> [(layerID: LayerID, resourceKind: LayerHistoryResourceKind, texture: MTLTexture)] {
-        try snapshots.map { layerSnapshot in
-            guard let texture = bootstrap.layerSurfaceStore.makeTexture(
-                width: canvasSize.width,
-                height: canvasSize.height,
-                pixelFormat: layerSnapshot.texture.encoding.metalPixelFormat,
-                metal: bootstrap.metalContext
-            ) else {
-                throw PersistenceError.invalidProject("无法为图层准备纹理")
-            }
-            try bootstrap.textureSerializer.restore(
-                snapshot: layerSnapshot.texture,
-                into: texture
-            )
-            return (layerSnapshot.layerID, layerSnapshot.resourceKind, texture)
-        }
+    private var projectTextureStager: ProjectOpenTextureStager {
+        .init(metal: bootstrap.metalContext, serializer: bootstrap.textureSerializer,
+              sparse: bootstrap.layerSurfaceStore.usesSparseStorage)
     }
 
     func projectReferenceImagePayloads() throws -> [ProjectReferenceImagePayload] {

@@ -4,6 +4,9 @@ import SQLite3
 /// The single-file transport for large projects. Connections are confined to one save/open worker.
 /// Only a private staging copy is ever opened for writing.
 final class ProjectTileDatabase {
+#if DEBUG
+    @TaskLocal static var testMaximumPages: Int?
+#endif
     private let database: OpaquePointer
     private static let applicationID = 0x41544658
     static func recognizes(_ url: URL) -> Bool {
@@ -40,12 +43,20 @@ final class ProjectTileDatabase {
         if writing {
             try execute("PRAGMA journal_mode=DELETE")
             try execute("PRAGMA synchronous=FULL")
+#if DEBUG
+            if let pages = Self.testMaximumPages {
+                try execute("PRAGMA max_page_count=\(max(1, pages))")
+            }
+#endif
         }
     }
 
     deinit { sqlite3_close(database) }
 
-    private func failure() -> Error { PersistenceError.invalidProject(String(cString: sqlite3_errmsg(database))) }
+    private func failure() -> Error {
+        if sqlite3_errcode(database) == SQLITE_FULL { return CocoaError(.fileWriteOutOfSpace) }
+        return PersistenceError.invalidProject(String(cString: sqlite3_errmsg(database)))
+    }
 
     func execute(_ sql: String) throws {
         guard sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK else { throw failure() }
@@ -72,7 +83,9 @@ final class ProjectTileDatabase {
     func read(_ name: String, maximum: Int) throws -> Data {
         try statement("SELECT bytes FROM assets WHERE name=?") { query in
             try bind(name, to: query)
-            guard sqlite3_step(query) == SQLITE_ROW else { throw ProjectArchiveV2Error.missingAsset(name) }
+            let result = sqlite3_step(query)
+            if result == SQLITE_DONE { throw ProjectArchiveV2Error.missingAsset(name) }
+            guard result == SQLITE_ROW else { throw failure() }
             let count = Int(sqlite3_column_bytes(query, 0))
             guard count > 0, count <= maximum, let bytes = sqlite3_column_blob(query, 0) else {
                 throw ProjectArchiveV2Error.assetTooLarge(path: name, byteCount: count)

@@ -222,3 +222,54 @@ final class SparseLayerTexture {
         blit.endEncoding()
     }
 }
+
+/// Archive tiles, CPU snapshots and native Metal tiles have different boundaries.
+/// Test stored bytes directly so that tiny half-floats survive compaction exactly.
+struct SparsePixelLayout {
+    private let tile: MTLSize
+    private let zeroRow: Data
+    private let encoding: CanvasPixelEncoding
+    private let denseThreshold: Int
+    private let tileBytes: Int
+    private(set) var occupied = Set<TileCoordinate>()
+
+    init?(size: CanvasSize, encoding: CanvasPixelEncoding, metal: MetalDeviceContext) {
+        guard encoding != .grayscale8, size.width * size.height >= 1024 * 1024,
+              SparseLayerTexture.isSupported(by: metal.device) else { return nil }
+        tile = metal.device.sparseTileSize(with: .type2D, pixelFormat: encoding.metalPixelFormat, sampleCount: 1)
+        guard tile.width > 0, tile.height > 0 else { return nil }
+        self.encoding = encoding
+        tileBytes = metal.device.sparseTileSizeInBytes
+        zeroRow = Data(count: tile.width * encoding.bytesPerPixel)
+        denseThreshold = size.width * size.height * encoding.bytesPerPixel * 3 / 4
+    }
+
+    var prefersSparse: Bool { max(1, occupied.count) * tileBytes < denseThreshold }
+
+    mutating func include(_ snapshot: LayerTextureSnapshot, x: Int = 0, y: Int = 0) throws {
+        guard snapshot.encoding == encoding, snapshot.hasValidPixelLayout, x >= 0, y >= 0 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        guard prefersSparse else { return }
+        let bpp = encoding.bytesPerPixel
+        snapshot.pixelData.withUnsafeBytes { pixels in
+            zeroRow.withUnsafeBytes { blank in
+                for ty in (y / tile.height)...((y + snapshot.height - 1) / tile.height) {
+                    let first = max(0, ty * tile.height - y)
+                    let end = min(snapshot.height, (ty + 1) * tile.height - y)
+                    for tx in (x / tile.width)...((x + snapshot.width - 1) / tile.width) {
+                        let left = max(0, tx * tile.width - x)
+                        let count = (min(snapshot.width, (tx + 1) * tile.width - x) - left) * bpp
+                        for row in first..<end {
+                            let offset = row * snapshot.bytesPerRow + left * bpp
+                            if memcmp(pixels.baseAddress! + offset, blank.baseAddress!, count) != 0 {
+                                occupied.insert(.init(x: tx, y: ty))
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -101,6 +101,8 @@ struct ProjectOpenInspection: Sendable, Equatable {
     var estimatedReferenceResidentBytes: Int
     var totalUncompressedAssetBytes: Int
     var storageFormat: ProjectStorageFormat
+    /// Peak decoded and stored bytes of an individual verified archive tile.
+    var largestTileBytes: Int? = nil
 }
 
 struct FrozenProjectLayerResource: @unchecked Sendable {
@@ -983,9 +985,18 @@ final class PersistenceController {
                     document.canvasSize.height), document.colorStandard.pixelFormat.encoding.bytesPerPixel)
                 let retainedLayers = stager == nil ? ApplicationResourceLedger.multiply(layerBytes, document.paintLayers.count * 2) : 0
                 let snapshotBytes = inspection.savedSnapshotByteCounts.reduce(0, ApplicationResourceLedger.add)
-                let largestRaster = max(layerBytes, inspection.savedSnapshotByteCounts.max() ?? 0)
+                // The staged tile reader holds one batch plus a decoder/cache
+                // and the next tile. The output texture is budgeted by the stager.
+                let rasterBytes: Int
+                if stager != nil, let peak = inspection.largestTileBytes {
+                    rasterBytes = ApplicationResourceLedger.add(ProjectOpenTextureStager.uploadBatchBytes,
+                        ApplicationResourceLedger.multiply(peak, 2))
+                } else {
+                    rasterBytes = layerBytes
+                }
+                let largestRaster = max(rasterBytes, inspection.savedSnapshotByteCounts.max() ?? 0)
                 let cpuPeak = [inspection.estimatedReferenceResidentBytes, document.editableSourceByteCounts.resident,
-                    layerBytes, largestRaster, snapshotBytes, retainedLayers]
+                    rasterBytes, largestRaster, snapshotBytes, retainedLayers]
                     .reduce(0, ApplicationResourceLedger.add)
                 reservation = try serializer.reserveWorkingMemory(bytes: cpuPeak)
             }, context: context, stager: stager)
@@ -1005,7 +1016,12 @@ final class PersistenceController {
         try readContext.check()
         readContext.report(.inspecting)
         let reader = ProjectArchiveV2Reader(limits: archiveReadLimits, context: readContext)
-        var prepared: [(layerID: LayerID, resourceKind: LayerHistoryResourceKind, texture: MTLTexture)] = []
+        var prepared: [PreparedProjectTextures.Layer] = []
+        let consumeTiles: ProjectTileConsumer? = stager.map { stager in
+            { resource, canvas, decode in
+                prepared.append(try stager.prepareTiles(resource, canvas: canvas, context: readContext, decode: decode))
+            }
+        }
         let consume: ((LayerHistorySnapshot, CanvasSize) throws -> Void)? = stager.map { stager in
             { snapshot, canvas in prepared.append(try stager.prepare(snapshot, canvas: canvas, context: readContext)) }
         }
@@ -1014,11 +1030,11 @@ final class PersistenceController {
         var tiledGeneration: UUID?
         if ProjectTileDatabase.recognizes(fileURL) {
             (payload, tiledGeneration) = try TiledProjectArchive.read(at: fileURL, limits: archiveReadLimits, context: readContext,
-                                                                    preflight: preflight, consumeLayer: consume)
+                                                                    preflight: preflight, consumeTiles: consumeTiles)
             storageFormat = .archiveV2
         } else if IncrementalRecoveryArchive.exists(at: fileURL) {
             try preflight(inspectProject(from: fileURL))
-            payload = try IncrementalRecoveryArchive.read(at: fileURL, limits: archiveReadLimits, context: readContext, consumeLayer: consume)
+            payload = try IncrementalRecoveryArchive.read(at: fileURL, limits: archiveReadLimits, context: readContext, consumeTiles: consumeTiles)
             storageFormat = .archiveV2
         } else if Self.shouldUseV2Archive(for: fileURL) {
             payload = try withV2PackageDirectory(for: fileURL, context: readContext) { packageURL in

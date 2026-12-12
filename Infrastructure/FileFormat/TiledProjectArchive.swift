@@ -83,7 +83,7 @@ enum TiledProjectArchive {
 
     static func read(at url: URL, limits: ProjectArchiveReadLimits, context: ProjectReadContext,
                      preflight: (ProjectOpenInspection) throws -> Void,
-                     consumeLayer: ((LayerHistorySnapshot, CanvasSize) throws -> Void)?) throws -> (ProjectArchivePayload, UUID) {
+                     consumeTiles: ProjectTileConsumer?) throws -> (ProjectArchivePayload, UUID) {
         let database = try ProjectTileDatabase(url, writing: false)
         let (header, manifest) = try index(database, limits: limits)
         var payload = try withMetadata(database: database, header: header, limits: limits, context: context) { directory in
@@ -92,7 +92,7 @@ enum TiledProjectArchive {
             try preflight(IncrementalRecoveryArchive.inspect(metadata: reader.inspect(from: directory), manifest: manifest, limits: limits))
             return try reader.read(from: directory)
         }
-        payload.package.layerSnapshots = try IncrementalRecoveryArchive.assemble(manifest, context: context, consumeLayer: consumeLayer) { tile in
+        payload.package.layerSnapshots = try IncrementalRecoveryArchive.assemble(manifest, context: context, consumeLayer: nil, consumeTiles: consumeTiles) { tile in
             try IncrementalRecoveryArchive.decode(tile, stored: database.read(tile.sha256, maximum: tile.storedBytes))
         }
         return (payload, header.generation)

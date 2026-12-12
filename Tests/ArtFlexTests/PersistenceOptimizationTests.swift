@@ -181,6 +181,114 @@ struct PersistenceOptimizationTests {
         }
     }
 
+    @Test func streamedProjectAndRecoveryKeepSparseEdgesDenseBatchesAndBlackMasks() throws {
+        for format in [ArtPixelFormat.rgba8, .rgba16Float] {
+            let size = CanvasSize(width: 2051, height: 2049)
+            let f = try fixture(format: format, size: size)
+            defer { try? FileManager.default.removeItem(at: f.root) }
+            let doc = f.workspace.state.document
+            let dense = doc.layers[0].id
+            let sparse = doc.layers[1].id
+            let bpp = format.encoding.bytesPerPixel
+            let denseID = try #require(f.surfaces.surfaceID(for: dense))
+            let sparseID = try #require(f.surfaces.surfaceID(for: sparse))
+            let layer = try #require(f.surfaces.texture(for: denseID))
+            let mask = try #require(f.surfaces.maskTexture(for: dense))
+            let full = LayerTextureSnapshot(width: size.width, height: size.height, bytesPerRow: size.width * bpp,
+                pixelData: Data(repeating: 0x33, count: size.width * size.height * bpp), encoding: format.encoding)
+            try f.serializer.restore(snapshot: full, into: layer)
+            let black = LayerTextureSnapshot(width: 512, height: 512, bytesPerRow: 512,
+                pixelData: Data(count: 512 * 512), encoding: .grayscale8)
+            try f.serializer.restore(snapshot: black, into: mask, destinationX: 512, destinationY: 512)
+            let corner = try #require(f.surfaces.texture(for: sparseID))
+            let dot = LayerTextureSnapshot(width: 1, height: 1, bytesPerRow: bpp,
+                pixelData: Data(repeating: 0x31, count: bpp), encoding: format.encoding)
+            try f.serializer.restore(snapshot: dot, into: corner, destinationX: size.width - 1, destinationY: size.height - 1)
+
+            let url = f.root.appendingPathComponent("tiles.artflex")
+            let capture = try f.controller.enqueueProjectCapture(formalDestination: url).waitUntilReady()
+            _ = try f.controller.writeTiledCapture(capture, to: url, recordsVersionBackup: false)
+            let staging = try f.controller.makeRecoveryStagingURL()
+            try f.controller.writeIncrementalRecovery(f.controller.freezeIncrementalRecovery(), to: staging)
+            try f.controller.installRecoveryProject(from: staging)
+            let expected = try f.controller.captureProjectPayload().package.layerSnapshots
+            for file in [url, f.controller.recoveryProjectURL] {
+                let opened = try f.controller.openProject(from: file,
+                    stager: .init(metal: f.metal, serializer: f.serializer))
+                let prepared = try #require(opened.preparedTextures)
+                #expect(opened.layerSnapshots.allSatisfy { $0.texture.pixelData.isEmpty })
+                let installed = try prepared.makeStore(for: doc, metal: f.metal, sparse: true)
+                for source in expected {
+                    let key = LayerResourceKey(layerID: source.layerID, kind: source.resourceKind)
+                    let read = try installed.freezeRead(for: key)
+                    let bytesMatch = try f.serializer.snapshot(texture: read.texture) == source.texture
+                    #expect(bytesMatch)
+                    if key.layerID == sparse && SparseLayerTexture.isSupported(by: f.metal.device) {
+                        #expect(read.mappedRegions != nil)
+                        #expect(read.allocatedBytes < source.texture.pixelData.count / 4)
+                    }
+                }
+                let incomplete = PreparedProjectTextures(textures: Array(prepared.textures.dropLast()))
+                #expect(throws: (any Error).self) { try incomplete.makeStore(for: doc, metal: f.metal, sparse: true) }
+            }
+        }
+    }
+
+    @Test func scatteredHalfFloatDotsKeepSparseResidencyAcrossUploadBatches() throws {
+        let size = CanvasSize(width: 3072, height: 2048)
+        let f = try fixture(format: .rgba16Float, size: size)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let doc = f.workspace.state.document
+        let id = doc.activeLayerID
+        let surface = try #require(f.surfaces.surfaceID(for: id))
+        let texture = try #require(f.surfaces.texture(for: surface))
+        let dot = LayerTextureSnapshot(width: 1, height: 1, bytesPerRow: 8,
+            pixelData: Data([1, 0, 0, 0, 0, 0, 0, 60]), encoding: .premultipliedRGBA16FloatLinear)
+        for i in 0..<6 {
+            try f.serializer.restore(snapshot: dot, into: texture, destinationX: i * 512 + 447, destinationY: 2047)
+        }
+        let url = f.root.appendingPathComponent("dots.artflex")
+        do {
+            let capture = try f.controller.enqueueProjectCapture(formalDestination: url).waitUntilReady()
+            _ = try f.controller.writeTiledCapture(capture, to: url, recordsVersionBackup: false)
+        }
+        let opened = try f.controller.openProject(from: url, stager: .init(metal: f.metal, serializer: f.serializer))
+        let prepared = try #require(opened.preparedTextures)
+        let layer = try #require(prepared.textures.first { $0.key == .init(layerID: id, kind: .content) })
+        let denseBytes = size.width * size.height * 8
+        #expect(f.metal.workingResourceBudget.reservedBytes < denseBytes)
+        if SparseLayerTexture.isSupported(by: f.metal.device) {
+            #expect(layer.pixels.allocatedBytes < denseBytes / 4)
+        }
+        let match = try f.serializer.snapshot(texture: layer.texture) == f.serializer.snapshot(texture: texture)
+        #expect(match)
+    }
+
+    @Test func streamedReadRejectsCancellationAndBadDataBeforeAdoption() throws {
+        let f = try fixture(size: .init(width: 2048, height: 2048))
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let url = f.root.appendingPathComponent("bad.artflex")
+        do {
+            let capture = try f.controller.enqueueProjectCapture(formalDestination: url).waitUntilReady()
+            _ = try f.controller.writeTiledCapture(capture, to: url, recordsVersionBackup: false)
+        }
+        #expect(f.metal.workingResourceBudget.reservedBytes == 0)
+        let stager = ProjectOpenTextureStager(metal: f.metal, serializer: f.serializer)
+        let cancel = WorkCancellation()
+        let context = ProjectReadContext(cancellation: cancel) { progress in
+            if progress.phase == .layers { cancel.cancel() }
+        }
+        #expect(throws: CancellationError.self) {
+            try f.controller.openProject(from: url, context: context, stager: stager)
+        }
+        do {
+            let database = try ProjectTileDatabase(url, writing: true)
+            try database.execute("UPDATE assets SET bytes=zeroblob(length(bytes)) WHERE length(name)=64")
+        }
+        #expect(throws: (any Error).self) { try f.controller.openProject(from: url, stager: stager) }
+        #expect(f.metal.workingResourceBudget.reservedBytes == 0)
+    }
+
     @Test func tiledSaveReadsOnlyDirtyEdgeAndMaskTilesAndCanResumeAfterReopen() throws {
         let size = CanvasSize(width: 2051, height: 2048)
         for format in [ArtPixelFormat.rgba8, .rgba16Float] {
@@ -239,6 +347,53 @@ struct PersistenceOptimizationTests {
             #expect(try f.controller.openProject(from: url).layerSnapshots == f.controller.captureProjectPayload().package.layerSnapshots)
         }
     }
+
+#if DEBUG
+    @Test func outOfSpaceDuringTileWritePreservesFileAndAllowsRetry() throws {
+        let f = try fixture(size: .init(width: 2048, height: 2048))
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let url = f.root.appendingPathComponent("retry.artflex")
+        func capture() throws -> FrozenProjectCapture {
+            try f.controller.enqueueProjectCapture(formalDestination: url).waitUntilReady()
+        }
+        _ = try f.controller.writeTiledCapture(capture(), to: url, recordsVersionBackup: false)
+        let before = try Data(contentsOf: url)
+        let id = f.workspace.state.document.activeLayerID
+        let surface = try #require(f.surfaces.surfaceID(for: id))
+        let area = PixelRegion(originX: 0, originY: 0, width: 256, height: 256)
+        let texture = try #require(f.surfaces.writableTexture(for: surface, region: area))
+        // A deterministic noisy tile needs extra database pages even when the
+        // existing project can be cloned. Limit only this save's staging file.
+        var seed: UInt64 = 91827
+        let bytes = Data((0..<(256 * 256 * 4)).map { _ -> UInt8 in
+            seed = seed &* 6364136223846793005 &+ 1
+            return UInt8(seed >> 56)
+        })
+        let patch = LayerTextureSnapshot(width: 256, height: 256, bytesPerRow: 1024, pixelData: bytes,
+                                         encoding: .premultipliedBGRA8SRGB)
+        try f.serializer.restore(snapshot: patch, into: texture)
+        let pending = try capture()
+        let names = try FileManager.default.contentsOfDirectory(atPath: f.root.path).sorted()
+        do {
+            _ = try ProjectTileDatabase.$testMaximumPages.withValue(1) {
+                try f.controller.writeTiledCapture(pending, to: url, recordsVersionBackup: false)
+            }
+            Issue.record("Expected SQLITE_FULL from the staging database")
+        } catch {
+            #expect((error as? CocoaError)?.code == .fileWriteOutOfSpace)
+        }
+        let unchanged = try Data(contentsOf: url) == before
+        #expect(unchanged)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: f.root.path).sorted() == names)
+        let old = try f.controller.openProject(from: url)
+        let layer = try #require(old.layerSnapshots.first { $0.layerID == id && $0.resourceKind == .content })
+        #expect(layer.texture.pixelData.prefix(1024).allSatisfy { $0 == 0 })
+        _ = try f.controller.writeTiledCapture(pending, to: url, recordsVersionBackup: false)
+        let saved = try f.controller.openProject(from: url)
+        let matches = try saved.layerSnapshots == f.controller.captureProjectPayload().package.layerSnapshots
+        #expect(matches)
+    }
+#endif
 
     @Test func tiledWriteHonorsRevisionCancellationAndRetainsLastGoodFile() throws {
         let f = try fixture(size: .init(width: 2048, height: 2048))
