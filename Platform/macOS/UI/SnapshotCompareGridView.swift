@@ -6,7 +6,7 @@ struct SnapshotCompareGridView: View {
     @ObservedObject var session: SnapshotCompareSessionState
     @State private var draggedSnapshotID: UUID?
 
-    private let maxSnapshotSlots = 6
+    private let maxSnapshotSlots = WorkspaceSnapshots.limit
     private let gridSpacing: CGFloat = 14
     private let outerPadding: CGFloat = 18
     private let controlsBarHeight: CGFloat = 54
@@ -74,6 +74,7 @@ struct SnapshotCompareGridView: View {
                 hostViewModel.cancelSnapshotCompare()
             }
             .buttonStyle(.bordered)
+            .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

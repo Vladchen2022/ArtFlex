@@ -117,6 +117,15 @@ struct MainWindowView: View {
     }
 }
 
+@MainActor
+enum WorkspaceInspectorLayout {
+    static func docks(width: CGFloat, simple: Bool) -> Bool {
+        let inspector = simple ? SimplePaintingInspector.width : RightInspectorView.standardWidth
+        let canvas: CGFloat = simple ? 360 : 900
+        return width >= ToolSidebarView.standardWidth + inspector + canvas
+    }
+}
+
 private struct SnapshotCompareWorkspaceShell: View {
     @ObservedObject var hostViewModel: WorkspaceViewModel
     @ObservedObject var session: SnapshotCompareSessionState
@@ -125,6 +134,12 @@ private struct SnapshotCompareWorkspaceShell: View {
     var body: some View {
         let chromeHidden = hostViewModel.isWorkspaceChromeHidden
 
+        GeometryReader { proxy in
+            content(chromeHidden: chromeHidden, width: proxy.size.width)
+        }
+    }
+
+    private func content(chromeHidden: Bool, width: CGFloat) -> some View {
         VStack(spacing: 0) {
             if !chromeHidden {
                 MainToolbarView(
@@ -154,7 +169,9 @@ private struct SnapshotCompareWorkspaceShell: View {
                 .clipped()
                 .contentShape(Rectangle())
 
-                if !chromeHidden {
+                // The inspector is read-only during comparison. A compact
+                // window must keep the grid and its exit controls reachable.
+                if !chromeHidden && WorkspaceInspectorLayout.docks(width: width, simple: false) {
                     RightInspectorView(viewModel: hostViewModel)
                         .frame(maxHeight: .infinity, alignment: .top)
                         .overlay(alignment: .leading) {
@@ -174,8 +191,6 @@ private struct SnapshotCompareWorkspaceShell: View {
 }
 
 private struct StandardWorkspaceShell: View {
-    private static let minimumCanvasWidthWithDockedInspector: CGFloat = 900
-
     @ObservedObject var viewModel: WorkspaceViewModel
     let openSettings: () -> Void
     let onCanvasReady: () -> Void
@@ -186,10 +201,9 @@ private struct StandardWorkspaceShell: View {
 
         GeometryReader { proxy in
             let inspectorWidth = viewModel.isSimplePainting ? SimplePaintingInspector.width : RightInspectorView.standardWidth
-            let dockedInspectorThreshold = ToolSidebarView.standardWidth
-                + inspectorWidth
-                + (viewModel.isSimplePainting ? 360 : Self.minimumCanvasWidthWithDockedInspector)
-            let showsInspector = !chromeHidden && proxy.size.width >= dockedInspectorThreshold
+            let showsInspector = !chromeHidden && WorkspaceInspectorLayout.docks(
+                width: proxy.size.width, simple: viewModel.isSimplePainting
+            )
             VStack(spacing: 0) {
                 if !chromeHidden {
                     MainToolbarView(

@@ -3,6 +3,14 @@ import Testing
 @testable import ArtFlex
 
 struct WorkspaceModuleTests {
+    @MainActor @Test func narrowSnapshotWindowLeavesRoomForTheGridAndCancelButton() {
+        let threshold = ToolSidebarView.standardWidth + RightInspectorView.standardWidth + 900
+        #expect(!WorkspaceInspectorLayout.docks(width: 960, simple: false))
+        #expect(!WorkspaceInspectorLayout.docks(width: threshold - 1, simple: false))
+        #expect(WorkspaceInspectorLayout.docks(width: threshold, simple: false))
+        #expect(WorkspaceInspectorLayout.docks(width: 960, simple: true))
+    }
+
     @Test func clearingCustomMaskIsAnUndoableEditEvenThoughTheDraftMaskIsNil() {
         let original = BrushTipDraftSnapshot(maskData: Data([255]), sourceSemantic: .customMask,
                                               assetID: nil, sourceInfo: nil)
