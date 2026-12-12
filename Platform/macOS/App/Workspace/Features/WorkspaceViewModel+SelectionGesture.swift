@@ -3,21 +3,6 @@ import os
 @preconcurrency import Metal
 
 extension WorkspaceViewModel {
-    var activeLassoBounds: CanvasRect? {
-        get { editingSessions.activeLassoBounds }
-        set { editingSessions.activeLassoBounds = newValue }
-    }
-
-    var activeLassoPreviewPoints: [CanvasPoint] {
-        get { editingSessions.activeLassoPreviewPoints }
-        set { editingSessions.activeLassoPreviewPoints = newValue }
-    }
-
-    var activeLassoRawPoints: [CanvasPoint] {
-        get { editingSessions.activeLassoRawPoints }
-        set { editingSessions.activeLassoRawPoints = newValue }
-    }
-
     var polygonSelectionState: PolygonSelectionInteractionState {
         get { editingSessions.polygonSelectionState }
         set { editingSessions.polygonSelectionState = newValue }
@@ -32,23 +17,12 @@ extension WorkspaceViewModel {
             selectionTraceLogger.debug("\(message, privacy: .public)")
             appendSelectionTrace(message)
         }
-        if kind == .lasso {
-            activeLassoRawPoints = [start]
-            activeLassoPreviewPoints = [start]
-            activeLassoBounds = CanvasRect(origin: start, size: .init(x: 0, y: 0))
-            lassoSamplingDebugPoints = [start]
-            lastLassoOverlayRefreshUptime = 0
-            samePathCommittedDebugShape = nil
-            samePathPreviewDebugShape = nil
-        } else {
-            activeLassoRawPoints = []
-            activeLassoPreviewPoints = []
-            activeLassoBounds = nil
-            lassoSamplingDebugPoints = []
-            lastLassoOverlayRefreshUptime = 0
-            samePathCommittedDebugShape = nil
-            samePathPreviewDebugShape = nil
-        }
+        editingSessions.lasso = LassoSamples()
+        if kind == .lasso { editingSessions.lasso.begin(at: start) }
+        lassoSamplingDebugPoints = kind == .lasso ? [start] : []
+        lastLassoOverlayRefreshUptime = 0
+        samePathCommittedDebugShape = nil
+        samePathPreviewDebugShape = nil
         bootstrap.workspaceStore.updateSelection { selection in
             selection.anchorPoint = start
             selection.activeKind = kind
@@ -237,30 +211,15 @@ extension WorkspaceViewModel {
         var nextPreviewShape: SelectionShape?
         bootstrap.workspaceStore.updateSelection { selection in
             if currentKind == .lasso {
-                if activeLassoRawPoints.isEmpty {
-                    activeLassoRawPoints = [currentStart]
-                    activeLassoPreviewPoints = [currentStart]
-                    activeLassoBounds = CanvasRect(origin: currentStart, size: .init(x: 0, y: 0))
-                }
-                if activeLassoRawPoints.last != point {
-                    activeLassoRawPoints.append(point)
-                    activeLassoBounds = SelectionGestureGeometry.expandedBounds(activeLassoBounds, including: point)
-                    appendActiveLassoPreviewPointIfNeeded(point)
-                }
-                // lassoSamplingDebugPoints 只在 debug overlay 开启时才需要每帧更新
-                // 否则每帧把整个点数组赋给 @Published 属性会触发额外重绘
-                // showsSelectionDebugOverlay は CanvasContainerView のデバッグフラグ
-                // 通常は false なのでここでは更新しない（毎フレームの @Published 通知を避ける）
-                if false {
-                    lassoSamplingDebugPoints = activeLassoRawPoints
-                }
+                editingSessions.lasso.append(CollectionOfOne(point), start: currentStart,
+                    displayScale: currentCanvasViewportTransform?.actualDisplayScale ?? 1)
                 #if DEBUG
                 if RuntimeDiagnostics.selectionTraceLoggingEnabled,
-                   activeLassoRawPoints.count == 2 || activeLassoRawPoints.count % 24 == 0 {
-                    let firstPoint = activeLassoRawPoints.first ?? point
-                    let lastPoint = activeLassoRawPoints.last ?? point
-                    let bounds = activeLassoBounds ?? CanvasRect.bounding(points: activeLassoRawPoints)
-                    let message = "[updateSelection] rawPointCount=\(self.activeLassoRawPoints.count) firstRaw=(\(firstPoint.x),\(firstPoint.y)) lastRaw=(\(lastPoint.x),\(lastPoint.y)) current=(\(point.x),\(point.y)) boundsOrigin=(\(bounds.origin.x),\(bounds.origin.y)) boundsSize=(\(bounds.size.x),\(bounds.size.y))"
+                   editingSessions.lasso.raw.count == 2 || editingSessions.lasso.raw.count % 24 == 0 {
+                    let firstPoint = editingSessions.lasso.raw.first ?? point
+                    let lastPoint = editingSessions.lasso.raw.last ?? point
+                    let bounds = editingSessions.lasso.bounds ?? CanvasRect.bounding(points: editingSessions.lasso.raw)
+                    let message = "[updateSelection] rawPointCount=\(self.editingSessions.lasso.raw.count) firstRaw=(\(firstPoint.x),\(firstPoint.y)) lastRaw=(\(lastPoint.x),\(lastPoint.y)) current=(\(point.x),\(point.y)) boundsOrigin=(\(bounds.origin.x),\(bounds.origin.y)) boundsSize=(\(bounds.size.x),\(bounds.size.y))"
                     selectionTraceLogger.debug("\(message, privacy: .public)")
                     appendSelectionTrace(message)
                 }
@@ -271,11 +230,11 @@ extension WorkspaceViewModel {
                 start: currentStart,
                 currentPoint: point,
                 existingPoints: currentKind == .lasso
-                    ? activeLassoPreviewPath(endingAt: point)
+                    ? editingSessions.lasso.preview(endingAt: point)
                     : selection.inProgressShape?.pathPoints,
                 modifiers: .init(flags: modifiers),
                 combineMode: selection.activeCombineMode,
-                precomputedBounds: currentKind == .lasso ? activeLassoBounds : nil
+                precomputedBounds: currentKind == .lasso ? editingSessions.lasso.bounds : nil
             )
             selection.inProgressShape = previewShape
             nextPreviewShape = previewShape
@@ -311,27 +270,19 @@ extension WorkspaceViewModel {
 
         ideationBranchActivityHandler?()
         let currentStart = storeSelection.anchorPoint ?? points[0]
-        if activeLassoRawPoints.isEmpty {
-            activeLassoRawPoints = [currentStart]
-            activeLassoPreviewPoints = [currentStart]
-            activeLassoBounds = CanvasRect(origin: currentStart, size: .init(x: 0, y: 0))
-        }
-        for point in points where activeLassoRawPoints.last != point {
-            activeLassoRawPoints.append(point)
-            activeLassoBounds = SelectionGestureGeometry.expandedBounds(activeLassoBounds, including: point)
-            appendActiveLassoPreviewPointIfNeeded(point)
-        }
-        guard let currentPoint = activeLassoRawPoints.last else { return }
+        editingSessions.lasso.append(points, start: currentStart,
+            displayScale: currentCanvasViewportTransform?.actualDisplayScale ?? 1)
+        guard let currentPoint = editingSessions.lasso.raw.last else { return }
         var nextPreviewShape: SelectionShape?
         bootstrap.workspaceStore.updateSelection { selection in
             let previewShape = SelectionGestureGeometry.selectionPreviewShape(
                 kind: .lasso,
                 start: currentStart,
                 currentPoint: currentPoint,
-                existingPoints: activeLassoPreviewPath(endingAt: currentPoint),
+                existingPoints: editingSessions.lasso.preview(endingAt: currentPoint),
                 modifiers: .init(flags: modifiers),
                 combineMode: selection.activeCombineMode,
-                precomputedBounds: activeLassoBounds
+                precomputedBounds: editingSessions.lasso.bounds
             )
             selection.inProgressShape = previewShape
             nextPreviewShape = previewShape
@@ -345,33 +296,10 @@ extension WorkspaceViewModel {
         }
     }
 
-    private func appendActiveLassoPreviewPointIfNeeded(_ point: CanvasPoint) {
-        let displayScale = currentCanvasViewportTransform?.actualDisplayScale ?? 1
-        // The authoritative path retains every sample. Four display pixels are
-        // sufficient for the live outline and keep redraw cost bounded.
-        let minimumCanvasDistance = max(4 / max(displayScale, 0.000_001), 1)
-        guard let lastPoint = activeLassoPreviewPoints.last else {
-            activeLassoPreviewPoints = [point]
-            return
-        }
-        if SelectionGestureGeometry.distanceBetween(lastPoint, point) >= minimumCanvasDistance {
-            activeLassoPreviewPoints.append(point)
-        }
-    }
-
     private func refreshLiveLassoOverlayIfNeeded() {
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastLassoOverlayRefreshUptime >= (1.0 / 60.0) else { return }
         lastLassoOverlayRefreshUptime = now
         refreshSelectionOverlayOnly()
-    }
-
-    private func activeLassoPreviewPath(endingAt point: CanvasPoint) -> [CanvasPoint] {
-        guard activeLassoPreviewPoints.last != point else {
-            return activeLassoPreviewPoints
-        }
-        var previewPoints = activeLassoPreviewPoints
-        previewPoints.append(point)
-        return previewPoints
     }
 }

@@ -5,6 +5,11 @@ import AppKit
 
 // Narrow document transaction boundary; content models, capture, rendering and editor UI are separate.
 extension WorkspaceViewModel {
+    var editableLayerDraft: EditableLayerDraft? {
+        get { editingSessions.editableLayerDraft }
+        set { editingSessions.editableLayerDraft = newValue }
+    }
+
     private(set) var isPreparingDocumentEdit: Bool {
         get { editingSessions.isPreparingDocumentEdit }
         set { editingSessions.isPreparingDocumentEdit = newValue }

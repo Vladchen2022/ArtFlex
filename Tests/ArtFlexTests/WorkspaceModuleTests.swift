@@ -44,6 +44,21 @@ struct WorkspaceModuleTests {
         #expect(Geometry.selectionCombineMode(for: .lasso, preferred: .add, modifiers: .init(shift: true, option: true)) == .intersect)
     }
 
+    @Test func batchedLassoRetainsExtremaAndMatchesSingleSamples() {
+        let start = CanvasPoint(x: 0, y: 0)
+        let inputs = [start, .init(x: 1, y: -2), .init(x: 6, y: 1), .init(x: 6, y: 1), .init(x: 7, y: 2)]
+        var single = LassoSamples()
+        var batch = LassoSamples()
+        for point in inputs { single.append(CollectionOfOne(point), start: start, displayScale: 1) }
+        batch.append(inputs, start: start, displayScale: 1)
+        #expect(batch.raw == single.raw && batch.raw.count == 4)
+        #expect(batch.bounds == CanvasRect.bounding(points: inputs))
+        #expect(batch.preview(endingAt: inputs[4]) == [start, inputs[2], inputs[4]])
+        #expect(single.preview(endingAt: inputs[4]) == batch.preview(endingAt: inputs[4]))
+        batch.begin(at: inputs[2])
+        #expect(batch.raw == [inputs[2]] && batch.bounds?.minY == 1)
+    }
+
     @Test func invalidSnapshotDoesNotReadPastPixelStorage() {
         for width in [0, 1, Int.max] {
             let invalid = LayerTextureSnapshot(width: width, height: 1, bytesPerRow: 4, pixelData: Data([0]))

@@ -3,6 +3,16 @@ import ArtFlexLifecycle
 import AppKit
 
 extension WorkspaceViewModel {
+    func documentScopedFileSelection<Value>(
+        _ action: @escaping (WorkspaceViewModel, Value?) -> Void
+    ) -> (Value?) -> Void {
+        let generation = documentRenderGeneration
+        return { [weak self] value in
+            guard let self, self.documentRenderGeneration == generation else { return }
+            action(self, value)
+        }
+    }
+
     var metalContext: MetalDeviceContext {
         bootstrap.metalContext
     }
@@ -42,9 +52,7 @@ extension WorkspaceViewModel {
         rasterJobs.cancel()
         pendingCombineMode = nil
         pendingCombineBaseShape = nil
-        activeLassoRawPoints = []
-        activeLassoPreviewPoints = []
-        activeLassoBounds = nil
+        editingSessions.lasso = LassoSamples()
         lassoSamplingDebugPoints = []
         samePathPreviewDebugShape = nil
         samePathCommittedDebugShape = nil

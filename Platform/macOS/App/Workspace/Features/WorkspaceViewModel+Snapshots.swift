@@ -2,6 +2,14 @@ import AppKit
 @preconcurrency import Metal
 
 extension WorkspaceViewModel {
+    var savedSnapshotCount: Int {
+        savedSnapshots.count
+    }
+
+    var isSnapshotCompareActive: Bool {
+        snapshotCompareSession != nil
+    }
+
     var isSavingSnapshot: Bool { snapshots.capture == .save }
     var isPreparingSnapshotCompare: Bool { snapshots.capture == .compare }
     var snapshotCompareSession: SnapshotCompareSessionState? { snapshots.comparison }

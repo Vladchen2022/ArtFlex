@@ -187,16 +187,6 @@ extension WorkspaceViewModel {
         }
     }
 
-    func documentScopedFileSelection<Value>(
-        _ action: @escaping (WorkspaceViewModel, Value?) -> Void
-    ) -> (Value?) -> Void {
-        let generation = documentRenderGeneration
-        return { [weak self] value in
-            guard let self, self.documentRenderGeneration == generation else { return }
-            action(self, value)
-        }
-    }
-
     func selectBrushTipImageURLFromDisk(completion: @escaping (URL?) -> Void) {
         bootstrap.filePanelService.presentImageOpenPanel(completion: documentScopedFileSelection { _, url in
             completion(url)

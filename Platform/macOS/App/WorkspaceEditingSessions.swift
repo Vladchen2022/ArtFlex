@@ -63,9 +63,7 @@ final class WorkspaceEditingSessions {
     var curveAdjustmentPreviewRenderInFlight: Bool = false
     var curveAdjustmentPreviewRenderNeedsResubmit: Bool = false
     var curveAdjustmentPreviewToken: UInt64 = 0
-    var activeLassoRawPoints: [CanvasPoint] = []
-    var activeLassoPreviewPoints: [CanvasPoint] = []
-    var activeLassoBounds: CanvasRect?
+    var lasso = LassoSamples()
 
     init() { gradient.onStateChange = { [weak self] in self?.onStateChange?() } }
 
@@ -97,7 +95,7 @@ final class WorkspaceEditingSessions {
         if patternPlacementPhase.draft != nil { value.insert(.pattern) }
         if gradient.linear.phase != .idle || gradient.sector.phase != .idle { value.insert(.gradient) }
         if canvasCropState.bounds != nil { value.insert(.crop) }
-        if textureFillGestureState != nil || !activeLassoRawPoints.isEmpty || polygonSelectionState.phase == .building { value.insert(.gesture) }
+        if textureFillGestureState != nil || !lasso.raw.isEmpty || polygonSelectionState.phase == .building { value.insert(.gesture) }
         if colorAdjustmentSession != nil || curveAdjustmentSession != nil { value.insert(.adjustment) }
         if straightLineState.phase == .pending { value.insert(.pendingLine) }
         return value
@@ -128,6 +126,7 @@ final class WorkspaceEditingSessions {
         bucketFillTask = nil; bucketFillCancellation = nil; isBucketFillInProgress = false
         patternPlacementPhase = .idle; isApplyingPatternPlacementCommit = false
         canvasCropState.cancel(); straightLineState = .init(); polygonSelectionState = .init()
-        textureFillGestureState = nil; activeLassoRawPoints = []; activeLassoPreviewPoints = []; activeLassoBounds = nil
+        textureFillGestureState = nil
+        lasso = LassoSamples()
     }
 }

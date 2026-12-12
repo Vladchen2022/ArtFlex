@@ -158,8 +158,7 @@ extension WorkspaceViewModel {
         isGeneratorRegionSelectionArmed = false
         isGeneratorStrokeModeEnabled = false
         generatorStrokeSession = .init()
-        activeLassoRawPoints = []
-        activeLassoPreviewPoints = []
+        editingSessions.lasso = LassoSamples()
         lassoSamplingDebugPoints = []
         samePathCommittedDebugShape = nil
         samePathPreviewDebugShape = nil

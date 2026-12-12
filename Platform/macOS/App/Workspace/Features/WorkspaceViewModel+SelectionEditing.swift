@@ -80,8 +80,7 @@ extension WorkspaceViewModel {
             ) else { return }
         }
         rasterJobs.cancel()
-        activeLassoRawPoints = []
-        activeLassoPreviewPoints = []
+        editingSessions.lasso = LassoSamples()
         lassoSamplingDebugPoints = []
         samePathPreviewDebugShape = nil
         samePathCommittedDebugShape = nil

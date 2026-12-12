@@ -20,10 +20,10 @@ extension WorkspaceViewModel {
             return
         }
         if currentKind == .lasso {
-            let lastRaw = activeLassoRawPoints.last ?? end
-            let firstRaw = activeLassoRawPoints.first ?? end
-            let rawBounds = activeLassoBounds ?? CanvasRect.bounding(points: activeLassoRawPoints)
-            let message = "[commitSelection:begin] kind=lasso end=(\(end.x),\(end.y)) rawPointCount=\(self.activeLassoRawPoints.count) firstRaw=(\(firstRaw.x),\(firstRaw.y)) lastRaw=(\(lastRaw.x),\(lastRaw.y)) rawBoundsOrigin=(\(rawBounds.origin.x),\(rawBounds.origin.y)) rawBoundsSize=(\(rawBounds.size.x),\(rawBounds.size.y))"
+            let lastRaw = editingSessions.lasso.raw.last ?? end
+            let firstRaw = editingSessions.lasso.raw.first ?? end
+            let rawBounds = editingSessions.lasso.bounds ?? CanvasRect.bounding(points: editingSessions.lasso.raw)
+            let message = "[commitSelection:begin] kind=lasso end=(\(end.x),\(end.y)) rawPointCount=\(self.editingSessions.lasso.raw.count) firstRaw=(\(firstRaw.x),\(firstRaw.y)) lastRaw=(\(lastRaw.x),\(lastRaw.y)) rawBoundsOrigin=(\(rawBounds.origin.x),\(rawBounds.origin.y)) rawBoundsSize=(\(rawBounds.size.x),\(rawBounds.size.y))"
             selectionTraceLogger.debug("\(message, privacy: .public)")
             appendSelectionTrace(message)
         }
@@ -50,9 +50,7 @@ extension WorkspaceViewModel {
             }
             samePathPreviewDebugShape = previewShape
             samePathCommittedDebugShape = committedShape
-            activeLassoRawPoints = []
-            activeLassoPreviewPoints = []
-            activeLassoBounds = nil
+            editingSessions.lasso = LassoSamples()
             refresh()
             return
         }
@@ -67,7 +65,7 @@ extension WorkspaceViewModel {
             kind: currentKind,
             currentStart: currentStart,
             end: end,
-            activeLassoRawPoints: activeLassoRawPoints,
+            activeLassoRawPoints: editingSessions.lasso.raw,
             inProgressShape: storeSelection.inProgressShape,
             modifiers: .init(flags: modifiers),
             combineMode: combineMode
@@ -78,9 +76,7 @@ extension WorkspaceViewModel {
                 discardSelectionGesturePreview()
                 return
             }
-            activeLassoRawPoints = []
-            activeLassoPreviewPoints = []
-            activeLassoBounds = nil
+            editingSessions.lasso = LassoSamples()
             bootstrap.workspaceStore.updateSelection { selection in
                 if combineMode == .replace {
                     selection.committedShape = nil
@@ -103,9 +99,7 @@ extension WorkspaceViewModel {
 
             // Clear selection BEFORE creating the history checkpoint so undo
             // restores to a state without a leftover selection outline.
-            activeLassoRawPoints = []
-            activeLassoPreviewPoints = []
-            activeLassoBounds = nil
+            editingSessions.lasso = LassoSamples()
             lassoSamplingDebugPoints = []
             samePathPreviewDebugShape = nil
             samePathCommittedDebugShape = nil
@@ -160,9 +154,7 @@ extension WorkspaceViewModel {
                 selection.activeKind = nil
                 selection.activeCombineMode = .replace
             }
-            activeLassoRawPoints = []
-            activeLassoPreviewPoints = []
-            activeLassoBounds = nil
+            editingSessions.lasso = LassoSamples()
             lassoSamplingDebugPoints = []
             samePathPreviewDebugShape = nil
             samePathCommittedDebugShape = nil
@@ -214,9 +206,7 @@ extension WorkspaceViewModel {
                 selection.activeKind = nil
                 selection.activeCombineMode = capturedCombineMode
             }
-            activeLassoRawPoints = []
-            activeLassoPreviewPoints = []
-            activeLassoBounds = nil
+            editingSessions.lasso = LassoSamples()
             lassoSamplingDebugPoints = []
             samePathPreviewDebugShape = nil
             samePathCommittedDebugShape = nil
@@ -292,8 +282,7 @@ extension WorkspaceViewModel {
             selection.activeKind = nil
             selection.activeCombineMode = combineMode
         }
-        activeLassoRawPoints = []
-        activeLassoPreviewPoints = []
+        editingSessions.lasso = LassoSamples()
         lassoSamplingDebugPoints = []
         samePathPreviewDebugShape = nil
         samePathCommittedDebugShape = nil
@@ -360,9 +349,7 @@ extension WorkspaceViewModel {
 
     private func discardSelectionGesturePreview() {
         pendingCombineBaseShape = nil
-        activeLassoRawPoints = []
-        activeLassoPreviewPoints = []
-        activeLassoBounds = nil
+        editingSessions.lasso = LassoSamples()
         lassoSamplingDebugPoints = []
         bootstrap.workspaceStore.updateSelection { selection in
             selection.inProgressShape = nil

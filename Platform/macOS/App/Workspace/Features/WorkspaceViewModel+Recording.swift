@@ -15,14 +15,6 @@ extension WorkspaceViewModel {
         bootstrap.drawingStatsController
     }
 
-    var savedSnapshotCount: Int {
-        savedSnapshots.count
-    }
-
-    var isSnapshotCompareActive: Bool {
-        snapshotCompareSession != nil
-    }
-
     func chooseTimelapseOutputDirectory(startAfterSelection: Bool = false) {
         guard !timelapseRecorder.isRecording, !timelapseRecorder.isBusy else {
             showStatus(.init(kind: .info, message: "请先停止录制并等待写入完成，再更换录像目录"))

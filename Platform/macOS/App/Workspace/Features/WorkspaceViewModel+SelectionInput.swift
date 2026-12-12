@@ -183,8 +183,7 @@ extension WorkspaceViewModel {
             rasterJobs.cancel()
             pendingCombineMode = SelectionGestureGeometry.selectionCombineMode(for: .lasso, preferred: preferredSelectionCombineMode, modifiers: .init(flags: normalized))
             pendingCombineBaseShape = nil
-            activeLassoRawPoints = []
-            activeLassoPreviewPoints = []
+            editingSessions.lasso = LassoSamples()
             lassoSamplingDebugPoints = []
             samePathPreviewDebugShape = nil
             samePathCommittedDebugShape = nil
@@ -205,9 +204,7 @@ extension WorkspaceViewModel {
             rasterJobs.cancel()
             pendingCombineMode = nil
             pendingCombineBaseShape = nil
-            activeLassoRawPoints = []
-            activeLassoPreviewPoints = []
-            activeLassoBounds = nil
+            editingSessions.lasso = LassoSamples()
             lassoSamplingDebugPoints = []
             samePathPreviewDebugShape = nil
             samePathCommittedDebugShape = nil
@@ -248,8 +245,7 @@ extension WorkspaceViewModel {
                 rasterJobs.cancel()
                 pendingCombineMode = nil
                 pendingCombineBaseShape = nil
-                activeLassoRawPoints = []
-                activeLassoPreviewPoints = []
+                editingSessions.lasso = LassoSamples()
                 lassoSamplingDebugPoints = []
                 samePathPreviewDebugShape = nil
                 samePathCommittedDebugShape = nil

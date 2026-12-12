@@ -4,11 +4,6 @@ import AppKit
 @preconcurrency import Metal
 
 extension WorkspaceViewModel {
-    var editableLayerDraft: EditableLayerDraft? {
-        get { editingSessions.editableLayerDraft }
-        set { editingSessions.editableLayerDraft = newValue }
-    }
-
     func undo() { requestHistoryStep(.undo) }
     func redo() { requestHistoryStep(.redo) }
 
