@@ -11,7 +11,6 @@ private func emitSelectionTraceViewModel(_ message: String) {
     appendSelectionTrace(message)
 }
 
-
 private struct SelectionGeometryOptions {
     var constrainsProportions: Bool
     var drawsFromCenter: Bool
@@ -268,47 +267,28 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     @Published private(set) var visibleHistoryPreviewTargetCount: Int?
     // Content edits and autosave scheduling are separate clocks. Rescheduling a
     // backup (for example on app deactivation) must not invalidate a completed save.
-    private var documentEditRevision: UInt64 { documentLifecycle.version.editRevision }
     var hasUnsavedChanges: Bool {
-        get { documentLifecycle.isDirty }
+        get { documentSession.hasUnsavedChanges }
         set {
             if newValue, (isHistoryNavigating || historyPreviewOrigin != nil), !isApplyingHistoryState { abandonHistoryPreviewForEditing() }
-            documentLifecycle.setDirty(newValue)
-            if !newValue { rememberSavedHistoryPoint() }
+            documentSession.setDirty(newValue)
         }
     }
     @Published private(set) var isHistoryNavigating = false
     private var historyNavigationTask: Task<Void, Never>?
     private var historyNavigationRequestID: UUID?
     private var isApplyingHistoryState = false
-    private var savedHistoryPoint: WorkspaceHistorySavepoint?
-    private var externalProjectRevision: UInt64 = 0
-
-    private func rememberSavedHistoryPoint() { savedHistoryPoint = captureSavedHistoryPoint() }
-
-    private func captureSavedHistoryPoint() -> WorkspaceHistorySavepoint {
-        .init(generation: documentRenderGeneration, contentStateID: bootstrap.historyController.currentContentStateID,
-              entryID: visibleHistoryTimeline.appliedEntries.last?.id, document: bootstrap.workspaceStore.state.document,
-              externalRevision: externalProjectRevision)
-    }
 
     private func noteHistoryNavigationChangedContent() {
         isApplyingHistoryState = true
         defer { isApplyingHistoryState = false }
         noteCanvasContentChanged()
-        reconcileSavedHistoryPoint()
-    }
-
-    private func reconcileSavedHistoryPoint() {
-        if savedHistoryPoint?.matches(generation: documentRenderGeneration, contentStateID: bootstrap.historyController.currentContentStateID,
-                                      document: bootstrap.workspaceStore.state.document, externalRevision: externalProjectRevision) == true {
-            documentLifecycle.setDirty(false)
-        }
+        documentSession.reconcileSavedHistoryPoint()
     }
 
     private var historyPreviewOrigin: HistoryPreviewOrigin?
-    @Published private(set) var hasRecoveryProject = false
-    var isProjectSaving: Bool { projectSaveCoordinator.isSaving }
+    var hasRecoveryProject: Bool { documentSession.hasRecoveryProject }
+    var isProjectSaving: Bool { documentSession.isProjectSaving }
     @Published var isNewCanvasSheetPresented = false
     @Published var isRasterExportSheetPresented = false
     @Published private(set) var isRasterExporting = false
@@ -340,7 +320,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     /// Advances only when the entire document and its GPU surface graph are replaced.
     /// Canvas hosts use this identity to discard coordinators that still retain the
     /// previous document's surface IDs or drawable state.
-    var documentRenderGeneration: UInt64 { documentLifecycle.version.generation }
+    var documentRenderGeneration: UInt64 { documentSession.version.generation }
     @Published private(set) var isGeneratorRegionSelectionArmed = false
     @Published private(set) var isGeneratorStrokeModeEnabled = false
     private(set) var activeMaskEditingLayerID: LayerID? {
@@ -402,7 +382,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     @Published private(set) var isRefiningSelection = false
     @Published private(set) var isSavingSnapshot = false
     @Published private(set) var isPreparingSnapshotCompare = false
-    var isProjectOpening: Bool { projectOpenCoordinator.isOpening }
+    var isProjectOpening: Bool { documentSession.isProjectOpening }
     @Published private(set) var isLuminosityPreviewEnabled = false
     private(set) var isFreeTransformDragging: Bool {
         get { editingSessions.isFreeTransformDragging }
@@ -539,7 +519,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     @Published private(set) var transformPreviewRevision: UInt64 = 0
     @Published private(set) var savedSnapshots: [CanvasSavedSnapshot] = [] {
         didSet {
-            if oldValue.map(\.id) != savedSnapshots.map(\.id) { externalProjectRevision &+= 1 }
+            if oldValue.map(\.id) != savedSnapshots.map(\.id) { documentSession.noteExternalChange() }
         }
     }
     @Published private(set) var ideationSession: IdeationSessionState?
@@ -561,11 +541,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     @Published private(set) var referenceImagePreviousPickedColor: RGBAColor?
     @Published private(set) var referenceImageLoadingSlotIDs: Set<Int> = []
     @Published private(set) var isReferenceImageFloatingPanelPresented = false
-    private var savedFileRevision: ProjectFileRevision?
-    private var currentProjectURL: URL? {
-        get { documentLifecycle.projectURL }
-        set { documentLifecycle.projectURL = newValue; savedFileRevision = nil }
-    }
+    private var currentProjectURL: URL? { documentSession.currentProjectURL }
 
     var projectSaveIndicatorState: ProjectSaveIndicatorState {
         if isProjectSaving {
@@ -591,39 +567,11 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     }()
     private var memoryPressureSource: DispatchSourceMemoryPressure?
     private var referenceImageUpgradeTasks: [Int: Task<Void, Never>] = [:]
-    private lazy var projectSaveCoordinator: ProjectSaveCoordinator = {
-        let coordinator = ProjectSaveCoordinator(persistenceController: bootstrap.persistenceController)
-        coordinator.onStateChange = { [weak self] in self?.objectWillChange.send() }
-        return coordinator
-    }()
-    private lazy var documentLifecycle: DocumentLifecycleCoordinator = {
-        let lifecycle = DocumentLifecycleCoordinator()
-        lifecycle.onStateChange = { [weak self] in self?.objectWillChange.send() }
-        lifecycle.onDirtyStateChange = { [weak self] dirty in self?.recoveryCoordinator.dirtyStateChanged(dirty) }
-        return lifecycle
-    }()
-    private lazy var projectOpenCoordinator: ProjectOpenCoordinator = {
-        let coordinator = ProjectOpenCoordinator()
-        coordinator.onStateChange = { [weak self] in self?.objectWillChange.send() }
-        return coordinator
-    }()
-    private lazy var recoveryCoordinator: RecoveryAutosaveCoordinator = {
-        let coordinator = RecoveryAutosaveCoordinator(persistence: bootstrap.persistenceController, lifecycle: documentLifecycle)
-        coordinator.schedule.onDeadline = { [weak self] generation in self?.performRecoveryAutosave(generation: generation) }
-        coordinator.onWriteFinished = { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .success(let installed): if installed { self.hasRecoveryProject = true }
-            case .failure(let error): self.showStatus(.init(kind: .error,
-                message: "自动恢复保存失败，已有副本保留；请手动保存工程：\(error.localizedDescription)"))
-            }
-            if self.recoveryCoordinator.manualSaveAfterWrite {
-                self.recoveryCoordinator.manualSaveAfterWrite = false
-                _ = self.saveProject()
-            }
-        }
-        return coordinator
-    }()
+    private lazy var documentSession = WorkspaceDocumentSession(
+        editor: self, persistence: bootstrap.persistenceController, store: bootstrap.workspaceStore,
+        history: bootstrap.historyController, registry: bootstrap.documentFiles, panels: bootstrap.filePanelService,
+        onChange: { [weak self] in self?.objectWillChange.send() }
+    )
     private var gradientSession: GradientSessionController { editingSessions.gradient }
     private var deferredGradientAction: DeferredGradientAction? {
         get { gradientSession.deferredAction }
@@ -717,14 +665,14 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         refresh(reason: "debugSetCommittedSelectionShapeForTests")
     }
 
-    func debugPerformRecoveryAutosaveNowForTests() { recoveryCoordinator.schedule.fireNowForTesting() }
-    func debugExpireRecoveryAutosaveDeadlineForTests() { recoveryCoordinator.schedule.expireDeadlineForTesting() }
+    func debugPerformRecoveryAutosaveNowForTests() { documentSession.testRecovery.schedule.fireNowForTesting() }
+    func debugExpireRecoveryAutosaveDeadlineForTests() { documentSession.testRecovery.schedule.expireDeadlineForTesting() }
     var debugRecoveryAutosaveBeforeInstall: (() -> Void)? {
-        get { recoveryCoordinator.beforeInstall }
-        set { recoveryCoordinator.beforeInstall = newValue }
+        get { documentSession.testRecovery.beforeInstall }
+        set { documentSession.testRecovery.beforeInstall = newValue }
     }
-    var debugRecoveryAutosaveWriteInFlight: Bool { recoveryCoordinator.isWriting }
-    var debugRecoveryAutosaveIsScheduled: Bool { recoveryCoordinator.schedule.isScheduled }
+    var debugRecoveryAutosaveWriteInFlight: Bool { documentSession.isWritingRecovery }
+    var debugRecoveryAutosaveIsScheduled: Bool { documentSession.testRecovery.schedule.isScheduled }
 #endif
 
     private static let textureFillMinimumSliceDistance: Double = 2.5
@@ -738,7 +686,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     private lazy var referenceImageFloatingPanelController = ReferenceImageFloatingPanelController()
     @Published private(set) var isCanvasLuminosityReferenceActive = false
     let shortcutSettings = AppShortcutSettingsStore()
-    let projectAccess = ProjectAccessController()
+    var projectAccess: ProjectAccessController { documentSession.projectAccess }
     private var luminosityReferenceSlotID: Int?
     private var luminosityCaptureTask: Task<Void, Never>?
     private var luminosityReferenceSourceRevision: UInt64 = 0
@@ -815,15 +763,13 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             guard let self else { return true }
             return self.isProjectSaving
                 || self.isProjectOpening
-                || self.recoveryCoordinator.isWriting
+                || self.documentSession.shouldDeferRecording
                 || self.snapshotSaveTask != nil
                 || self.isRasterExporting
-                || self.recoveryCoordinator.manualSaveAfterTimelapse
-                || self.recoveryCoordinator.waitingForTimelapse
                 || self.bootstrap.strokeEngine.hasPendingBrushWork
         }
         bootstrap.timelapseRecorder.onBecameIdle = { [weak self] in
-            self?.resumePersistenceAfterTimelapseBecameIdle()
+            self?.documentSession.recordingBecameIdle()
         }
         syncTimelapseDocumentContext()
         syncDrawingStatsDocumentContext()
@@ -837,7 +783,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         if didSanitizePersistedPatternLibrary {
             persistPatternLibrary()
         }
-        hasRecoveryProject = bootstrap.persistenceController.hasRecoveryProject
         if hasRecoveryProject {
             status = .init(kind: .info, message: "检测到自动恢复工程，可从顶部工具栏恢复")
         }
@@ -911,7 +856,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             layerThumbnailCache.removeAll(keepingCapacity: false)
             layerThumbnailRevision &+= 1
             if hasUnsavedChanges {
-                scheduleRecoveryAutosave(delay: .seconds(10))
+                documentSession.scheduleRecoveryAutosave(delay: .seconds(10))
             }
             showStatus(.init(
                 kind: .info,
@@ -1175,7 +1120,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     }
 
     func presentNewCanvasSheet(simpleProfile: SimplePaintingProfile?) {
-        guard !documentLifecycle.isTransitionPending,
+        guard !documentSession.isTransitionPending,
               canBeginDocumentPersistence(action: "新建画布") else { return }
         newCanvasSimpleProfile = simpleProfile ?? simplePaintingProfile
         isNewCanvasSheetPresented = true
@@ -2971,7 +2916,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     }
 
     private func noteProjectReferenceImagesChanged() {
-        externalProjectRevision &+= 1
+        documentSession.noteExternalChange()
         hasUnsavedChanges = true
     }
 
@@ -3698,7 +3643,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             let eyedropperSettings = workspace.toolSession.eyedropper
             let id = UUID()
             eyedropperRequestID = id
-            let version = documentLifecycle.version
+            let version = documentSession.version
             let contentRevision = canvasContentRevision
             let selectedColor = workspace.toolSession.selectedColor
             let requestedTool = workspace.toolSession.activeTool
@@ -3719,7 +3664,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                 defer { if self?.eyedropperRequestID == id { self?.isEyedropperSampling = false } }
                 do {
                     let snapshot = try await Task.detached(priority: .userInitiated) { try ticket.read() }.value
-                    guard let self, self.eyedropperRequestID == id, self.documentLifecycle.version == version,
+                    guard let self, self.eyedropperRequestID == id, self.documentSession.version == version,
                           self.canvasContentRevision == contentRevision,
                           self.workspace.toolSession.selectedColor == selectedColor,
                           self.workspace.toolSession.activeTool == requestedTool else { return }
@@ -4406,7 +4351,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
            !ensureDocumentResourceBudget(additionalPaintLayers: 1, action: "新建图案图层") { return }
         do {
             let prepared = try prepareLayerDocument()
-            let version = documentLifecycle.version
+            let version = documentSession.version
             let targetID: LayerID
             switch draft.placementModeAtDragStart {
             case .currentLayer:
@@ -4437,7 +4382,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                 Task { @MainActor in
                     guard let self else { return }
                     self.isApplyingPatternPlacementCommit = false
-                    guard completed.status == .completed, self.documentLifecycle.version == version else {
+                    guard completed.status == .completed, self.documentSession.version == version else {
                         self.showStatus(.init(kind: .error, message: completed.error?.localizedDescription ?? "图案未提交，源画稿已改变或渲染失败")); return
                     }
                     let isNew = draft.placementModeAtDragStart == .newLayer
@@ -6661,7 +6606,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         editableContent: EditableLayerContent? = nil
     ) {
         if let editableContent, !ensureDocumentResourceBudget(additionalEditableSources: editableContent.assets, action: "保留渐变源素材") { return }
-        guard let token = gradientSession.beginCommit(version: documentLifecycle.version, layerID: layerID, tool: tool) else { return }
+        guard let token = gradientSession.beginCommit(version: documentSession.version, layerID: layerID, tool: tool) else { return }
         let lifetime = MetalCloneSourceLifetime([sourceTexture, resultTexture])
 #if DEBUG
         let rejectsCompletion = debugRejectsGradientCompletion
@@ -6685,7 +6630,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                     self.showStatus(.init(kind: .error, message: completedBuffer.error?.localizedDescription ?? failureMessage))
                     return
                 }
-                guard self.documentLifecycle.version == token.version,
+                guard self.documentSession.version == token.version,
                       self.workspace.document.activeLayerID == layerID,
                       let surfaceID = self.bootstrap.layerSurfaceStore.surfaceID(for: layerID),
                       self.bootstrap.layerSurfaceStore.readTexture(for: surfaceID) === sourceTexture else {
@@ -9261,7 +9206,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         let requestID = UUID()
         transformCommitRequestID = requestID
         isApplyingTransformCommit = true
-        let version = documentLifecycle.version
+        let version = documentSession.version
         let epoch = selectionEpoch
         let target = workspace.document.activeLayerID
         let tool = workspace.toolSession.activeTool
@@ -9270,7 +9215,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             guard let self, self.transformCommitRequestID == requestID else { return }
             self.isApplyingTransformCommit = false
             self.transformCommitRequestID = nil
-            guard self.documentLifecycle.version == version, self.selectionEpoch == epoch,
+            guard self.documentSession.version == version, self.selectionEpoch == epoch,
                   self.workspace.document.activeLayerID == target, self.workspace.toolSession.activeTool == tool else {
                 self.rejectTransformCommit()
                 self.showStatus(.init(kind: .info, message: "选区或画布已变化，已取消本次变形"))
@@ -9355,7 +9300,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
         let requestID = UUID()
         transformCommitRequestID = requestID
-        let capturedVersion = documentLifecycle.version
+        let capturedVersion = documentSession.version
         let capturedSelectionRevision = selectionRevision
         let sourceCursor = bootstrap.layerSurfaceStore.changeJournal(for: .init(layerID: layerID, kind: .content)).cursor
         isApplyingTransformCommit = true
@@ -9420,7 +9365,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                 }
 
                 guard
-                    self.documentLifecycle.version == capturedVersion,
+                    self.documentSession.version == capturedVersion,
                     self.selectionRevision == capturedSelectionRevision,
                     self.bootstrap.layerSurfaceStore.readTexture(for: surfaceID) === texture,
                     self.bootstrap.layerSurfaceStore.changeJournal(for: .init(layerID: layerID, kind: .content)).cursor == sourceCursor,
@@ -9637,7 +9582,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             rotationRadians: startPreview.rotationRadians + (currentAngle - startAngle)
         )
     }
-
 
     private func activateImplicitFreeTransformSelectionIfNeeded() {
         let currentState = bootstrap.workspaceStore.state
@@ -10401,7 +10345,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             generatorRequestID = requestID
             let cancellation = WorkCancellation()
             selectionWorkCancellation = cancellation
-            let version = documentLifecycle.version
+            let version = documentSession.version
             let sourceCursor = bootstrap.layerSurfaceStore.changeJournal(for: .init(layerID: layerID, kind: .content)).cursor
             showStatus(.init(kind: .info, message: "正在生成\(generator.kind.displayName)…"))
             activeRasterizationTask = Task { [weak self] in
@@ -10431,7 +10375,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                     self.showStatus(.init(kind: .info, message: "生成区域内没有可绘制像素"))
                     return
                 }
-                guard self.documentLifecycle.version == version,
+                guard self.documentSession.version == version,
                       self.bootstrap.layerSurfaceStore.readTexture(for: surfaceID) === texture,
                       self.bootstrap.layerSurfaceStore.changeJournal(for: .init(layerID: layerID, kind: .content)).cursor == sourceCursor,
                       self.bootstrap.workspaceStore.state.document.activeLayerID == layerID,
@@ -10524,8 +10468,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             showStatus(.init(kind: .info, message: "渐变长度和宽度不能共线"))
             return
         }
-
-
 
         let pointD = geometry.pointD
         let minCanvasX = min(min(pointA.x, pointB.x), min(pointC.x, pointD.x))
@@ -10655,8 +10597,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             showStatus(.init(kind: .info, message: "区域太小，无法生成扇形渐变"))
             return
         }
-
-
 
         let alphaLockTexture = layerTransparentPixelLockEnabled(layerID) ? texture : nil
 
@@ -11726,7 +11666,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         historyPreviewOrigin = nil
         visibleHistoryPreviewTargetCount = nil
         hasUnsavedChanges = changed ? true : origin.wasDirty
-        reconcileSavedHistoryPoint()
+        documentSession.reconcileSavedHistoryPoint()
         showStatus(.init(
             kind: .info,
             message: changed ? "已应用预览中的历史状态" : "画布保持在原历史状态"
@@ -11749,7 +11689,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         guard performVisibleHistoryNavigation(plan, marksDocumentDirty: false, showsCompletionStatus: false) else {
             // A failed restore is retryable. Setting the edit-facing dirty property
             // here would discard the very preview the user is trying to cancel.
-            documentLifecycle.setDirty(true)
+            documentSession.setDirty(true)
             return
         }
         finishCancellingVisibleHistoryPreview()
@@ -11870,7 +11810,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         cancelPendingHistoryNavigation()
         historyPreviewOrigin = nil
         visibleHistoryPreviewTargetCount = nil
-        documentLifecycle.setDirty(true)
+        documentSession.setDirty(true)
     }
 
     private func cancelPendingHistoryNavigation() {
@@ -11887,7 +11827,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         historyNavigationRequestID = requestID
         isHistoryNavigating = true
         cancelActiveRasterizationTask()
-        let version = documentLifecycle.version
+        let version = documentSession.version
         let validation = Result { () throws -> HistoryNavigationValidation? in
             guard steps > 1 else { return nil }
             let current = visibleHistoryTimeline.currentAppliedEntryCount
@@ -11911,20 +11851,20 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                 if let validation = try validation.get() { try await validation.validate() }
                 try Task.checkCancellation()
                 guard self.historyNavigationRequestID == requestID,
-                      self.documentLifecycle.version == expectedVersion else { throw CancellationError() }
+                      self.documentSession.version == expectedVersion else { throw CancellationError() }
                 for _ in 0..<steps {
                     try Task.checkCancellation()
                     guard let preparation = self.bootstrap.historyController.makePreparation(direction: direction) else { break }
                     let prepared = try await preparation.prepare()
                     try Task.checkCancellation()
                     guard self.historyNavigationRequestID == requestID,
-                          self.documentLifecycle.version == expectedVersion,
+                          self.documentSession.version == expectedVersion,
                           !self.bootstrap.strokeEngine.hasPendingBrushWork else { throw CancellationError() }
                     guard try self.bootstrap.historyController.applyPrepared(prepared) else { throw CancellationError() }
                     applied += 1
                     self.showStatus(.init(kind: .info, message: "历史跳转 \(applied) / \(steps)"))
                     self.noteHistoryNavigationChangedContent()
-                    expectedVersion = self.documentLifecycle.version
+                    expectedVersion = self.documentSession.version
                     self.refresh()
                     if self.historyPreviewOrigin != nil {
                         self.visibleHistoryPreviewTargetCount = self.visibleHistoryTimeline.currentAppliedEntryCount
@@ -12326,7 +12266,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             requestOpenSnapshotCompare()
             return
         }
-
 
         guard ensureDocumentResourceBudget(
             additionalSavedSnapshots: 1,
@@ -12770,91 +12709,12 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     // A true return means the request was accepted, not that data is on disk.
     // Only completion(true) permits a destructive document transition.
     func saveProject(asNewFile: Bool = false, completion: ((Bool) -> Void)? = nil) -> Bool {
-        requestProjectSave(asNewFile: asNewFile, compatibilityCopy: false, completion: completion)
+        documentSession.save(asNewFile: asNewFile, compatibilityCopy: false, completion: completion)
     }
 
     @discardableResult
     func exportCompatibleProjectCopy(completion: ((Bool) -> Void)? = nil) -> Bool {
-        requestProjectSave(asNewFile: true, compatibilityCopy: true, completion: completion)
-    }
-
-    private func requestProjectSave(asNewFile: Bool, compatibilityCopy: Bool, completion: ((Bool) -> Void)?) -> Bool {
-        guard !isProjectSaving, !documentLifecycle.isChoosingSaveLocation else {
-            showStatus(.init(kind: .info, message: "正在选择保存位置或保存工程，请稍候"))
-            completion?(false)
-            return false
-        }
-        guard canBeginDocumentPersistence(action: "保存工程") else { completion?(false); return false }
-        guard !timelapseRecorder.isBusy else {
-            recoveryCoordinator.manualSaveAfterTimelapse = completion == nil && !asNewFile
-            showStatus(.init(kind: .info, message: completion == nil && !asNewFile
-                ? "录像帧写入完成后将立即保存工程" : "正在完成录像写入，请稍后再试"))
-            completion?(false)
-            return completion == nil && !asNewFile
-        }
-        guard !recoveryCoordinator.isWriting else {
-            recoveryCoordinator.manualSaveAfterWrite = completion == nil && !asNewFile
-            showStatus(.init(kind: .info, message: completion == nil && !asNewFile
-                ? "自动恢复写入完成后将立即保存工程" : "正在完成自动恢复写入，请稍后再试"))
-            completion?(false)
-            return completion == nil && !asNewFile
-        }
-        if !asNewFile, let url = currentProjectURL {
-            startProjectSave(to: url, completion: completion)
-        } else {
-            documentLifecycle.isChoosingSaveLocation = true
-            let generation = documentRenderGeneration
-            bootstrap.filePanelService.presentProjectSavePanel(defaultName: workspace.document.metadata.name + (compatibilityCopy ? "-兼容副本" : asNewFile ? "-副本" : "")) { [weak self] url in
-                guard let self else { completion?(false); return }
-                self.documentLifecycle.isChoosingSaveLocation = false
-                guard self.documentRenderGeneration == generation else { completion?(false); return }
-                guard let url else {
-                    self.showStatus(.init(kind: .info, message: "已取消工程保存"))
-                    completion?(false)
-                    return
-                }
-                self.startProjectSave(to: url, compatibilityCopy: compatibilityCopy, completion: completion)
-            }
-        }
-        return true
-    }
-
-    private func startProjectSave(to url: URL, compatibilityCopy: Bool = false, completion: ((Bool) -> Void)?) {
-        let registry = bootstrap.documentFiles
-        let claim: UUID
-        let revision: ProjectFileRevision
-        do {
-            if compatibilityCopy, let source = currentProjectURL, ProjectFileAccess.sameFile(source, url) {
-                throw CanvasResourceError(message: "兼容副本需要单独的文件名")
-            }
-            revision = try currentProjectURL.map { ProjectFileAccess.sameFile($0, url) } == true
-                ? (savedFileRevision ?? ProjectFileRevision.read(url)) : ProjectFileRevision.read(url)
-            claim = try registry.claim(url, for: self)
-        } catch {
-            showStatus(.init(kind: .error, message: error.localizedDescription)); completion?(false); return
-        }
-        guard var prepared = prepareProjectSave(to: url, compatibilityCopy: compatibilityCopy) else { registry.release(claim); completion?(false); return }
-        prepared.expectedFileRevision = revision
-        let request = prepared
-        showStatus(.init(kind: .info, message: "正在保存工程：\(request.url.lastPathComponent)"))
-        let accepted = projectSaveCoordinator.start(request) { [weak self] result in
-            defer { registry.release(claim) }
-            guard let self else { completion?(false); return }
-            if compatibilityCopy {
-                switch result {
-                case .success:
-                    self.showStatus(.init(kind: .success, message: "已导出兼容工程副本：" + url.lastPathComponent))
-                    completion?(true)
-                case .failure(let error):
-                    self.showStatus(.init(kind: .error, message: error.localizedDescription))
-                    completion?(false)
-                }
-            } else {
-                let saved = self.finishProjectSave(request, result: result)
-                completion?(saved)
-            }
-        }
-        if !accepted { registry.release(claim); completion?(false) }
+        documentSession.save(asNewFile: true, compatibilityCopy: true, completion: completion)
     }
 
     private var retainedCPUResourceBytes: Int {
@@ -13008,7 +12868,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         return overflow ? Int.max : value
     }
 
-    private func prepareProjectSave(to url: URL, compatibilityCopy: Bool) -> ProjectSaveRequest? {
+    func prepareProjectSave(to url: URL, compatibilityCopy: Bool) -> ProjectSaveRequest? {
         refreshProcessResourceUsage()
         let audit = PerformanceAuditStore.shared
         let recording = audit.isRecordingEnabled
@@ -13057,9 +12917,9 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                 url: url,
                 capture: capture,
                 savedDocumentName: savedDocumentName,
-                historyPoint: compatibilityCopy ? nil : captureSavedHistoryPoint(),
+                historyPoint: compatibilityCopy ? nil : documentSession.captureSavedHistoryPoint(),
                 recordsVersionBackup: !compatibilityCopy,
-                editRevision: documentEditRevision,
+                editRevision: documentSession.version.editRevision,
                 documentGeneration: documentRenderGeneration
             )
         } catch {
@@ -13068,76 +12928,12 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         }
     }
 
-    private func finishProjectSave(
-        _ prepared: ProjectSaveRequest,
-        result: Result<ProjectWriteOutcome, Error>
-    ) -> Bool {
-        defer { refreshProcessResourceUsage() }
-        guard prepared.documentGeneration == documentRenderGeneration else { return false }
-        do {
-            let outcome = try result.get()
-            projectAccess.record(prepared.url)
-            let previewPNGData = outcome.previewPNGData
-            _ = documentLifecycle.acceptSave(
-                of: .init(generation: prepared.documentGeneration, editRevision: prepared.editRevision), to: prepared.url)
-            savedFileRevision = outcome.fileRevision
-            bootstrap.workspaceStore.updateDocument { $0.metadata.name = prepared.savedDocumentName }
-            var thumbnailApplied = false
-            if let previewPNGData {
-                // setIcon changes the file modification date on macOS. Verify and account
-                // for that owned metadata write under the same native file coordination.
-                do {
-                    savedFileRevision = try ProjectFileAccess.write(prepared.url) { coordinated in
-                        try outcome.fileRevision?.verify(at: coordinated)
-                        thumbnailApplied = bootstrap.filePanelService.applyProjectThumbnail(previewPNGData, to: coordinated)
-                        return try ProjectFileRevision.read(coordinated)
-                    }
-                    bootstrap.persistenceController.didWriteFinderThumbnail(previous: outcome.fileRevision, current: savedFileRevision)
-                } catch { thumbnailApplied = false }
-            }
-            savedHistoryPoint = prepared.historyPoint
-            reconcileSavedHistoryPoint()
-            if !hasUnsavedChanges {
-                try? bootstrap.persistenceController.discardRecoveryProject()
-                hasRecoveryProject = false
-            }
-            refreshDocumentOverlayOnly()
-            persistBrushLibrary()
-            syncTimelapseDocumentContext()
-            syncDrawingStatsDocumentContext()
-            var suffix = hasUnsavedChanges ? "；保存后又有新改动" : ""
-            if previewPNGData != nil, !thumbnailApplied {
-                suffix += "；Finder 缩略图更新失败"
-            }
-            if let versionBackupWarning = outcome.versionBackupWarning {
-                suffix += "；\(versionBackupWarning)"
-            }
-            showStatus(.init(
-                kind: .success,
-                message: "已保存工程：\(prepared.url.lastPathComponent)\(suffix)"
-            ))
-            return !hasUnsavedChanges
-        } catch {
-            showStatus(.init(kind: error is CancellationError ? .info : .error,
-                message: error is CancellationError ? "已取消保存，原工程保持不变" : error.localizedDescription))
-            return false
-        }
-    }
-
     func openProject() {
         guard canBeginDocumentPersistence(action: "打开工程") else {
             return
         }
-        guard !documentLifecycle.isChoosingOpenLocation else { return }
-        documentLifecycle.isChoosingOpenLocation = true
-        bootstrap.filePanelService.presentProjectOpenPanel { [weak self] url in
-            guard let self else { return }
-            self.documentLifecycle.isChoosingOpenLocation = false
-            guard let url else {
-                self.showStatus(.init(kind: .info, message: "已取消打开工程"))
-                return
-            }
-            self.beginProjectOpen(from: url, isRecovery: false)
+        documentSession.chooseProjectToOpen { [weak self] url in
+            self?.beginProjectOpen(from: url, isRecovery: false)
         }
     }
 
@@ -13154,8 +12950,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     }
 
     func recoverAutosavedProject() {
-        guard bootstrap.persistenceController.hasRecoveryProject else {
-            hasRecoveryProject = false
+        guard documentSession.refreshRecoveryAvailability() else {
             showStatus(.init(kind: .info, message: "没有可恢复的自动保存工程"))
             return
         }
@@ -13164,22 +12959,13 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         } else { beginProjectOpen(from: nil, isRecovery: true) }
     }
 
-    func discardAutosavedProject() {
-        recoveryCoordinator.invalidate(resetDeadline: false)
-        do {
-            try bootstrap.persistenceController.discardRecoveryProject()
-            hasRecoveryProject = false
-            showStatus(.init(kind: .info, message: "已丢弃自动恢复工程"))
-        } catch {
-            showStatus(.init(kind: .error, message: error.localizedDescription))
-        }
-    }
+    func discardAutosavedProject() { documentSession.discardAutosavedProject() }
 
     private func beginProjectOpen(from url: URL?, isRecovery: Bool) {
         if !isRecovery, let url, let openDocumentInNewSession { openDocumentInNewSession(url); return }
         let action = isRecovery ? "恢复工程" : "打开工程"
         guard canBeginDocumentPersistence(action: action) else { return }
-        guard !isProjectSaving, !recoveryCoordinator.isWriting else {
+        guard !isProjectSaving, !documentSession.isWritingRecovery else {
             showStatus(.init(kind: .info, message: "正在完成工程写入，请稍候再打开其他工程"))
             return
         }
@@ -13194,30 +12980,21 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         }
     }
 
-    var projectSaveProgress: ProjectReadProgress? { projectSaveCoordinator.progress }
-    func cancelProjectSave() { projectSaveCoordinator.cancel() }
-    var projectOpenProgress: ProjectReadProgress? { projectOpenCoordinator.progress }
-    func cancelProjectOpen() { projectOpenCoordinator.cancel() }
+    var projectSaveProgress: ProjectReadProgress? { documentSession.saveProgress }
+    func cancelProjectSave() { documentSession.cancelSave() }
+    var projectOpenProgress: ProjectReadProgress? { documentSession.openProgress }
+    func cancelProjectOpen() { documentSession.cancelOpen() }
 
     private func loadProjectInBackground(from url: URL?, isRecovery: Bool,
         recoverySourceRoot: URL? = nil,
         onFailure: ((WorkspaceStatus) -> Void)? = nil) {
-        let registry = bootstrap.documentFiles
-        let claim: UUID?
-        do { claim = try !isRecovery ? url.map { try registry.claim($0, for: self) } : nil }
-        catch {
-            let status = WorkspaceStatus(kind: .error, message: error.localizedDescription)
-            showStatus(status); onFailure?(status); return
-        }
         showStatus(.init(kind: .info, message: isRecovery ? "正在验证并恢复工程…" : "正在验证并打开工程…"))
-        let openedFromVersion = documentLifecycle.version
-        let accepted = projectOpenCoordinator.start(from: url, isRecovery: isRecovery,
-            persistence: bootstrap.persistenceController, policy: bootstrap.documentResourceBudgetPolicy,
-            currentResidentBytes: currentProcessInteractiveResidentByteCount(), lifecycle: documentLifecycle,
+        let openedFromVersion = documentSession.version
+        documentSession.open(from: url, isRecovery: isRecovery,
+            policy: bootstrap.documentResourceBudgetPolicy, residentBytes: currentProcessInteractiveResidentByteCount(),
             stager: ProjectOpenTextureStager(metal: bootstrap.metalContext, serializer: bootstrap.textureSerializer),
             recoverySourceRoot: recoverySourceRoot
         ) { [weak self] result in
-            defer { if let claim { registry.release(claim) } }
             guard let self else { return }
             let conflict = WorkspaceStatus(kind: .info, message: onFailure == nil
                 ? "打开期间画布发生变化，已保留当前工程，请重新打开"
@@ -13234,7 +13011,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             case .loaded(let sourceURL, let opened):
                 guard self.canBeginDocumentPersistence(action: "打开工程"),
                       self.finishBrushWorkBeforePixelEdit(reason: "project.open"),
-                      self.documentLifecycle.version == openedFromVersion else {
+                      self.documentSession.version == openedFromVersion else {
                     self.showStatus(conflict)
                     onFailure?(conflict)
                     return
@@ -13249,7 +13026,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                 }
             }
         }
-        if !accepted, let claim { registry.release(claim) }
     }
 
     func openProject(from url: URL, isRecovery: Bool) {
@@ -13317,8 +13093,8 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         bootstrap.historyController.resetHistory()
         restoreProjectReferenceImages(result.referenceImages)
         restorePersistentSavedSnapshots(result.savedSnapshots)
-        currentProjectURL = isRecovery || result.storageFormat == .legacyJSON ? nil : sourceURL
-        savedFileRevision = currentProjectURL == nil ? nil : result.fileRevision
+        documentSession.installFileIdentity(url: isRecovery || result.storageFormat == .legacyJSON ? nil : sourceURL,
+                                            revision: result.fileRevision)
         if !isRecovery { projectAccess.record(sourceURL) }
         // Opening is read-only. Finder metadata is updated only after a successful save.
         hasUnsavedChanges = isRecovery
@@ -13451,92 +13227,13 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         }
     }
 
-    private func scheduleRecoveryAutosave(delay: Duration = .seconds(30)) {
-        recoveryCoordinator.schedule.schedule(delay: delay)
-    }
-
     func applicationDidResignActiveForPersistence() {
         pauseDrawingStatsTracking()
         guard hasUnsavedChanges else { return }
-        scheduleRecoveryAutosave(delay: .zero)
+        documentSession.scheduleRecoveryAutosave(delay: .zero)
     }
 
-    private func performRecoveryAutosave(generation: UInt64) {
-        guard hasUnsavedChanges else { return }
-        // Timeline browsing temporarily replaces live layers. It is not an accepted edit and
-        // must never become the newest recovery point (even when the forced deadline expires).
-        // Apply/cancel always updates hasUnsavedChanges and schedules the next eligible save.
-        guard historyPreviewOrigin == nil, !isHistoryNavigating else {
-            return
-        }
-        guard !timelapseRecorder.isBusy else {
-            recoveryCoordinator.waitingForTimelapse = true
-            return
-        }
-        recoveryCoordinator.waitingForTimelapse = false
-        guard !isProjectSaving, !documentLifecycle.isChoosingSaveLocation else {
-            scheduleRecoveryAutosave(delay: .seconds(15))
-            return
-        }
-        guard !recoveryCoordinator.isWriting else {
-            scheduleRecoveryAutosave(delay: .seconds(15))
-            return
-        }
-        guard !isProjectOpening, !documentLifecycle.isTransitionPending,
-              !bootstrap.filePanelService.isPresentingDialog,
-              !DocumentPersistencePolicy.blocksAutomaticCapture(persistenceEditingActivity) else {
-            scheduleRecoveryAutosave(delay: .seconds(15))
-            return
-        }
-
-        if bootstrap.strokeEngine.hasPendingBrushCommitJobs {
-            let now = ContinuousClock().now
-            if let forcedDeadline = recoveryCoordinator.schedule.forcedDeadline,
-               now < forcedDeadline {
-                scheduleRecoveryAutosave(delay: .seconds(15))
-                return
-            }
-
-            // Recent brush jobs are intentionally retained for short-lived
-            // post-stroke adjustment. Once maximum autosave deferral expires,
-            // commit them at this idle boundary so recovery can represent the
-            // visible canvas instead of retrying forever.
-            recoveryCoordinator.suppressScheduling = true
-            _ = flushBrushEditingBoundary(reason: "recoveryAutosave.maximumDeferral")
-            recoveryCoordinator.suppressScheduling = false
-            guard !bootstrap.strokeEngine.hasPendingBrushCommitJobs else {
-                scheduleRecoveryAutosave(delay: .seconds(15))
-                return
-            }
-        }
-
-        do {
-            // Freeze changed regions only; unchanged compressed tiles are shared across generations.
-            let capture = try bootstrap.persistenceController.enqueueIncrementalRecovery(
-                referenceImages: try projectReferenceImagePayloads(),
-                savedSnapshots: persistentSavedSnapshotPayloads(),
-                previewTexture: try? makeVisibleCompositeTexture(waitUntilCompleted: false)
-            )
-            try recoveryCoordinator.write(capture, scheduleGeneration: generation)
-        } catch {
-            showStatus(.init(kind: .error, message: "无法准备自动恢复副本；请手动保存工程：\(error.localizedDescription)"))
-            scheduleRecoveryAutosave(delay: .seconds(30))
-        }
-    }
-
-    private func resumePersistenceAfterTimelapseBecameIdle() {
-        if recoveryCoordinator.manualSaveAfterTimelapse {
-            recoveryCoordinator.manualSaveAfterTimelapse = false
-            _ = saveProject()
-            return
-        }
-        if recoveryCoordinator.waitingForTimelapse {
-            recoveryCoordinator.waitingForTimelapse = false
-            scheduleRecoveryAutosave(delay: .zero)
-        }
-    }
-
-    private var persistenceEditingActivity: PersistenceEditingActivity {
+    var persistenceEditingActivity: PersistenceEditingActivity {
         var activity = editingSessions.persistenceActivity
         if branches.importDraft != nil || layerExchange.isBusy { activity.insert(.gesture) }
         if historyPreviewOrigin != nil { activity.insert(.historyPreview) }
@@ -13555,7 +13252,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         guard !persistenceEditingActivity.contains(.historyPreview) else {
             return "请先取消历史预览或应用此状态，再\(action)"
         }
-        guard !isProjectSaving, !documentLifecycle.isChoosingSaveLocation else {
+        guard !isProjectSaving, !documentSession.isChoosingSaveLocation else {
             return "工程正在保存，请稍候再\(action)"
         }
         guard !bootstrap.filePanelService.isPresentingDialog else {
@@ -13581,7 +13278,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         return nil
     }
 
-    private func canBeginDocumentPersistence(action: String) -> Bool {
+    func canBeginDocumentPersistence(action: String) -> Bool {
         guard let reason = documentPersistenceBlockReason(action: action) else { return true }
         showStatus(.init(kind: .info, message: reason))
         return false
@@ -13657,7 +13354,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         usesSingleLayer: Bool = false,
         simpleProfileToEnter: SimplePaintingProfile? = nil
     ) {
-        guard !documentLifecycle.isTransitionPending,
+        guard !documentSession.isTransitionPending,
               canBeginDocumentPersistence(action: "新建画布") else { return }
         guard colorSpace != .extendedSRGB || pixelFormat == .rgba16Float else {
             showStatus(.init(kind: .error, message: "广色域画稿需要 16F 颜色精度")); return
@@ -13699,7 +13396,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             _ = flushBrushEditingBoundary(reason: "createNewCanvas.discard")
             break
         }
-
 
         let now = Date()
         let layers = usesSingleLayer ? [LayerRecord.stageOneDefault()] : ArtDocument.stageOneDefaultLayers()
@@ -13751,7 +13447,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         publishDocumentReplacementRenderState()
         bootstrap.historyController.resetHistory()
 
-        currentProjectURL = nil
         hasUnsavedChanges = true
         dismissNewCanvasSheet()
         syncTimelapseDocumentContext()
@@ -13765,14 +13460,13 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     /// textures. A normal redraw revision is insufficient because an existing Metal
     /// view can retain surface identifiers from the former document.
     private func publishDocumentReplacementRenderState() {
-        recoveryCoordinator.invalidate()
         bootstrap.strokeEngine.resetBrushPipelineState()
         clearRecentBrushAdjustmentState()
         invalidateWholeLayerInteractionBoundsCache()
         documentChangeRevision &+= 1
         canvasContentRevision = documentChangeRevision
         strokeResetToken &+= 1
-        documentLifecycle.didReplaceDocument()
+        documentSession.didReplaceDocument()
     }
 
     private func seedDefaultBackgroundLayerIfNeeded(for document: ArtDocument) {
@@ -14197,39 +13891,11 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     }
 
     private func continueAfterUnsavedChanges(detail: String, completion: @escaping (Bool) -> Void) {
-        guard !documentLifecycle.isTransitionPending,
-              !isProjectSaving, !documentLifecycle.isChoosingSaveLocation,
-              !recoveryCoordinator.isWriting,
-              !bootstrap.filePanelService.isPresentingDialog else {
-            showStatus(.init(kind: .info, message: "请等待当前文件操作完成；当前工程已保留"))
-            completion(false)
-            return
-        }
         let hasPendingAdjustment =
             colorAdjustmentSession?.hasPendingCommittedEffect == true ||
             curveAdjustmentSession?.hasPendingCommittedEffect == true
-        guard hasUnsavedChanges || hasPendingAdjustment || straightLineState.phase == .pending else {
-            completion(true)
-            return
-        }
-        documentLifecycle.confirmTransition(
-            hasPendingEdits: hasPendingAdjustment || straightLineState.phase == .pending,
-            isBusy: false,
-            presentDecision: { reply in
-                bootstrap.filePanelService.presentUnsavedChangesConfirmation(
-                    message: "当前画布有未保存内容", detail: detail
-                ) { response in
-                    switch response {
-                    case .alertFirstButtonReturn: reply(.save)
-                    case .alertSecondButtonReturn: reply(.discard)
-                    default: reply(.cancel)
-                    }
-                }
-            },
-            save: { [weak self] finish in
-                guard let self else { finish(false); return }
-                self.saveProject(completion: finish)
-            }, completion: completion)
+        documentSession.confirmTransition(detail: detail,
+            pending: hasPendingAdjustment || straightLineState.phase == .pending, completion: completion)
     }
 
     nonisolated static func projectDisplayName(for url: URL) -> String {
@@ -14296,7 +13962,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         return true
     }
 
-    private func showStatus(_ status: WorkspaceStatus) {
+    func showStatus(_ status: WorkspaceStatus) {
         self.status = status
         statusDismissTask?.cancel()
 
@@ -15358,7 +15024,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                   captureMode: .inPlaceChangedLayers([layerID]), pixelRegion: region),
               bootstrap.layerSurfaceStore.publish(stagedEdit) else { return false }
         bootstrap.layerSurfaceStore.compactTexture(for: surfaceID)
-
 
         layerThumbnailCache.removeValue(forKey: layerID)
         bootstrap.strokeEngine.resetBrushPipelineState()
@@ -16584,10 +16249,10 @@ extension WorkspaceViewModel {
         canAdjustRecentTextureFill = false
     }
 
-    func isSavedHistoryEntry(_ id: UUID) -> Bool { savedHistoryPoint?.entryID == id }
+    func isSavedHistoryEntry(_ id: UUID) -> Bool { documentSession.savedHistoryPoint?.entryID == id }
     var isInitialHistorySavepoint: Bool {
-        savedHistoryPoint?.entryID == nil && savedHistoryPoint?.generation == documentRenderGeneration &&
-            savedHistoryPoint?.contentStateID == bootstrap.historyController.initialVisibleHistoryContentStateID
+        documentSession.savedHistoryPoint?.entryID == nil && documentSession.savedHistoryPoint?.generation == documentRenderGeneration &&
+            documentSession.savedHistoryPoint?.contentStateID == bootstrap.historyController.initialVisibleHistoryContentStateID
     }
 
     func captureCurrentHistoryThumbnail() async {
@@ -16616,7 +16281,6 @@ extension WorkspaceViewModel {
         }.value
     }
 }
-
 
 extension WorkspaceViewModel {
     func rasterExportPreview(options: RasterExportOptions) async -> CGImage? {
@@ -16654,7 +16318,7 @@ extension WorkspaceViewModel {
         do {
             refreshProcessResourceUsage()
             let reservation = try bootstrap.textureSerializer.reserveWorkingMemory(bytes: workingBytes)
-            let version = documentLifecycle.version
+            let version = documentSession.version
             isPreparingDocumentEdit = true
             showStatus(.init(kind: .info, message: message))
             documentPreparation.submit { cancellation in
@@ -16663,7 +16327,7 @@ extension WorkspaceViewModel {
                 _ = reservation
                 guard let self else { return }
                 self.isPreparingDocumentEdit = false
-                guard self.documentLifecycle.version == version else {
+                guard self.documentSession.version == version else {
                     self.showStatus(.init(kind: .info, message: "画稿已改变，已丢弃过期操作")); return
                 }
                 switch result {
@@ -16715,10 +16379,10 @@ extension WorkspaceViewModel {
               !workspace.document.isLayerEffectivelyLocked(layerID),
               let surface = bootstrap.layerSurfaceStore.surfaceID(for: layerID),
               let texture = bootstrap.layerSurfaceStore.readTexture(for: surface) else { return }
-        let version = documentLifecycle.version
+        let version = documentSession.version
         let sourceID = ObjectIdentifier(texture)
         let install: (EditableLayerContent) -> Void = { [weak self] content in
-            guard let self, self.documentLifecycle.version == version,
+            guard let self, self.documentSession.version == version,
                   self.bootstrap.layerSurfaceStore.readTexture(for: surface).map(ObjectIdentifier.init) == sourceID,
                   self.ensureDocumentResourceBudget(additionalEditableSources: content.assets, action: "编辑源素材") else { return }
             self.installEditableLayerDraft(content, layerID: layerID, surface: surface, sourceID: sourceID, version: version)
@@ -16742,7 +16406,7 @@ extension WorkspaceViewModel {
                 retainedBounds: workspace.document.cropRetention?.fullBounds,
                 makeImage: { Self.snapshotImage(from: $0, maxDimension: 600, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!) }
             ) { [weak self] content, result, retained in
-                guard let self, self.documentLifecycle.version == version,
+                guard let self, self.documentSession.version == version,
                       self.bootstrap.layerSurfaceStore.readTexture(for: surface).map(ObjectIdentifier.init) == sourceID else {
                     self?.showStatus(.init(kind: .error, message: "图层已改变，本次参数尚未应用")); return false
                 }
@@ -16779,7 +16443,7 @@ extension WorkspaceViewModel {
 
 // Branch orchestration lives in WorkspaceBranchController; these methods own document publication.
 extension WorkspaceViewModel {
-    var branchDocumentVersion: DocumentVersion { documentLifecycle.version }
+    var branchDocumentVersion: DocumentVersion { documentSession.version }
     var documentFileURL: URL? { currentProjectURL }
 
     func branchRecoveryRoot(sessionID: UUID, index: Int) -> URL {
@@ -16828,7 +16492,7 @@ extension WorkspaceViewModel {
             showStatus(.init(kind: .info, message: "请先退出简易模式，再接收其他文档的图层"))
             return false
         }
-        guard documentLifecycle.version == expectedVersion else {
+        guard documentSession.version == expectedVersion else {
             showStatus(.init(kind: .error, message: "主稿已改变，请重新选择需要合入的图层")); return false
         }
         do {
@@ -16906,10 +16570,37 @@ extension WorkspaceViewModel {
         isSessionActive = false
         bootstrap.documentFiles.unregister(self)
         editingSessions.disposeForReplacement()
-        recoveryCoordinator.invalidate()
-        cancelProjectOpen()
+        documentSession.close()
         pauseDrawingStatsTracking()
         closeReferenceImageFloatingPanel()
-        try? bootstrap.persistenceController.discardRecoveryProject()
+    }
+}
+
+extension WorkspaceViewModel: WorkspacePersistenceBoundary {
+    var isBrowsingHistory: Bool { historyPreviewOrigin != nil || isHistoryNavigating }
+    var isTimelapseBusy: Bool { timelapseRecorder.isBusy }
+    var hasPendingBrushCommits: Bool { bootstrap.strokeEngine.hasPendingBrushCommitJobs }
+
+    func finishRecoveryBrushWork() {
+        _ = flushBrushEditingBoundary(reason: "recoveryAutosave.maximumDeferral")
+    }
+
+    func prepareRecoveryCapture() throws -> QueuedRecoveryCapture {
+        try bootstrap.persistenceController.enqueueIncrementalRecovery(
+            referenceImages: try projectReferenceImagePayloads(),
+            savedSnapshots: persistentSavedSnapshotPayloads(),
+            previewTexture: try? makeVisibleCompositeTexture(waitUntilCompleted: false)
+        )
+    }
+
+    func claimDocumentFile(_ url: URL) throws -> UUID {
+        try bootstrap.documentFiles.claim(url, for: self)
+    }
+
+    func didSaveProject() {
+        refreshDocumentOverlayOnly()
+        persistBrushLibrary()
+        syncTimelapseDocumentContext()
+        syncDrawingStatsDocumentContext()
     }
 }

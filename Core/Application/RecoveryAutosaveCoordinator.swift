@@ -12,9 +12,6 @@ final class RecoveryAutosaveCoordinator {
     private var invalidationGeneration: UInt64 = 0
     var isWriting: Bool { writeTask != nil }
     var suppressScheduling = false
-    var waitingForTimelapse = false
-    var manualSaveAfterWrite = false
-    var manualSaveAfterTimelapse = false
     var onWriteFinished: ((Result<Bool, Error>) -> Void)?
 #if DEBUG
     var beforeInstall: (() -> Void)?
