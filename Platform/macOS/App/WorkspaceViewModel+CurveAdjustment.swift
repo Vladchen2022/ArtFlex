@@ -316,9 +316,7 @@ extension WorkspaceViewModel {
         }()
 
         if requiresPaintedMaskSession {
-            curveAdjustmentPreviewToken &+= 1
-            curveAdjustmentPreviewRenderInFlight = false
-            curveAdjustmentPreviewRenderNeedsResubmit = false
+            editingSessions.curves.invalidate()
             curveAdjustmentSession = makePaintedCurveAdjustmentSession(
                 layerID: layerID,
                 sourceTexture: sourceTexture,
@@ -327,7 +325,6 @@ extension WorkspaceViewModel {
         }
 
         curveAdjustmentStrokePacketCount = 0
-        curveAdjustmentPreviewRenderNeedsResubmit = false
         syncCurveAdjustmentOverlayState()
     }
 
@@ -721,20 +718,9 @@ extension WorkspaceViewModel {
             return false
         }()
 
-        if curveAdjustmentPreviewRenderInFlight {
-            curveAdjustmentPreviewRenderNeedsResubmit = true
-            return
-        }
-
-        if isPaintedMaskSession,
-           !force,
-           curveAdjustmentStrokePacketCount > 1,
-           !curveAdjustmentStrokePacketCount.isMultiple(of: 3) {
-            return
-        }
-
-        curveAdjustmentPreviewRenderInFlight = true
-        let previewToken = curveAdjustmentPreviewToken
+        let eligible = !isPaintedMaskSession || force || curveAdjustmentStrokePacketCount <= 1
+            || curveAdjustmentStrokePacketCount.isMultiple(of: 3)
+        guard let previewToken = editingSessions.curves.begin(eligible: eligible) else { return }
 
         curveAdjustmentRenderer.renderPreview(
             sourceTexture: sourceTexture,
@@ -748,11 +734,9 @@ extension WorkspaceViewModel {
         ) { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
-                guard self.curveAdjustmentPreviewToken == previewToken else { return }
-                self.curveAdjustmentPreviewRenderInFlight = false
+                guard let completion = self.editingSessions.curves.finish(previewToken) else { return }
                 self.colorAdjustmentRedrawRevision &+= 1
-                if self.curveAdjustmentPreviewRenderNeedsResubmit {
-                    self.curveAdjustmentPreviewRenderNeedsResubmit = false
+                if completion == .resubmit {
                     self.scheduleCurveAdjustmentPreviewUpdate(force: true)
                 }
             }
@@ -851,9 +835,7 @@ extension WorkspaceViewModel {
         curveAdjustmentAllowsIdleModeHotkeys = false
         curveAdjustmentBrushMode = .paint
         curveAdjustmentStrokePacketCount = 0
-        curveAdjustmentPreviewToken &+= 1
-        curveAdjustmentPreviewRenderInFlight = false
-        curveAdjustmentPreviewRenderNeedsResubmit = false
+        editingSessions.curves.invalidate()
         curveAdjustmentOverlayState = .inactive
         colorAdjustmentRedrawRevision &+= 1
     }

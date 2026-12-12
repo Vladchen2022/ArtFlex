@@ -2,55 +2,51 @@ import AppKit
 import os
 
 extension WorkspaceViewModel {
-    var isApplyingTransformCommit: Bool {
-        get { editingSessions.isApplyingTransformCommit }
-        set { editingSessions.isApplyingTransformCommit = newValue }
-    }
+    var isApplyingTransformCommit: Bool { editingSessions.transform.applying }
+    var transformCommitRequestID: UUID? { editingSessions.transform.requestID }
 
-    var transformCommitRequestID: UUID? {
-        get { editingSessions.transformCommitRequestID }
-        set { editingSessions.transformCommitRequestID = newValue }
+    func resetTransformInteraction() {
+        editingSessions.transform.reset()
+        freeTransformMoveLogCount = 0
+        transformPreviewRevision &+= 1
     }
 
     var freeTransformUsesImplicitSelection: Bool {
-        get { editingSessions.freeTransformUsesImplicitSelection }
-        set { editingSessions.freeTransformUsesImplicitSelection = newValue }
+        get { editingSessions.transform.draft.usesImplicitSelection }
+        set { editingSessions.transform.draft.usesImplicitSelection = newValue }
     }
 
     var activeMeshWarpDragControlPointIndices: Set<Int>? {
-        get { editingSessions.activeMeshWarpDragControlPointIndices }
-        set { editingSessions.activeMeshWarpDragControlPointIndices = newValue }
+        get { editingSessions.transform.draft.draggedIndices }
+        set { editingSessions.transform.draft.draggedIndices = newValue }
     }
 
     var transformState: TransformInteractionState {
-        get { editingSessions.transformState }
-        set { editingSessions.transformState = newValue }
+        get { editingSessions.transform.draft.state }
+        set { editingSessions.transform.draft.state = newValue }
     }
 
     var activeFreeTransformInteractionMode: FreeTransformInteractionMode? {
-        get { editingSessions.activeFreeTransformInteractionMode }
-        set { editingSessions.activeFreeTransformInteractionMode = newValue }
+        get { editingSessions.transform.draft.mode }
+        set { editingSessions.transform.draft.mode = newValue }
     }
 
     var isFreeTransformDragging: Bool {
-        get { editingSessions.isFreeTransformDragging }
-        set { editingSessions.isFreeTransformDragging = newValue }
+        get { editingSessions.transform.draft.dragging }
+        set { editingSessions.transform.draft.dragging = newValue }
     }
 
     var selectedMeshWarpControlPointIndices: Set<Int> {
-        get { editingSessions.selectedMeshWarpControlPointIndices }
-        set { editingSessions.selectedMeshWarpControlPointIndices = newValue }
+        get { editingSessions.transform.draft.indices }
+        set { editingSessions.transform.draft.indices = newValue }
     }
 
     var freeTransformPreview: FreeTransformPreview {
-        get { editingSessions.freeTransformPreview }
-        set { editingSessions.freeTransformPreview = newValue }
+        get { editingSessions.transform.draft.preview }
+        set { editingSessions.transform.draft.preview = newValue }
     }
 
-    var isTransformingSelection: Bool {
-        get { editingSessions.isTransformingSelection }
-        set { editingSessions.isTransformingSelection = newValue }
-    }
+    var isTransformingSelection: Bool { editingSessions.transform.active }
 
     func beginSelectionTransform(at start: CanvasPoint) {
         beginSelectionTransform(at: start, mode: .move)
@@ -132,7 +128,6 @@ extension WorkspaceViewModel {
             transformLogger.debug("[transform] overlayHiddenDuringMove=true")
         }
         setFreeTransformPreview(transformState.preview)
-        isTransformingSelection = transformState.isActive
         relayIdeationOperation(.beginSelectionTransform(
             start: start,
             mode: mode,
@@ -294,9 +289,7 @@ extension WorkspaceViewModel {
     }
 
     private func rejectTransformCommit() {
-        transformCommitRequestID = nil
-        isApplyingTransformCommit = false
-        transformState.destinationAfterApply = nil
+        editingSessions.transform.rejectCommit()
     }
 
     func applySelectionTransform() {
@@ -313,18 +306,14 @@ extension WorkspaceViewModel {
         }
         // A geometric preview can still be acquiring its exact antialiased mask.
         // Wait for that accepted selection, including pending boolean combinations.
-        let requestID = UUID()
-        transformCommitRequestID = requestID
-        isApplyingTransformCommit = true
+        let requestID = editingSessions.transform.beginCommit()
         let version = documentSession.version
         let epoch = rasterJobs.revision
         let target = workspace.document.activeLayerID
         let tool = workspace.toolSession.activeTool
         Task { [weak self] in
             await pendingSelection.value
-            guard let self, self.transformCommitRequestID == requestID else { return }
-            self.isApplyingTransformCommit = false
-            self.transformCommitRequestID = nil
+            guard let self, self.editingSessions.transform.finishWaiting(requestID) else { return }
             guard self.documentSession.version == version, self.rasterJobs.revision == epoch,
                   self.workspace.document.activeLayerID == target, self.workspace.toolSession.activeTool == tool else {
                 self.rejectTransformCommit()
@@ -359,32 +348,14 @@ extension WorkspaceViewModel {
         let applyStart = DispatchTime.now().uptimeNanoseconds
 
         guard !preview.isIdentity || meshWarpGrid?.isIdentity == false else {
-            transformState.reset()
-            setFreeTransformMeshWarpGrid(nil)
-            isFreeTransformDragging = false
-            activeFreeTransformInteractionMode = nil
-            freeTransformMoveLogCount = 0
-            transformLogger.debug("[transform] overlayHiddenDuringMove=false")
-            setFreeTransformPreview(.identity)
-            isTransformingSelection = false
-            freeTransformUsesImplicitSelection = false
-            implicitFreeTransformSelectionShape = nil
+            resetTransformInteraction()
             refresh()
             showStatus(.init(kind: .info, message: "没有变形"))
             return
         }
 
         guard let layerID = bootstrap.interactionController.activeEditableLayerID() else {
-            transformState.reset()
-            setFreeTransformMeshWarpGrid(nil)
-            isFreeTransformDragging = false
-            activeFreeTransformInteractionMode = nil
-            freeTransformMoveLogCount = 0
-            transformLogger.debug("[transform] overlayHiddenDuringMove=false")
-            setFreeTransformPreview(.identity)
-            isTransformingSelection = false
-            freeTransformUsesImplicitSelection = false
-            implicitFreeTransformSelectionShape = nil
+            resetTransformInteraction()
             showStatus(.init(kind: .info, message: "当前图层已锁定"))
             refresh()
             return
@@ -394,26 +365,16 @@ extension WorkspaceViewModel {
             let surfaceID = bootstrap.layerSurfaceStore.surfaceID(for: layerID),
             let texture = bootstrap.layerSurfaceStore.readTexture(for: surfaceID)
         else {
-            transformState.reset()
-            setFreeTransformMeshWarpGrid(nil)
-            isFreeTransformDragging = false
-            activeFreeTransformInteractionMode = nil
-            freeTransformMoveLogCount = 0
-            setFreeTransformPreview(.identity)
-            isTransformingSelection = false
-            freeTransformUsesImplicitSelection = false
-            implicitFreeTransformSelectionShape = nil
+            resetTransformInteraction()
             showStatus(.init(kind: .error, message: "无法访问当前图层"))
             refresh()
             return
         }
 
-        let requestID = UUID()
-        transformCommitRequestID = requestID
+        let requestID = editingSessions.transform.beginCommit()
         let capturedVersion = documentSession.version
         let capturedSelectionRevision = selectionRevision
         let sourceCursor = bootstrap.layerSurfaceStore.changeJournal(for: .init(layerID: layerID, kind: .content)).cursor
-        isApplyingTransformCommit = true
         let capturedPreview = preview
         let capturedMeshWarpGrid = meshWarpGrid
         let buildStart = DispatchTime.now().uptimeNanoseconds
@@ -499,21 +460,10 @@ extension WorkspaceViewModel {
                     self.rejectTransformCommit()
                     return
                 }
-                self.transformCommitRequestID = nil
                 self.bootstrap.layerSurfaceStore.swapTexture(for: surfaceID, with: targetTexture)
 
                 let destination = self.transformState.destinationAfterApply
-                self.isApplyingTransformCommit = false
-                self.transformState.reset()
-                self.setFreeTransformMeshWarpGrid(nil)
-                self.isFreeTransformDragging = false
-                self.activeFreeTransformInteractionMode = nil
-                self.freeTransformMoveLogCount = 0
-                self.transformLogger.debug("[transform] overlayHiddenDuringMove=false")
-                self.setFreeTransformPreview(.identity)
-                self.isTransformingSelection = false
-                self.freeTransformUsesImplicitSelection = false
-                self.implicitFreeTransformSelectionShape = nil
+                self.resetTransformInteraction()
 
                 self.bootstrap.workspaceStore.updateSelection { selection in
                     if shouldClearSelection {

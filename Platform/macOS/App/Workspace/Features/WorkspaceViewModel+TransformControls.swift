@@ -4,13 +4,13 @@ import os
 
 extension WorkspaceViewModel {
     var implicitFreeTransformSelectionShape: SelectionShape? {
-        get { editingSessions.implicitFreeTransformSelectionShape }
-        set { editingSessions.implicitFreeTransformSelectionShape = newValue }
+        get { editingSessions.transform.draft.implicitShape }
+        set { editingSessions.transform.draft.implicitShape = newValue }
     }
 
     private(set) var freeTransformMeshWarpGrid: MeshWarpGrid? {
-        get { editingSessions.freeTransformMeshWarpGrid }
-        set { editingSessions.freeTransformMeshWarpGrid = newValue }
+        get { editingSessions.transform.draft.mesh }
+        set { editingSessions.transform.draft.mesh = newValue }
     }
 
     func cancelSelectionTransform() {
@@ -20,16 +20,6 @@ extension WorkspaceViewModel {
     }
 
     func cancelSelectionTransform(clearSelectionAfterCancel: Bool) {
-        transformCommitRequestID = nil
-        isApplyingTransformCommit = false
-        transformState.reset()
-        setFreeTransformMeshWarpGrid(nil)
-        isFreeTransformDragging = false
-        activeFreeTransformInteractionMode = nil
-        freeTransformMoveLogCount = 0
-        transformLogger.debug("[transform] overlayHiddenDuringMove=false")
-        setFreeTransformPreview(.identity)
-        isTransformingSelection = transformState.isActive
         let shouldClearSelection = clearSelectionAfterCancel || freeTransformUsesImplicitSelection
 
         if shouldClearSelection {
@@ -37,8 +27,7 @@ extension WorkspaceViewModel {
                 selection = .empty
             }
         }
-        freeTransformUsesImplicitSelection = false
-        implicitFreeTransformSelectionShape = nil
+        resetTransformInteraction()
 
         refresh()
         showStatus(.init(kind: .info, message: "已取消变形"))
@@ -179,7 +168,6 @@ extension WorkspaceViewModel {
         ensureWholeLayerInteractionBoundsAvailableIfNeeded(for: state)
         activateImplicitFreeTransformSelectionIfNeeded()
         guard effectiveTransformOperationShape != nil else {
-            isTransformingSelection = transformState.isActive
             return
         }
         if !transformState.isActive {
@@ -190,7 +178,6 @@ extension WorkspaceViewModel {
         if freeTransformToolMode == .mesh {
             ensureFreeTransformMeshWarpGridIfNeeded()
         }
-        isTransformingSelection = transformState.isActive
     }
 
     var hidesImplicitFreeTransformSelectionOverlay: Bool {

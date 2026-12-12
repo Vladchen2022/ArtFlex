@@ -3,43 +3,43 @@ import AppKit
 
 extension WorkspaceViewModel {
     private var textureFillGestureState: TextureFillGestureState? {
-        get { editingSessions.textureFillGestureState }
-        set { editingSessions.textureFillGestureState = newValue }
+        get { editingSessions.texture.gesture }
+        set { editingSessions.texture.gesture = newValue }
     }
 
     private var textureAdjustmentOriginal: MTLTexture? {
-        get { editingSessions.textureAdjustmentOriginal }
-        set { editingSessions.textureAdjustmentOriginal = newValue }
+        get { editingSessions.texture.original }
+        set { editingSessions.texture.original = newValue }
     }
 
     private var textureAdjustmentInitialFill: RecentTextureFill? {
-        get { editingSessions.textureAdjustmentInitialFill }
-        set { editingSessions.textureAdjustmentInitialFill = newValue }
+        get { editingSessions.texture.initial }
+        set { editingSessions.texture.initial = newValue }
     }
 
     var canAdjustRecentTextureFill: Bool {
-        get { editingSessions.canAdjustRecentTextureFill }
-        set { editingSessions.canAdjustRecentTextureFill = newValue }
+        get { editingSessions.texture.adjustable }
+        set { editingSessions.texture.adjustable = newValue }
     }
 
     var textureAdjustmentSettings: TextureFillTipSettings? {
-        get { editingSessions.textureAdjustmentSettings }
-        set { editingSessions.textureAdjustmentSettings = newValue }
+        get { editingSessions.texture.settings }
+        set { editingSessions.texture.settings = newValue }
     }
 
     var textureAdjustmentError: String? {
-        get { editingSessions.textureAdjustmentError }
-        set { editingSessions.textureAdjustmentError = newValue }
+        get { editingSessions.texture.error }
+        set { editingSessions.texture.error = newValue }
     }
 
     var isTextureAdjustmentComputing: Bool {
-        get { editingSessions.isTextureAdjustmentComputing }
-        set { editingSessions.isTextureAdjustmentComputing = newValue }
+        get { editingSessions.texture.computing }
+        set { editingSessions.texture.computing = newValue }
     }
 
     private var recentTextureFill: RecentTextureFill? {
-        get { editingSessions.recentTextureFill }
-        set { editingSessions.recentTextureFill = newValue }
+        get { editingSessions.texture.recent }
+        set { editingSessions.texture.recent = newValue }
     }
 
     func beginTextureFillGesture(at point: CanvasPoint) -> Bool {
@@ -550,12 +550,6 @@ extension WorkspaceViewModel {
     }
 
     func discardRecentTextureFill() {
-        textureAdjustmentCoordinator.cancel()
-        isTextureAdjustmentComputing = false
-        textureAdjustmentInitialFill = nil
-        recentTextureFill = nil
-        textureAdjustmentSettings = nil
-        textureAdjustmentOriginal = nil
-        canAdjustRecentTextureFill = false
+        editingSessions.texture.discardAdjustment()
     }
 }

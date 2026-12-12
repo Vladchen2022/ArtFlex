@@ -12,12 +12,18 @@ struct EditingSessionOwnershipTests {
 
     @Test @MainActor func disposalInvalidatesTasksGPURequestsAndDraftsTogether() async throws {
         let sessions = WorkspaceEditingSessions()
-        let cancellation = WorkCancellation()
-        sessions.bucketFillCancellation = cancellation
-        sessions.isBucketFillInProgress = true
-        sessions.transformCommitRequestID = UUID()
-        sessions.isApplyingTransformCommit = true
-        sessions.colorAdjustmentPreviewRenderInFlight = true
+        let (started, signal) = AsyncStream<WorkCancellation>.makeStream()
+        sessions.bucket.submit { token in
+            signal.yield(token)
+            while !token.isCancelled { Thread.sleep(forTimeInterval: 0.001) }
+            try token.check()
+        } completion: { _ in Issue.record("Cancelled fill published") }
+        var iterator = started.makeAsyncIterator()
+        let cancellation = try #require(await iterator.next())
+        _ = sessions.transform.beginCommit()
+        _ = sessions.color.begin()
+        let colorToken = sessions.color.token
+        let curveToken = sessions.curves.token
         sessions.isPreparingDocumentEdit = true
         var published = false
         sessions.preparation.submit { token in
@@ -28,9 +34,9 @@ struct EditingSessionOwnershipTests {
         sessions.disposeForReplacement()
         try await Task.sleep(for: .milliseconds(30))
         #expect(cancellation.isCancelled && !published)
-        #expect(sessions.transformCommitRequestID == nil)
-        #expect(sessions.colorAdjustmentPreviewToken == 1 && sessions.curveAdjustmentPreviewToken == 1)
-        #expect(!sessions.colorAdjustmentPreviewRenderInFlight && !sessions.preparation.isRunning)
+        #expect(!sessions.transform.applying && !sessions.bucket.isRunning)
+        #expect(sessions.color.token != colorToken && sessions.curves.token != curveToken)
+        #expect(!sessions.color.rendering && !sessions.preparation.isRunning)
         #expect(sessions.persistenceActivity.isEmpty && sessions.generation == 1)
     }
 
@@ -104,5 +110,24 @@ struct EditingSessionOwnershipTests {
         #expect(vm.workspace.document.layer(vm.workspace.document.activeLayerID)?.editableContent == nil)
         vm.redo()
         #expect(vm.workspace.document.layer(vm.workspace.document.activeLayerID)?.editableContent != nil)
+    }
+
+    @Test @MainActor func oldCallbacksCannotFinishReplacementPreviews() throws {
+        let edits = WorkspaceEditingSessions()
+        let old = try #require(edits.color.begin())
+        #expect(edits.color.begin() == nil)
+        #expect(edits.color.finish(old) == .resubmit)
+        let current = try #require(edits.color.begin())
+        #expect(edits.color.finish(old) == nil)
+        #expect(edits.color.rendering)
+        #expect(edits.color.finish(current) == .publish)
+        #expect(edits.color.finish(current) == nil)
+        let stale = edits.transform.beginCommit()
+        edits.disposeForReplacement()
+        let live = edits.transform.beginCommit()
+        #expect(!edits.transform.finishWaiting(stale))
+        #expect(edits.transform.applying)
+        #expect(edits.transform.finishWaiting(live))
+        #expect(!edits.transform.applying)
     }
 }

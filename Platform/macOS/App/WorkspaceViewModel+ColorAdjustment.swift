@@ -335,7 +335,6 @@ extension WorkspaceViewModel {
         }
 
         colorAdjustmentStrokePacketCount = 0
-        colorAdjustmentPreviewRenderNeedsResubmit = false
         syncColorAdjustmentOverlayState()
     }
 
@@ -844,20 +843,9 @@ extension WorkspaceViewModel {
             return false
         }()
 
-        if colorAdjustmentPreviewRenderInFlight {
-            colorAdjustmentPreviewRenderNeedsResubmit = true
-            return
-        }
-
-        if isPaintedMaskSession,
-           !force,
-           colorAdjustmentStrokePacketCount > 1,
-           !colorAdjustmentStrokePacketCount.isMultiple(of: 3) {
-            return
-        }
-
-        colorAdjustmentPreviewRenderInFlight = true
-        let previewToken = colorAdjustmentPreviewToken
+        let eligible = !isPaintedMaskSession || force || colorAdjustmentStrokePacketCount <= 1
+            || colorAdjustmentStrokePacketCount.isMultiple(of: 3)
+        guard let previewToken = editingSessions.color.begin(eligible: eligible) else { return }
 
         colorAdjustmentRenderer.renderPreview(
             sourceTexture: sourceTexture,
@@ -877,11 +865,9 @@ extension WorkspaceViewModel {
         ) { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
-                guard self.colorAdjustmentPreviewToken == previewToken else { return }
-                self.colorAdjustmentPreviewRenderInFlight = false
+                guard let completion = self.editingSessions.color.finish(previewToken) else { return }
                 self.colorAdjustmentRedrawRevision &+= 1
-                if self.colorAdjustmentPreviewRenderNeedsResubmit {
-                    self.colorAdjustmentPreviewRenderNeedsResubmit = false
+                if completion == .resubmit {
                     self.scheduleColorAdjustmentPreviewUpdate(force: true)
                 }
             }
@@ -963,9 +949,7 @@ extension WorkspaceViewModel {
     }
 
     private func invalidateColorAdjustmentPreview() {
-        colorAdjustmentPreviewToken &+= 1
-        colorAdjustmentPreviewRenderInFlight = false
-        colorAdjustmentPreviewRenderNeedsResubmit = false
+        editingSessions.color.invalidate()
     }
 
     private func clearCommittedSelectionAfterColorAdjustmentApply() {

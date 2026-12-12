@@ -2,25 +2,7 @@ import AppKit
 @preconcurrency import Metal
 
 extension WorkspaceViewModel {
-    private var bucketFillCancellation: WorkCancellation? {
-        get { editingSessions.bucketFillCancellation }
-        set { editingSessions.bucketFillCancellation = newValue }
-    }
-
-    private var bucketFillTask: Task<Void, Never>? {
-        get { editingSessions.bucketFillTask }
-        set { editingSessions.bucketFillTask = newValue }
-    }
-
-    private var bucketFillRequestID: UInt64 {
-        get { editingSessions.bucketFillRequestID }
-        set { editingSessions.bucketFillRequestID = newValue }
-    }
-
-    private(set) var isBucketFillInProgress: Bool {
-        get { editingSessions.isBucketFillInProgress }
-        set { editingSessions.isBucketFillInProgress = newValue }
-    }
+    var isBucketFillInProgress: Bool { editingSessions.bucket.isRunning }
 
     func setFillTolerance(_ tolerance: Float) {
         fillSettings.tolerance = tolerance.isFinite ? min(max(tolerance, 0), 1) : 0
@@ -227,49 +209,34 @@ extension WorkspaceViewModel {
         let engineBox = WorkspaceUncheckedBox(bootstrap.bucketFillEngine)
         let referenceTextureBox = referenceTexture.map(WorkspaceUncheckedBox.init)
         let capturedFillSettings = fillSettings
-        let cancellation = WorkCancellation()
-        bucketFillCancellation = cancellation
-
-        bucketFillRequestID &+= 1
-        let requestID = bucketFillRequestID
-        isBucketFillInProgress = true
         showStatus(.init(kind: .info, message: referenceTexture == nil ? "正在填充区域…" : "正在按参考图层填充区域…"))
 
-        bucketFillTask = Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) {
-                Result {
-                    if let referenceTextureBox {
-                        try engineBox.value.makeReferencedFillPlan(
-                            layerID: layerID,
-                            destinationTexture: frozenDestination.texture,
-                            referenceTexture: referenceTextureBox.value,
-                            at: point,
-                            color: capturedColor,
-                            alphaLockEnabled: capturedAlphaLock,
-                            selectionShape: capturedSelection,
-                            settings: capturedFillSettings, cancellation: cancellation
-                        )
-                    } else {
-                        try engineBox.value.makeFillPlan(
-                            layerID: layerID,
-                            texture: frozenDestination.texture,
-                            at: point,
-                            color: capturedColor,
-                            alphaLockEnabled: capturedAlphaLock,
-                            selectionShape: capturedSelection,
-                            isKnownTransparent: capturedKnownTransparent,
-                            settings: capturedFillSettings, cancellation: cancellation
-                        )
-                    }
-                }
-            }.value
-
-            guard let self, self.bucketFillRequestID == requestID else { return }
-            self.bucketFillTask = nil
-            self.bucketFillCancellation = nil
-            self.isBucketFillInProgress = false
-            guard !Task.isCancelled else { return }
-
+        editingSessions.bucket.submit { cancellation -> BucketFillPlan? in
+            if let referenceTextureBox {
+                try engineBox.value.makeReferencedFillPlan(
+                    layerID: layerID,
+                    destinationTexture: frozenDestination.texture,
+                    referenceTexture: referenceTextureBox.value,
+                    at: point,
+                    color: capturedColor,
+                    alphaLockEnabled: capturedAlphaLock,
+                    selectionShape: capturedSelection,
+                    settings: capturedFillSettings, cancellation: cancellation
+                )
+            } else {
+                try engineBox.value.makeFillPlan(
+                    layerID: layerID,
+                    texture: frozenDestination.texture,
+                    at: point,
+                    color: capturedColor,
+                    alphaLockEnabled: capturedAlphaLock,
+                    selectionShape: capturedSelection,
+                    isKnownTransparent: capturedKnownTransparent,
+                    settings: capturedFillSettings, cancellation: cancellation
+                )
+            }
+        } completion: { [weak self] result in
+            guard let self else { return }
             guard
                 self.canvasContentRevision == capturedRevision,
                 self.selectionRevision == capturedSelectionRevision,
@@ -296,12 +263,7 @@ extension WorkspaceViewModel {
     }
 
     func cancelBucketFill() {
-        bucketFillCancellation?.cancel()
-        bucketFillCancellation = nil
-        bucketFillTask?.cancel()
-        bucketFillTask = nil
-        bucketFillRequestID &+= 1
-        isBucketFillInProgress = false
+        editingSessions.bucket.cancel()
         showStatus(.init(kind: .info, message: "已取消填充，画布未改变"))
     }
 

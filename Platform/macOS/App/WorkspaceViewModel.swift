@@ -83,7 +83,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     @Published var isCommandSearchPresented = false
     @Published var historyPreviewImages: [UUID: CGImage] = [:]
     var selectionPreviewCoordinator: LatestPreviewCoordinator<SelectionShape?> { editingSessions.selectionPreview }
-    var textureAdjustmentCoordinator: LatestPreviewCoordinator<WorkspaceUncheckedBox<MTLTexture>> { editingSessions.texturePreview }
+    var textureAdjustmentCoordinator: LatestPreviewCoordinator<WorkspaceUncheckedBox<MTLTexture>> { editingSessions.texture.previews }
     private(set) lazy var textureAdjustmentRenderer = TextureAdjustmentRenderer(metal: bootstrap.metalContext, serializer: bootstrap.textureSerializer)
     private var filePanelObservation: AnyCancellable?
     var historyPreviewImageTask: Task<Void, Never>?
@@ -202,6 +202,10 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             if self.canUndo != history.canUndo { self.canUndo = history.canUndo }
             if self.canRedo != history.canRedo { self.canRedo = history.canRedo }
             for id in layers { self.thumbnails.invalidate(id) }
+            if layers.contains(self.workspace.document.activeLayerID) {
+                self.syncColorAdjustmentSessionToCurrentContextIfNeeded()
+                self.syncCurveAdjustmentSessionToCurrentContextIfNeeded()
+            }
             self.refreshCanvasContentOnly()
         }
     )
@@ -424,33 +428,15 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     var brightnessAdjustmentEditorMode: BrightnessAdjustmentEditorMode = .colorParameters
     var colorAdjustmentBrushMode: ColorAdjustmentBrushMode = .paint
     var colorAdjustmentStrokePacketCount = 0
-    var colorAdjustmentPreviewRenderInFlight: Bool {
-        get { editingSessions.colorAdjustmentPreviewRenderInFlight }
-        set { editingSessions.colorAdjustmentPreviewRenderInFlight = newValue }
-    }
-    var colorAdjustmentPreviewRenderNeedsResubmit: Bool {
-        get { editingSessions.colorAdjustmentPreviewRenderNeedsResubmit }
-        set { editingSessions.colorAdjustmentPreviewRenderNeedsResubmit = newValue }
-    }
-    var colorAdjustmentPreviewToken: UInt64 {
-        get { editingSessions.colorAdjustmentPreviewToken }
-        set { editingSessions.colorAdjustmentPreviewToken = newValue }
-    }
+    var colorAdjustmentPreviewRenderInFlight: Bool { editingSessions.color.rendering }
+    var colorAdjustmentPreviewRenderNeedsResubmit: Bool { editingSessions.color.needsResubmit }
+    var colorAdjustmentPreviewToken: UInt64 { editingSessions.color.token }
     var colorAdjustmentAllowsIdleModeHotkeys = false
     var curveAdjustmentBrushMode: CurveAdjustmentBrushMode = .paint
     var curveAdjustmentStrokePacketCount = 0
-    var curveAdjustmentPreviewRenderInFlight: Bool {
-        get { editingSessions.curveAdjustmentPreviewRenderInFlight }
-        set { editingSessions.curveAdjustmentPreviewRenderInFlight = newValue }
-    }
-    var curveAdjustmentPreviewRenderNeedsResubmit: Bool {
-        get { editingSessions.curveAdjustmentPreviewRenderNeedsResubmit }
-        set { editingSessions.curveAdjustmentPreviewRenderNeedsResubmit = newValue }
-    }
-    var curveAdjustmentPreviewToken: UInt64 {
-        get { editingSessions.curveAdjustmentPreviewToken }
-        set { editingSessions.curveAdjustmentPreviewToken = newValue }
-    }
+    var curveAdjustmentPreviewRenderInFlight: Bool { editingSessions.curves.rendering }
+    var curveAdjustmentPreviewRenderNeedsResubmit: Bool { editingSessions.curves.needsResubmit }
+    var curveAdjustmentPreviewToken: UInt64 { editingSessions.curves.token }
     var curveAdjustmentAllowsIdleModeHotkeys = false
 #if DEBUG
     var debugColorAdjustmentResolutionDecisionOverride: ColorAdjustmentResolutionDecision?

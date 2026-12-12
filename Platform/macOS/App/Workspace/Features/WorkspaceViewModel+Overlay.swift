@@ -2,18 +2,18 @@ import AppKit
 
 extension WorkspaceViewModel {
     var curveAdjustmentSession: CurveAdjustmentSession? {
-        get { editingSessions.curveAdjustmentSession }
-        set { editingSessions.curveAdjustmentSession = newValue }
+        get { editingSessions.curves.value }
+        set { editingSessions.curves.value = newValue }
     }
 
     var colorAdjustmentSession: ColorAdjustmentSession? {
-        get { editingSessions.colorAdjustmentSession }
-        set { editingSessions.colorAdjustmentSession = newValue }
+        get { editingSessions.color.value }
+        set { editingSessions.color.value = newValue }
     }
 
     var transformPreviewOffset: CanvasPoint {
-        get { editingSessions.transformPreviewOffset }
-        set { editingSessions.transformPreviewOffset = newValue }
+        get { editingSessions.transform.draft.offset }
+        set { editingSessions.transform.draft.offset = newValue }
     }
 
     private var hidesSelectionOverlayForAdjustmentPreview: Bool {

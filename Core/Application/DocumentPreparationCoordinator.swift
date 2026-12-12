@@ -5,7 +5,10 @@ import Foundation
 @MainActor
 final class DocumentPreparationCoordinator {
     private var task: Task<Void, Never>?
-    private var cancellation: WorkCancellation?
+    var onActivityChange: (() -> Void)?
+    private var cancellation: WorkCancellation? {
+        willSet { if (cancellation == nil) != (newValue == nil) { onActivityChange?() } }
+    }
     private var request = UUID()
     private let worker = PreviewWorker()
     var isRunning: Bool { cancellation != nil }
