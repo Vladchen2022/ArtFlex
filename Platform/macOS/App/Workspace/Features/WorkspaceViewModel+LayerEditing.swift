@@ -24,7 +24,7 @@ extension WorkspaceViewModel {
            !commitPendingStraightLine() {
             return
         }
-        _ = flushBrushEditingBoundary(reason: "selectLayer")
+        guard flushBrushEditingBoundary(reason: "selectLayer") else { return }
         adjustmentLayerCheckpointResetTask?.cancel()
         adjustmentLayerCheckpointResetTask = nil
         adjustmentLayerCheckpointLayerID = nil
@@ -112,7 +112,7 @@ extension WorkspaceViewModel {
     func invertActiveLayerMask() {
         let layerID = workspace.document.activeLayerID
         guard workspace.document.layer(layerID)?.mask != nil,
-              finishBrushWorkBeforePixelEdit(reason: "layerMask.invert"),
+              flushBrushEditingBoundary(reason: "layerMask.invert"),
               let texture = bootstrap.layerSurfaceStore.readMaskTexture(for: layerID) else { return }
         do {
             let retained = try RetainedCropLayerOperations.mask(document: workspace.document, layerID: layerID)
@@ -240,7 +240,7 @@ extension WorkspaceViewModel {
         if let editingID = layerOpacityEdit?.layerID, editingID != layerID {
             endLayerOpacityChange(editingID)
         }
-        _ = flushBrushEditingBoundary(reason: "setLayerOpacity")
+        guard flushBrushEditingBoundary(reason: "setLayerOpacity") else { return }
         if layerOpacityEdit?.didMutate != true {
             guard checkpointHistoryIfPossible(captureMode: .metadataOnly) else { return }
         }
@@ -281,7 +281,7 @@ extension WorkspaceViewModel {
         unchangedMessage: String? = nil,
         _ change: (inout ArtDocument) -> Bool
     ) -> Bool {
-        _ = flushBrushEditingBoundary(reason: "commitLayerMetadataChange")
+        guard flushBrushEditingBoundary(reason: "commitLayerMetadataChange") else { return false }
         var candidate = bootstrap.workspaceStore.state.document
         guard change(&candidate) else {
             if let unchangedMessage { showStatus(.init(kind: .info, message: unchangedMessage)) }
@@ -330,7 +330,7 @@ extension WorkspaceViewModel {
     func canvasLayerPickCandidates(at point: CanvasPoint, requestID: UUID) async throws -> [CanvasLayerPickCandidate] {
         guard isSessionActive, !hasModalEditSession, !isWorkflowAdjustmentActive,
               documentPersistenceBlockReason(action: "查找图层") == nil,
-              (!hasPendingBrushEdits || finishBrushWorkBeforePixelEdit(reason: "layer.pick")) else {
+              (!hasPendingBrushEdits || flushBrushEditingBoundary(reason: "layer.pick")) else {
             throw CanvasResourceError(message: "请先完成或取消当前编辑，再查找图层")
         }
         let context = WorkspaceEditingSessions.LayerPickContext(id: requestID,

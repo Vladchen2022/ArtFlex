@@ -1656,7 +1656,7 @@ private func makeDocument(canvasSize: CanvasSize) -> ArtDocument {
     )
 }
 
-private func currentPhysFootprintBytes() -> UInt64 {
+func currentPhysFootprintBytes() -> UInt64 {
     var info = task_vm_info_data_t()
     var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<natural_t>.size)
     let result: kern_return_t = withUnsafeMutablePointer(to: &info) { infoPointer in

@@ -24,7 +24,7 @@ extension WorkspaceViewModel {
 
     func exitGeneratorMode(showFeedback: Bool = true) {
         guard isGeneratorStrokeModeEnabled || isGeneratorRegionSelectionArmed else { return }
-        _ = drainPendingBrushCommitsIfNeeded(resetLiveSession: true)
+        guard flushBrushEditingBoundary(reason: "Generator.change") else { return }
         isGeneratorStrokeModeEnabled = false
         isGeneratorRegionSelectionArmed = false
         generatorStrokeSession = .init()
@@ -94,7 +94,7 @@ extension WorkspaceViewModel {
     }
 
     func applyGeneratorToActiveLayer(clearSelectionAfterApply: Bool = false) {
-        guard finishBrushWorkBeforePixelEdit(reason: "generator.apply") else { return }
+        guard flushBrushEditingBoundary(reason: "generator.apply") else { return }
         guard let layerID = bootstrap.interactionController.activeEditableLayerID() else {
             showStatus(.init(kind: .info, message: "当前图层已锁定"))
             return

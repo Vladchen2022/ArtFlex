@@ -114,7 +114,7 @@ extension WorkspaceViewModel {
             }
             return
         case .discard:
-            _ = flushBrushEditingBoundary(reason: "createNewCanvas.discard")
+            guard flushBrushEditingBoundary(reason: "createNewCanvas.discard") else { return }
             break
         }
 

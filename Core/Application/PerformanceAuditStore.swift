@@ -203,12 +203,10 @@ final class PerformanceAuditStore: @unchecked Sendable {
             lock.unlock()
             return
         }
-        var samples = durationsMs[key, default: []]
-        if samples.count >= Self.maxSamplesPerKey {
-            samples.removeFirst(samples.count / 2)
+        if durationsMs[key, default: []].count >= Self.maxSamplesPerKey {
+            durationsMs[key, default: []].removeFirst(Self.maxSamplesPerKey / 2)
         }
-        samples.append(ms)
-        durationsMs[key] = samples
+        durationsMs[key, default: []].append(ms)
         lock.unlock()
     }
 
@@ -218,12 +216,10 @@ final class PerformanceAuditStore: @unchecked Sendable {
             lock.unlock()
             return
         }
-        var samples = integerSamples[key, default: []]
-        if samples.count >= Self.maxSamplesPerKey {
-            samples.removeFirst(samples.count / 2)
+        if integerSamples[key, default: []].count >= Self.maxSamplesPerKey {
+            integerSamples[key, default: []].removeFirst(Self.maxSamplesPerKey / 2)
         }
-        samples.append(value)
-        integerSamples[key] = samples
+        integerSamples[key, default: []].append(value)
         lock.unlock()
     }
 

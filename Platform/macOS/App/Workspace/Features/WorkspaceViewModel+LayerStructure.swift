@@ -4,7 +4,7 @@ import AppKit
 extension WorkspaceViewModel {
     func prepareLayerDocument() throws -> LayerDocumentPreparation {
         guard !isWorkflowAdjustmentActive else { throw CanvasResourceError(message: "请先应用或取消当前调整") }
-        _ = flushBrushEditingBoundary(reason: "prepareLayerDocument")
+        try requireCommittedBrush(reason: "prepareLayerDocument")
         return try LayerDocumentPreparation(document: bootstrap.workspaceStore.state.document,
             source: bootstrap.layerSurfaceStore, metal: bootstrap.metalContext)
     }
@@ -339,7 +339,7 @@ extension WorkspaceViewModel {
             return
         }
 
-        _ = flushBrushEditingBoundary(reason: "stampVisibleLayers")
+        guard flushBrushEditingBoundary(reason: "stampVisibleLayers") else { return }
         let visible = VisibleLayerStack(workspace.document)
         guard visible.layers.contains(where: { (visible.states[$0.id]?.opacity ?? 0) > 0 }) else {
             showStatus(.init(kind: .info, message: "当前没有可盖印的可见图层"))

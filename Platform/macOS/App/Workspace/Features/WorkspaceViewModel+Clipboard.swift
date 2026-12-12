@@ -8,7 +8,7 @@ extension WorkspaceViewModel {
             return
         }
 
-        guard finishBrushWorkBeforePixelEdit(reason: "copyPixels") else { return }
+        guard flushBrushEditingBoundary(reason: "copyPixels") else { return }
 
         guard let texture = activeLayerTextureForPixelClipboard(requireEditableLayer: false) else {
             return
@@ -37,7 +37,7 @@ extension WorkspaceViewModel {
             return
         }
 
-        guard finishBrushWorkBeforePixelEdit(reason: "copyMergedPixels") else { return }
+        guard flushBrushEditingBoundary(reason: "copyMergedPixels") else { return }
         let visible = VisibleLayerStack(workspace.document)
         guard visible.layers.contains(where: { (visible.states[$0.id]?.opacity ?? 0) > 0 }) else {
             showStatus(.init(kind: .info, message: "当前没有可合并拷贝的可见图层"))
@@ -75,7 +75,7 @@ extension WorkspaceViewModel {
             return
         }
 
-        guard finishBrushWorkBeforePixelEdit(reason: "cutPixels") else { return }
+        guard flushBrushEditingBoundary(reason: "cutPixels") else { return }
 
         guard let texture = activeLayerTextureForPixelClipboard(requireEditableLayer: true) else {
             return
@@ -110,7 +110,7 @@ extension WorkspaceViewModel {
             return
         }
 
-        guard finishBrushWorkBeforePixelEdit(reason: "pastePixels") else { return }
+        guard flushBrushEditingBoundary(reason: "pastePixels") else { return }
 
         guard let payload = bootstrap.pixelClipboardController.preferredPayload() else {
             showStatus(.init(kind: .info, message: "剪贴板中没有可粘贴的像素"))
@@ -155,7 +155,7 @@ extension WorkspaceViewModel {
             return false
         }
 
-        guard finishBrushWorkBeforePixelEdit(reason: "importDroppedCanvasImage") else { return false }
+        guard flushBrushEditingBoundary(reason: "importDroppedCanvasImage") else { return false }
 
         guard let payload = bootstrap.pixelClipboardController.canvasImportPayload(
             from: image,

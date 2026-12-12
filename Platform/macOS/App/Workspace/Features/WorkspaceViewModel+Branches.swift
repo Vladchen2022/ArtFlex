@@ -22,7 +22,7 @@ extension WorkspaceViewModel {
 
     func captureForBranch() throws -> QueuedProjectCapture {
         guard !isWorkflowAdjustmentActive, canBeginDocumentPersistence(action: "保留方案"),
-              finishBrushWorkBeforePixelEdit(reason: "branch.capture") else {
+              flushBrushEditingBoundary(reason: "branch.capture") else {
             throw CanvasResourceError(message: "请先完成当前编辑，再保存方案")
         }
         var capture = try bootstrap.persistenceController.enqueueProjectCapture(referenceImages: projectReferenceImagePayloads(),

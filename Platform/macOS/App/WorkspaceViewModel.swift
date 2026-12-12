@@ -189,6 +189,22 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         }
     }
     var isHistoryNavigating: Bool { historyNavigator.isHistoryNavigating }
+    private(set) lazy var brushCommits = WorkspaceBrushCommits(
+        engine: bootstrap.strokeEngine, history: bootstrap.historyController,
+        queue: bootstrap.metalContext.commandQueue,
+        ready: { [weak self] in
+            self?.opportunisticallyDrainBrushCommits(hadLiveBrushWorkThisFrame: false)
+        },
+        published: { [weak self] layers in
+            guard let self else { return }
+            self.hasUnsavedChanges = true
+            let history = self.bootstrap.historyController
+            if self.canUndo != history.canUndo { self.canUndo = history.canUndo }
+            if self.canRedo != history.canRedo { self.canRedo = history.canRedo }
+            for id in layers { self.thumbnails.invalidate(id) }
+            self.refreshCanvasContentOnly()
+        }
+    )
     private(set) lazy var historyNavigator = WorkspaceHistoryNavigator(
         history: bootstrap.historyController, session: documentSession, editor: self,
         onChange: { [weak self] in self?.objectWillChange.send() }

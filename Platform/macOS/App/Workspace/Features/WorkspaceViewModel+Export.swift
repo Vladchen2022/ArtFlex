@@ -30,7 +30,7 @@ extension WorkspaceViewModel {
     }
 
     func exportPNG(to fileURL: URL) throws {
-        _ = flushBrushEditingBoundary(reason: "exportPNG")
+        try requireCommittedBrush(reason: "exportPNG")
         let compositeTexture = try makeVisibleCompositeTexture()
         try bootstrap.pngExporter.export(texture: compositeTexture, to: fileURL)
     }

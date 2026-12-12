@@ -52,7 +52,7 @@ extension WorkspaceViewModel {
         }
 
         if timelapseRecorder.isRecording {
-            _ = flushBrushEditingBoundary(reason: "stopTimelapse")
+            guard flushBrushEditingBoundary(reason: "stopTimelapse") else { return }
             timelapseRecorder.stopRecording(suppressAutoStart: true)
             if let failure = timelapseRecorder.lastFailureMessage {
                 showStatus(.init(kind: .error, message: failure))
@@ -68,7 +68,7 @@ extension WorkspaceViewModel {
         }
 
         do {
-            _ = flushBrushEditingBoundary(reason: "startTimelapse")
+            guard flushBrushEditingBoundary(reason: "startTimelapse") else { return }
             let sessionDirectory = try timelapseRecorder.startRecording(
                 documentName: workspace.document.metadata.name,
                 documentFileURL: currentProjectURL

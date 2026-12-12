@@ -5,7 +5,7 @@ extension WorkspaceViewModel {
     func applyLinearGradient(geometry: LinearGradientGeometry) {
         var submitted = false
         defer { if !submitted { deferredGradientAction = nil } }
-        guard finishBrushWorkBeforePixelEdit(reason: "gradient.apply") else { return }
+        guard flushBrushEditingBoundary(reason: "gradient.apply") else { return }
         guard let layerID = bootstrap.interactionController.activeEditableLayerID() else {
             showStatus(.init(kind: .info, message: "当前图层已锁定"))
             return
@@ -139,7 +139,7 @@ extension WorkspaceViewModel {
     func applySectorGradient(geometry: SectorGradientGeometry) {
         var submitted = false
         defer { if !submitted { deferredGradientAction = nil } }
-        guard finishBrushWorkBeforePixelEdit(reason: "gradient.apply") else { return }
+        guard flushBrushEditingBoundary(reason: "gradient.apply") else { return }
         guard let layerID = bootstrap.interactionController.activeEditableLayerID() else {
             showStatus(.init(kind: .info, message: "当前图层已锁定"))
             return

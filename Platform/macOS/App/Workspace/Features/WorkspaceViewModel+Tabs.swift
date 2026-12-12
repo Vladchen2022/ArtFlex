@@ -9,7 +9,7 @@ extension WorkspaceViewModel {
         momentaryTools.restore()
         editingSessions.layerPickContext = nil
         guard canBeginDocumentPersistence(action: "切换文档"),
-              finishBrushWorkBeforePixelEdit(reason: "document.switch") else { return false }
+              flushBrushEditingBoundary(reason: "document.switch") else { return false }
         bootstrap.persistenceController.purgeSaveResourceCache()
         bootstrap.strokeEngine.purgeTransientPreviewTexturesIfIdle()
         return true

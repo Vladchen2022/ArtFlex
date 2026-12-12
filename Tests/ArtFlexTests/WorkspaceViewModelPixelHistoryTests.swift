@@ -5,6 +5,85 @@ import Testing
 
 struct WorkspaceViewModelPixelHistoryTests {
     @Test @MainActor
+    func failedBrushPreparationCannotPublishHistoryOrLeaveTheLayer() throws {
+        for precision in [ArtColorStandard.stageOneDefault, .highPrecision] {
+            let h = try PixelHistoryHarness(colorStandard: precision)
+            let model = h.viewModel
+            let other = model.workspace.document.activeLayerID
+            let target = h.addLayer()
+            let initial = try h.snapshot(layerID: target)
+            let history = model.visibleHistoryTimeline
+            try h.drawBrushStroke(on: target, points: [.init(location: .init(x: 17, y: 17), pressure: 1)])
+            h.bootstrap.layerSurfaceStore.debugPreventsTextureAllocation = true
+            model.selectLayer(other)
+            #expect(model.workspace.document.activeLayerID == target)
+            #expect(model.visibleHistoryTimeline == history)
+            #expect(model.hasPendingBrushEdits)
+            #expect(try h.snapshot(layerID: target) == initial)
+            h.bootstrap.layerSurfaceStore.debugPreventsTextureAllocation = false
+            model.selectLayer(other)
+            #expect(model.workspace.document.activeLayerID == other)
+            #expect(!model.hasPendingBrushEdits)
+            let painted = try h.snapshot(layerID: target)
+            #expect(painted != initial)
+            model.undo()
+            #expect(try h.snapshot(layerID: target) == initial)
+            model.redo()
+            #expect(try h.snapshot(layerID: target) == painted)
+        }
+    }
+
+    @Test @MainActor
+    func rejectedBrushHistoryStopsDependentActionsAndPreservesExportDestination() throws {
+        let h = try PixelHistoryHarness()
+        let vm = h.viewModel
+        let target = vm.workspace.document.activeLayerID
+        let original = try h.snapshot(layerID: target)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let sentinel = Data([2, 3, 4])
+        try sentinel.write(to: url)
+        try h.drawBrushStroke(on: target, points: [.init(location: .init(x: 23, y: 23), pressure: 1)])
+        h.bootstrap.historyController.debugPreventsCheckpointCapture = true
+        vm.handleSnapshotSavePrimaryAction()
+        #expect(vm.savedSnapshotCount == 0)
+        #expect(throws: (any Error).self) { try vm.exportPNG(to: url) }
+        #expect(try Data(contentsOf: url) == sentinel)
+        vm.selectTool(.eraser)
+        #expect(vm.workspace.toolSession.activeTool == .brush)
+        vm.prepareVisibleHistoryPresentation()
+        #expect(!vm.historyNavigator.isPreviewing)
+        #expect(vm.hasPendingBrushEdits)
+        #expect(try h.snapshot(layerID: target) == original)
+        h.bootstrap.historyController.debugPreventsCheckpointCapture = false
+        vm.handleSnapshotSavePrimaryAction()
+        #expect(vm.savedSnapshotCount == 1)
+        #expect(!vm.hasPendingBrushEdits)
+        #expect(try h.snapshot(layerID: target) != original)
+    }
+
+    @Test @MainActor
+    func penDownBetweenFramesCannotBeDiscardedByALayerSwitch() throws {
+        let h = try PixelHistoryHarness()
+        let vm = h.viewModel
+        let other = vm.workspace.document.activeLayerID
+        let target = h.addLayer()
+        let initial = try h.snapshot(layerID: target)
+        vm.selectTool(.brush)
+        vm.beginStrokeIfNeeded()
+        vm.applyStroke(samples: [.init(location: .init(x: 25, y: 25), pressure: 1)])
+        try flushPendingPixelHistoryBrushWork(viewModel: vm, metalContext: h.bootstrap.metalContext)
+        vm.selectLayer(other)
+        #expect(vm.workspace.document.activeLayerID == target)
+        vm.endStroke()
+        vm.selectLayer(other)
+        #expect(vm.workspace.document.activeLayerID == other)
+        #expect(try h.snapshot(layerID: target) != initial)
+        vm.undo()
+        #expect(try h.snapshot(layerID: target) == initial)
+    }
+
+    @Test @MainActor
     func undoingMaskCreationClearsTargetAndSubsequentBrushEditsContent() throws {
         let h = try PixelHistoryHarness()
         let id = h.viewModel.workspace.document.activeLayerID

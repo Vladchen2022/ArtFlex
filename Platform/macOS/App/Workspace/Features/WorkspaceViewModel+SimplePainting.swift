@@ -90,7 +90,7 @@ extension WorkspaceViewModel {
               !isProjectSaving, !isProjectOpening, !isHistoryNavigating, !historyNavigator.isPreviewing,
               snapshotCompareSession == nil, ideationSession == nil,
               patternPlacementPhase == .idle, straightLineState.phase == .idle, !hasPendingBrushTipDraft,
-              finishBrushWorkBeforePixelEdit(reason: "simplePainting.transition") else {
+              flushBrushEditingBoundary(reason: "simplePainting.transition") else {
             showStatus(.init(kind: .info, message: "请先完成或取消当前编辑，再切换绘画模式"))
             return false
         }
@@ -127,7 +127,7 @@ extension WorkspaceViewModel {
               simplePaintingBrushes.contains(preset),
               !momentaryTools.pointerIsDown, !isTransformingSelection, !isApplyingTransformCommit,
               canvasCropState.bounds == nil,
-              finishBrushWorkBeforePixelEdit(reason: "simplePainting.selectBrush") else { return }
+              flushBrushEditingBoundary(reason: "simplePainting.selectBrush") else { return }
         if workspace.toolSession.activeTool != .brush { selectTool(.brush) }
         guard workspace.toolSession.activeTool == .brush else { return }
         if simpleBrushPresetID != preset.id {

@@ -7,7 +7,7 @@ protocol WorkspacePersistenceBoundary: AnyObject {
     func canBeginDocumentPersistence(action: String) -> Bool
     func prepareProjectSave(to url: URL, compatibilityCopy: Bool) -> ProjectSaveRequest?
     func prepareRecoveryCapture() throws -> QueuedRecoveryCapture
-    func finishRecoveryBrushWork()
+    func finishRecoveryBrushWork() -> Bool
     func claimDocumentFile(_ url: URL) throws -> UUID
     func didSaveProject()
     func refreshProcessResourceUsage()
@@ -351,9 +351,9 @@ final class WorkspaceDocumentSession {
             // commit them at this idle boundary so recovery can represent the
             // visible canvas instead of retrying forever.
             recovery.suppressScheduling = true
-            editor.finishRecoveryBrushWork()
+            let finished = editor.finishRecoveryBrushWork()
             recovery.suppressScheduling = false
-            guard !editor.hasPendingBrushCommits else {
+            guard finished, !editor.hasPendingBrushCommits else {
                 scheduleRecoveryAutosave(delay: .seconds(15))
                 return
             }

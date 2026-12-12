@@ -34,19 +34,7 @@ extension WorkspaceViewModel {
         guard resolveCurveAdjustmentSessionIfNeeded(reason: .persistence) else {
             return nil
         }
-        if straightLineState.phase == .pending,
-           !commitPendingStraightLine() {
-            return nil
-        }
-        _ = flushBrushEditingBoundary(reason: "saveProject")
-        guard
-            straightLineState.phase != .pending,
-            !bootstrap.strokeEngine.hasPendingBrushWork,
-            !bootstrap.strokeEngine.hasPendingBrushCommitJobs
-        else {
-            showStatus(.init(kind: .error, message: "仍有笔触尚未完成，工程未保存"))
-            return nil
-        }
+        guard flushBrushEditingBoundary(reason: "saveProject") else { return nil }
         pauseDrawingStatsTracking()
         let savedDocumentName = Self.projectDisplayName(for: url)
 
@@ -86,7 +74,7 @@ extension WorkspaceViewModel {
         if branches.importDraft != nil || layerExchange.isBusy { activity.insert(.gesture) }
         if historyNavigator.isPreviewing { activity.insert(.historyPreview) }
         if isSavingSnapshot || isPreparingSnapshotCompare || isRasterExporting { activity.insert(.snapshotOrExport) }
-        if bootstrap.strokeEngine.hasPendingBrushWork { activity.insert(.brushInput) }
+        if bootstrap.strokeEngine.hasOpenStroke || bootstrap.strokeEngine.hasPendingBrushWork { activity.insert(.brushInput) }
         return activity
     }
 
@@ -145,7 +133,7 @@ extension WorkspaceViewModel {
         guard resolveCurveAdjustmentSessionIfNeeded(reason: .closeOrQuit) else {
             completion(false); return
         }
-        _ = flushBrushEditingBoundary(reason: "closeTimelapse")
+        guard flushBrushEditingBoundary(reason: "closeTimelapse") else { completion(false); return }
         timelapseRecorder.stopRecording()
         guard !timelapseRecorder.isBusy else {
             showStatus(.init(kind: .info, message: "正在完成录像写入或导出，请稍候再退出"))
@@ -177,8 +165,8 @@ extension WorkspaceViewModel: WorkspacePersistenceBoundary {
     var isTimelapseBusy: Bool { timelapseRecorder.isBusy }
     var hasPendingBrushCommits: Bool { bootstrap.strokeEngine.hasPendingBrushCommitJobs }
 
-    func finishRecoveryBrushWork() {
-        _ = flushBrushEditingBoundary(reason: "recoveryAutosave.maximumDeferral")
+    func finishRecoveryBrushWork() -> Bool {
+        flushBrushEditingBoundary(reason: "recoveryAutosave.maximumDeferral")
     }
 
     func prepareRecoveryCapture() throws -> QueuedRecoveryCapture {

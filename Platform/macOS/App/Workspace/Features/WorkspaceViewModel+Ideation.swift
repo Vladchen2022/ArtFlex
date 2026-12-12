@@ -36,7 +36,7 @@ extension WorkspaceViewModel {
         ) else { return }
 
         do {
-            _ = flushBrushEditingBoundary(reason: "startIdeationSession")
+            try requireCommittedBrush(reason: "startIdeationSession")
             suspendTimelapseForIdeationIfNeeded()
             let sourceWorkspace = bootstrap.workspaceStore.state
             let baseCompositeTexture = try makeVisibleCompositeTexture()
@@ -65,7 +65,7 @@ extension WorkspaceViewModel {
         guard let ideationSession else { return }
 
         do {
-            _ = ideationSession.activeBranchViewModel.flushBrushEditingBoundary(
+            try ideationSession.activeBranchViewModel.requireCommittedBrush(
                 reason: "applySelectedIdeationVariantToMainCanvas.ideationBranch"
             )
             let snapshot = try ideationSession.activeBranchViewModel.makeVisibleCompositeTexture()
@@ -112,7 +112,7 @@ extension WorkspaceViewModel {
             var composites: [(index: Int, submission: CanvasCompositeSubmission)] = []
             composites.reserveCapacity(ideationSession.branches.count)
             for (index, branch) in ideationSession.branches.enumerated() {
-                _ = branch.viewModel.flushBrushEditingBoundary(
+                try branch.viewModel.requireCommittedBrush(
                     reason: "exportIdeationVariantsToDisk.branch\(index)"
                 )
                 composites.append(

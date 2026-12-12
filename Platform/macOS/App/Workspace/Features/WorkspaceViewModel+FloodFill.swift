@@ -139,7 +139,7 @@ extension WorkspaceViewModel {
         }
 
         do {
-            guard finishBrushWorkBeforePixelEdit(reason: "fillAtPoint.makePlan") else { return }
+            guard flushBrushEditingBoundary(reason: "fillAtPoint.makePlan") else { return }
             guard let surfaceID = bootstrap.layerSurfaceStore.surfaceID(for: layerID),
                   let destinationTexture = bootstrap.layerSurfaceStore.readTexture(for: surfaceID) else {
                 showStatus(.init(kind: .error, message: "无法访问当前图层"))
@@ -193,7 +193,7 @@ extension WorkspaceViewModel {
                 action: "线稿填色"
             ) else { return }
         }
-        guard finishBrushWorkBeforePixelEdit(reason: "requestFillAtPoint.makePlan") else { return }
+        guard flushBrushEditingBoundary(reason: "requestFillAtPoint.makePlan") else { return }
         guard let layerID = bootstrap.interactionController.activeEditableLayerID() else {
             showStatus(.init(kind: .info, message: "当前图层已锁定"))
             return

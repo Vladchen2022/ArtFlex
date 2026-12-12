@@ -47,12 +47,7 @@ extension WorkspaceViewModel {
             showStatus(.init(kind: .info, message: "裁剪区域与当前画布相同"))
             return
         }
-        _ = flushBrushEditingBoundary(reason: "canvasCrop")
-        guard !bootstrap.strokeEngine.hasPendingBrushWork,
-              !bootstrap.strokeEngine.hasPendingBrushCommitJobs else {
-            showStatus(.init(kind: .error, message: "仍有笔触未完成，暂不能裁剪"))
-            return
-        }
+        guard flushBrushEditingBoundary(reason: "canvasCrop") else { return }
         guard ensureDocumentResourceBudget(
             additionalWorkingBytes: targetSize.width * targetSize.height
                 * (workspace.document.paintLayers.count * workspace.document.colorStandard.pixelFormat.encoding.bytesPerPixel

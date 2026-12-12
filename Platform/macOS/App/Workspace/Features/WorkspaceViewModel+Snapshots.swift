@@ -72,7 +72,7 @@ extension WorkspaceViewModel {
 
     private func captureSnapshot(_ purpose: WorkspaceSnapshots.Capture, inBackground: Bool,
                                  frozen: CanvasSavedSnapshot? = nil) {
-        _ = flushBrushEditingBoundary(reason: purpose == .save ? "saveSnapshot" : "compareSnapshots")
+        guard flushBrushEditingBoundary(reason: purpose == .save ? "saveSnapshot" : "compareSnapshots") else { return }
         if purpose == .compare { suspendTimelapseForSnapshotCompareIfNeeded() }
         let generation = documentRenderGeneration
         let publish: (Result<LayerTextureSnapshot, Error>) -> Void = { [weak self] result in
@@ -170,7 +170,7 @@ extension WorkspaceViewModel {
         }
 
         do {
-            _ = flushBrushEditingBoundary(reason: "applySelectedSavedSnapshotToMainCanvas")
+            guard flushBrushEditingBoundary(reason: "applySelectedSavedSnapshotToMainCanvas") else { return }
             let labelIndex = savedSnapshotDisplayIndex(for: selectedSnapshotID) ?? savedSnapshots.count
             try appendCompositeSnapshotAsNewLayer(
                 savedSnapshot.snapshot,

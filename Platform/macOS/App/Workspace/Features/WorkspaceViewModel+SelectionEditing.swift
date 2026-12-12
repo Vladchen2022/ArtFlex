@@ -74,7 +74,7 @@ extension WorkspaceViewModel {
 
         let hadSelection = workspace.selection.displayRect != nil
         if hadSelection {
-            _ = flushBrushEditingBoundary(reason: "clearSelection")
+            guard flushBrushEditingBoundary(reason: "clearSelection") else { return }
             guard checkpointSelectionChangeIfPossible(
                 previousCommittedShape: workspace.selection.committedShape
             ) else { return }
@@ -144,7 +144,7 @@ extension WorkspaceViewModel {
             return
         }
 
-        _ = flushBrushEditingBoundary(reason: "refineSelection")
+        guard flushBrushEditingBoundary(reason: "refineSelection") else { return }
         let capturedCanvasSize = workspace.document.canvasSize
         showStatus(.init(kind: .info, message: "正在调整选区…"))
 
@@ -229,7 +229,7 @@ extension WorkspaceViewModel {
             return
         }
 
-        _ = flushBrushEditingBoundary(reason: "featherSelection")
+        guard flushBrushEditingBoundary(reason: "featherSelection") else { return }
         let capturedCanvasSize = workspace.document.canvasSize
         showStatus(.init(kind: .info, message: "正在羽化选区…"))
 
@@ -273,7 +273,7 @@ extension WorkspaceViewModel {
         guard !isSimplePainting else { return }
         guard !isTransformingSelection, !isHistoryNavigating,
               let source = workspace.selection.committedShape else { return }
-        _ = flushBrushEditingBoundary(reason: "selectionPreview")
+        guard flushBrushEditingBoundary(reason: "selectionPreview") else { return }
         cancelSelectionRefinementPreview()
         selectionRefinementDraft = .init(source: source, generation: documentRenderGeneration, kind: kind, preview: source)
         updateSelectionRefinementPreview(radius: 16)

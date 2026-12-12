@@ -160,7 +160,7 @@ extension WorkspaceViewModel {
         historyOperationKind: String,
         successMessage: String
     ) -> Bool {
-        guard finishBrushWorkBeforePixelEdit(reason: historyOperationKind) else { return false }
+        guard flushBrushEditingBoundary(reason: historyOperationKind) else { return false }
         guard let layerID = bootstrap.interactionController.activeEditableLayerID() else {
             showStatus(.init(kind: .info, message: "当前图层已锁定"))
             return false
@@ -288,7 +288,7 @@ extension WorkspaceViewModel {
         successMessage: String,
         preservesExistingAlpha: Bool = false
     ) -> Bool {
-        guard finishBrushWorkBeforePixelEdit(reason: "selectionPixelOperation") else { return false }
+        guard flushBrushEditingBoundary(reason: "selectionPixelOperation") else { return false }
         let auditEnabled = PerformanceAuditStore.shared.isRecordingEnabled
         let totalStartNs = auditEnabled ? DispatchTime.now().uptimeNanoseconds : 0
         guard let layerID = bootstrap.interactionController.activeEditableLayerID() else {

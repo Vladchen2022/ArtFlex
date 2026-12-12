@@ -37,6 +37,7 @@ struct BrushPipelineOptimizationTests {
             try fixture.engine.drainPendingBrushCommitJobs { _ in }
             results.append((pixels, try fixture.pixels(), liveBytes, fixture.engine.debugLastCommitStagingBytes))
         }
+        for result in results { #expect(result.live == result.committed) }
         #expect(results[0].live == results[1].live)
         #expect(results[0].committed == results[1].committed)
         #expect(results[1].bytes < results[0].bytes / 4)

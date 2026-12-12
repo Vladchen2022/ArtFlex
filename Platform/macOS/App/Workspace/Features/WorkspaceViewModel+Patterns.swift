@@ -243,7 +243,7 @@ extension WorkspaceViewModel {
             return
         }
 
-        _ = flushBrushEditingBoundary(reason: "beginPatternPlacementDrag")
+        guard flushBrushEditingBoundary(reason: "beginPatternPlacementDrag") else { return }
 
         guard let sourceTexture = patternPlacementTexture(for: itemID) else {
             showStatus(.init(kind: .error, message: "无法加载图案素材"))

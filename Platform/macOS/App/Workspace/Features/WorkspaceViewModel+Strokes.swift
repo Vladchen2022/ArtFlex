@@ -160,7 +160,7 @@ extension WorkspaceViewModel {
         }
 
         if shouldBakeRecentBrushAdjustmentBeforeStartingNewBrushStroke() {
-            _ = drainPendingBrushCommitsIfNeeded(resetLiveSession: true)
+            guard flushBrushEditingBoundary(reason: "brush.bake") else { return }
         }
         if isGeneratorStrokeModeEnabled,
            workspace.toolSession.activeTool == .brush,
@@ -190,7 +190,6 @@ extension WorkspaceViewModel {
             guard maskStrokeHistoryAccepted else { return }
             maskStrokeHistoryAccepted = false
             lastLayerMaskStrokeSample = nil
-            maskStrokeHistoryAccepted = false
             strokePacketCount = 0
             noteCanvasContentChanged(changedLayerIDs: [layerID])
             refresh(invalidatedLayerIDs: [layerID])
@@ -268,7 +267,7 @@ extension WorkspaceViewModel {
     /// Recent adjustable strokes are intentionally retained outside HistoryController.
     /// Undo must remain reachable so its existing editing boundary can commit them first.
     var hasPendingBrushEdits: Bool {
-        bootstrap.strokeEngine.hasPendingBrushWork || bootstrap.strokeEngine.hasPendingBrushCommitJobs
+        bootstrap.strokeEngine.hasOpenStroke || bootstrap.strokeEngine.hasPendingBrushWork || bootstrap.strokeEngine.hasPendingBrushCommitJobs
     }
 
     func canOpportunisticallyDrainBrushCommits(
@@ -294,63 +293,13 @@ extension WorkspaceViewModel {
     }
 
     func opportunisticallyDrainBrushCommits(hadLiveBrushWorkThisFrame: Bool) {
-        bootstrap.strokeEngine.onInteractiveCommitReady = { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.opportunisticallyDrainBrushCommits(hadLiveBrushWorkThisFrame: false)
-                self.refreshCanvasContentOnly()
-            }
-        }
-        bootstrap.strokeEngine.prepareInteractiveCheckpoint = { [weak self] job in
-            guard let self else { throw CancellationError() }
-            guard let bounds = job.renderedPixelBounds, !bounds.isEmpty else {
-                return BrushCommitCheckpointPreparation(isReady: { true }, commit: { [weak self] in
-                    guard let self else { throw CancellationError() }
-                    try self.captureBrushCommitCheckpoint(for: job)
-                    self.hasUnsavedChanges = true
-                })
-            }
-            let ticket = try self.bootstrap.historyController.enqueueSnapshots(for: job.layerID,
-                region: .init(originX: bounds.originX, originY: bounds.originY, width: bounds.width, height: bounds.height))
-            if let ready = self.bootstrap.strokeEngine.onInteractiveCommitReady { ticket.notifyWhenReady(ready) }
-            return BrushCommitCheckpointPreparation(isReady: { ticket.isReady }, commit: { [weak self] in
-                guard let self else { throw CancellationError() }
-                try self.captureBrushCommitCheckpoint(for: job, preparedSnapshots: ticket.read())
-                self.hasUnsavedChanges = true
-            })
-        }
-        let auditEnabled = PerformanceAuditStore.shared.isRecordingEnabled
-        let startNs = auditEnabled ? DispatchTime.now().uptimeNanoseconds : 0
-        defer {
-            if auditEnabled {
-                let ms = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000
-                PerformanceAuditStore.shared.recordDuration("WorkspaceViewModel.opportunisticallyDrainBrushCommits", ms: ms)
-            }
-        }
-        guard bootstrap.strokeEngine.hasPendingBrushCommitJobs else {
-            return
-        }
-
         do {
-            let result = try bootstrap.strokeEngine.opportunisticDrainPendingBrushCommitJobs(
-                hadLiveBrushWorkThisFrame: hadLiveBrushWorkThisFrame,
-                maxJobs: 1,
-                maxCpuMs: 0.75,
-                retainedRecentBrushCommitJobs: workspace.toolSession.activeTool == .brush
-                    ? bootstrap.strokeEngine.recentAdjustableBrushCommitLimit
-                    : 0
-            ) { [self] job in
-                try captureBrushCommitCheckpoint(for: job)
-                hasUnsavedChanges = true
-            }
-
-            if result.drainedJobs > 0 {
-                canUndo = bootstrap.historyController.canUndo
-                canRedo = bootstrap.historyController.canRedo
-                if workspace.toolSession.activeTool != .brush || !bootstrap.strokeEngine.hasPendingBrushCommitJobs {
-                    clearRecentBrushAdjustmentState()
-                } else {
+            let brush = workspace.toolSession.activeTool == .brush
+            if try brushCommits.publishReady(hadLiveWork: hadLiveBrushWorkThisFrame, keepAdjustable: brush) {
+                if brush && bootstrap.strokeEngine.hasPendingBrushCommitJobs {
                     syncRecentBrushAdjustmentState()
+                } else {
+                    clearRecentBrushAdjustmentState()
                 }
             }
         } catch {
@@ -358,76 +307,28 @@ extension WorkspaceViewModel {
         }
     }
 
-    @discardableResult
+    /// Success includes an idle editor. A caller must stop on failure.
     func flushBrushEditingBoundary(reason: String) -> Bool {
-        _ = reason
-        let hadPendingStraightLine = straightLineState.phase == .pending
-        let didCommitStraightLine = hadPendingStraightLine && commitPendingStraightLine()
-        let hadPendingWork = flushPendingBrushWorkAtEditingBoundaryIfNeeded()
-        let hadPendingCommits = drainPendingBrushCommitsIfNeeded(resetLiveSession: true)
-        if didCommitStraightLine || hadPendingWork || hadPendingCommits {
-            invalidateWholeLayerInteractionBoundsCache()
-        }
-        return didCommitStraightLine || hadPendingWork || hadPendingCommits
-    }
-
-    @discardableResult
-    private func flushPendingBrushWorkAtEditingBoundaryIfNeeded() -> Bool {
-        guard bootstrap.strokeEngine.hasPendingBrushWork else {
+        do {
+            try requireCommittedBrush(reason: reason)
+            return true
+        } catch {
+            showStatus(.init(kind: .error, message: error.localizedDescription))
             return false
         }
-        guard let commandBuffer = bootstrap.metalContext.commandQueue.makeCommandBuffer() else {
-            showStatus(.init(kind: .error, message: "无法刷新待提交的笔刷内容"))
-            return false
-        }
-
-        let didFlushLiveWork = flushPendingBrushWork(into: commandBuffer) != nil
-        commandBuffer.commit()
-        commandBuffer.waitUntilCompleted()
-        return didFlushLiveWork
     }
 
-    func drainPendingBrushCommitsIfNeeded(resetLiveSession: Bool) -> Bool {
-        // Mouse-up queues live events; the next display frame may not have encoded them yet.
-        // Resetting that live session after draining only commitQueue would discard the stroke.
-        _ = flushPendingBrushWorkAtEditingBoundaryIfNeeded()
-        guard !bootstrap.strokeEngine.hasPendingBrushWork else { return false }
-        let hadPendingCommits = bootstrap.strokeEngine.hasPendingBrushCommitJobs
-
-        if hadPendingCommits {
-            do {
-                try bootstrap.strokeEngine.drainPendingBrushCommitJobs { [self] job in
-                    try captureBrushCommitCheckpoint(for: job)
-                    hasUnsavedChanges = true
-                }
-                canUndo = bootstrap.historyController.canUndo
-                canRedo = bootstrap.historyController.canRedo
-                refresh()
-            } catch {
-                showStatus(.init(kind: .error, message: error.localizedDescription))
-                return false
-            }
+    func requireCommittedBrush(reason: String) throws {
+        guard !maskStrokeHistoryAccepted else { throw CanvasResourceError(message: "请先完成蒙版笔触") }
+        let linePending = straightLineState.phase == .pending
+        if linePending && !commitPendingStraightLine() {
+            throw CanvasResourceError(message: "直线尚未提交，已保留预览，请重试")
         }
-
-        if resetLiveSession {
-            bootstrap.strokeEngine.resetBrushPipelineState()
-        }
-
-        if hadPendingCommits || resetLiveSession {
+        let changed = try brushCommits.finish(reason: reason)
+        if changed || recentBrushAdjustmentSelectedCount != 0 || isRecentBrushSelectionHighlightActive {
             clearRecentBrushAdjustmentState()
         }
-
-        return hadPendingCommits
-    }
-
-    func finishBrushWorkBeforeHistoryNavigation() -> Bool {
-        _ = drainPendingBrushCommitsIfNeeded(resetLiveSession: true)
-        guard !bootstrap.strokeEngine.hasPendingBrushWork,
-              !bootstrap.strokeEngine.hasPendingBrushCommitJobs else {
-            showStatus(.init(kind: .error, message: "笔触尚未成功提交，已保留输入并取消历史跳转，请稍后重试"))
-            return false
-        }
-        return true
+        if changed || linePending { invalidateWholeLayerInteractionBoundsCache() }
     }
 
     func isBrushLikeTool(_ tool: ToolKind) -> Bool {
@@ -437,64 +338,5 @@ extension WorkspaceViewModel {
     func invalidateWholeLayerInteractionBoundsCache() {
         interactionBounds.reset()
         lastLoggedWholeLayerOverlayUsesInteractionBounds = nil
-    }
-
-    private func captureBrushCommitCheckpoint(for job: BrushCommitJob,
-                                              preparedSnapshots: [LayerHistorySnapshot]? = nil) throws {
-        let operationKind: String
-        let captureMode: HistoryCaptureMode
-        switch job.packets.last?.tool {
-        case .brush:
-            operationKind = "brush.commit"
-            captureMode = .inPlaceChangedLayers([job.layerID])
-        case .eraser:
-            operationKind = "eraser.commit"
-            captureMode = .inPlaceChangedLayers([job.layerID])
-        case .smudge:
-            operationKind = "smudge.commit"
-            captureMode = .inPlaceChangedLayers([job.layerID])
-        default:
-            operationKind = "brushLike.commit"
-            captureMode = .full
-        }
-        let auditContext = HistoryEligibilityAuditContext(
-            operationKind: operationKind,
-            candidateChangedLayerIDs: [job.layerID],
-            candidateChangedLayerIDsKnown: true,
-            comparisonWorkspace: captureHistoryEligibilityComparisonWorkspace()
-        )
-        if let dirtySnapshots = try preparedSnapshots ?? makeBrushCommitHistorySnapshots(for: job) {
-            try bootstrap.historyController.captureCheckpoint(
-                captureMode: captureMode,
-                providedLayerSnapshots: dirtySnapshots,
-                auditContext: auditContext
-            )
-        } else {
-            try bootstrap.historyController.captureCheckpoint(
-                captureMode: captureMode,
-                auditContext: auditContext
-            )
-        }
-    }
-
-    private func makeBrushCommitHistorySnapshots(
-        for job: BrushCommitJob
-    ) throws -> [LayerHistorySnapshot]? {
-        guard
-            job.packets.last.map({ isBrushLikeTool($0.tool) }) == true,
-            let bounds = job.renderedPixelBounds,
-            !bounds.isEmpty,
-            let surfaceID = bootstrap.layerSurfaceStore.surfaceID(for: job.layerID),
-            let texture = bootstrap.layerSurfaceStore.readTexture(for: surfaceID),
-            bounds.originX >= 0,
-            bounds.originY >= 0,
-            bounds.originX + bounds.width <= texture.width,
-            bounds.originY + bounds.height <= texture.height
-        else {
-            return nil
-        }
-
-        return try bootstrap.historyController.snapshots(for: job.layerID,
-            region: .init(originX: bounds.originX, originY: bounds.originY, width: bounds.width, height: bounds.height))
     }
 }

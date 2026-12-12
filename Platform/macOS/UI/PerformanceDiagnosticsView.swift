@@ -37,12 +37,12 @@ private struct PerformanceDiagnosticsView: View {
                 Text(recording ? "正在记录，请返回画布绘画" : "已停止").foregroundStyle(.secondary)
             }
             TimelineView(.periodic(from: .now, by: 1)) { _ in
-                let snapshot = PerformanceAuditStore.shared.snapshot()
+                let distributions = PerformanceAuditStore.shared.snapshot().distributions
                 Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
                     GridRow { Text("阶段"); Text("样本"); Text("中位数"); Text("P95"); Text("P99") }
                     Divider()
                     ForEach(metrics, id: \.0) { key, title in
-                        let value = snapshot.distributions[key]
+                        let value = distributions[key]
                         GridRow {
                             Text(title)
                             Text(value.map { String($0.count) } ?? "0")

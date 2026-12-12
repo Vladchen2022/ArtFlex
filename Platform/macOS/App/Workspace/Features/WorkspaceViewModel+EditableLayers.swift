@@ -83,7 +83,7 @@ extension WorkspaceViewModel {
     }
 
     func beginEditableLayer(_ layerID: LayerID) {
-        guard !isWorkflowAdjustmentActive, finishBrushWorkBeforePixelEdit(reason: "editableLayer.begin"),
+        guard !isWorkflowAdjustmentActive, flushBrushEditingBoundary(reason: "editableLayer.begin"),
               let layer = workspace.document.layer(layerID), layer.isPaintLayer, !layer.isAdjustmentLayer,
               !workspace.document.isLayerEffectivelyLocked(layerID),
               let surface = bootstrap.layerSurfaceStore.surfaceID(for: layerID),

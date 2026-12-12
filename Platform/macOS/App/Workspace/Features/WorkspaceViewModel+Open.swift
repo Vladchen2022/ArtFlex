@@ -86,7 +86,7 @@ extension WorkspaceViewModel {
                 onFailure?(status)
             case .loaded(let sourceURL, let opened):
                 guard self.canBeginDocumentPersistence(action: "打开工程"),
-                      self.finishBrushWorkBeforePixelEdit(reason: "project.open"),
+                      self.flushBrushEditingBoundary(reason: "project.open"),
                       self.documentSession.version == openedFromVersion else {
                     self.showStatus(conflict)
                     onFailure?(conflict)
@@ -126,7 +126,7 @@ extension WorkspaceViewModel {
             canvasSize: openedWorkspace.document.canvasSize
         )
 
-        _ = drainPendingBrushCommitsIfNeeded(resetLiveSession: true)
+        try requireCommittedBrush(reason: "project.replace")
         if isSimplePainting { restoreRegularPaintingTools() }
         pauseDrawingStatsTracking()
         cancelColorAdjustmentSessionIfNeeded(showFeedback: false)

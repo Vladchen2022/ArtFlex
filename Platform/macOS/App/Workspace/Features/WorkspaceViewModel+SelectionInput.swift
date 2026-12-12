@@ -22,7 +22,7 @@ extension WorkspaceViewModel {
         let settings = smartSelectionSettings
         let capturedRevision = canvasContentRevision
 
-        _ = flushBrushEditingBoundary(reason: "magicWandSelection")
+        guard flushBrushEditingBoundary(reason: "magicWandSelection") else { return }
             bootstrap.layerSurfaceStore.prepareTextures(
                 for: workspace.document,
                 metal: bootstrap.metalContext

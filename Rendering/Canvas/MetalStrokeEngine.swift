@@ -49,6 +49,7 @@ final class MetalStrokeEngine: StrokeEngine {
 
     /// The host prepares immutable history asynchronously and publishes it only
     /// after the matching GPU result and source version have both been checked.
+    var prepareForcedCheckpoint: ((BrushCommitJob) throws -> BrushCommitCheckpointPreparation)?
     var prepareInteractiveCheckpoint: ((BrushCommitJob) throws -> BrushCommitCheckpointPreparation)?
     var onInteractiveCommitReady: (@Sendable () -> Void)?
     private var pendingCommit: PendingCommit?
@@ -167,6 +168,12 @@ final class MetalStrokeEngine: StrokeEngine {
         )
         liveSession = session
         invalidateRecentBrushPreviewCache()
+    }
+
+    /// Between display frames liveEvents can be empty even with the pen down.
+    var hasOpenStroke: Bool {
+        if case .activeStroke = liveSession?.interactiveState { return true }
+        return false
     }
 
     var hasPendingBrushWork: Bool {
@@ -702,25 +709,17 @@ final class MetalStrokeEngine: StrokeEngine {
 
         while drainedJobs < maxJobs {
             if pendingCommit != nil {
-                guard try finishPendingCommit(forced: mode == .forced) else { break }
+                guard try finishPendingCommit(forced: mode == .forced, beforeEachCommit: beforeEachCommit) else { break }
                 drainedJobs += 1
                 if drainedJobs >= maxJobs || shouldSkipForInteractiveFrame { break }
             }
             if case .interactiveBudget = mode,
                protectedRecentBrushCommits > 0, commitQueue.count <= protectedRecentBrushCommits { break }
             guard let job = commitQueue.first else { break }
-            let preparation: BrushCommitCheckpointPreparation?
-            if case .interactiveBudget = mode, let prepareInteractiveCheckpoint {
-                preparation = try prepareInteractiveCheckpoint(job)
-            } else {
-                preparation = nil
-                if checkpointedCommitRevision != job.commitRevision {
-                    try beforeEachCommit(job)
-                    checkpointedCommitRevision = job.commitRevision
-                }
-            }
+            let prepare = mode == .forced ? prepareForcedCheckpoint : prepareInteractiveCheckpoint
             pendingCommit = try prepareCommit(job: job,
-                selectedRecentCommitRevisions: selectedRecentCommitRevisions, checkpoint: preparation)
+                selectedRecentCommitRevisions: selectedRecentCommitRevisions,
+                checkpoint: try prepare?(job), notifyWhenReady: mode != .forced)
             if case .interactiveBudget = mode { break }
             if maxCpuNs != .max, DispatchTime.now().uptimeNanoseconds - drainStartNs >= maxCpuNs { break }
         }
@@ -748,7 +747,7 @@ final class MetalStrokeEngine: StrokeEngine {
     private func prepareCommit(
         job: BrushCommitJob,
         selectedRecentCommitRevisions: Set<UInt64>,
-        checkpoint: BrushCommitCheckpointPreparation?
+        checkpoint: BrushCommitCheckpointPreparation?, notifyWhenReady: Bool
     ) throws -> PendingCommit {
         guard let commandBuffer = metalContext.commandQueue.makeCommandBuffer(),
               let surfaceID = layerSurfaceStore.surfaceID(for: job.layerID),
@@ -775,7 +774,7 @@ final class MetalStrokeEngine: StrokeEngine {
         guard brushRenderer.encodingFailureGeneration == failureGeneration else {
             throw CanvasResourceError(message: "笔触资源不足，未修改原图层；笔触已保留")
         }
-        if let ready = onInteractiveCommitReady {
+        if notifyWhenReady, let ready = onInteractiveCommitReady {
             commandBuffer.addCompletedHandler { _ in ready() }
         }
         let result = PendingCommit(job: job, command: commandBuffer, edit: staged,
@@ -787,7 +786,8 @@ final class MetalStrokeEngine: StrokeEngine {
     /// Only this owner thread publishes. GPU callbacks merely notify the host.
     /// Forced boundaries wait on Metal and the same background capture ticket,
     /// never on a main-actor continuation.
-    private func finishPendingCommit(forced: Bool) throws -> Bool {
+    private func finishPendingCommit(forced: Bool,
+                                     beforeEachCommit: (BrushCommitJob) throws -> Void) throws -> Bool {
         guard let pending = pendingCommit else { return false }
         if forced { pending.command.waitUntilCompleted() }
         guard pending.command.status == .completed || pending.command.status == .error else { return false }
@@ -799,8 +799,11 @@ final class MetalStrokeEngine: StrokeEngine {
             guard layerSurfaceStore.canPublish(pending.edit) else {
                 throw CanvasResourceError(message: "笔触目标在提交期间已变化；未覆盖新内容，笔触输入仍保留")
             }
-            if let checkpoint = pending.checkpoint, checkpointedCommitRevision != pending.job.commitRevision {
-                try checkpoint.commit()
+            // Until rendering succeeds the candidate is disposable. A failed
+            // allocation/encoder must not add undo or discard the redo stack.
+            if checkpointedCommitRevision != pending.job.commitRevision {
+                if let checkpoint = pending.checkpoint { try checkpoint.commit() }
+                else { try beforeEachCommit(pending.job) }
                 checkpointedCommitRevision = pending.job.commitRevision
             }
             guard layerSurfaceStore.publish(pending.edit) else {

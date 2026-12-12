@@ -49,7 +49,7 @@ extension WorkspaceViewModel {
             return false
         }
 
-        guard finishBrushWorkBeforePixelEdit(reason: "beginTextureFillGesture") else { return false }
+        guard flushBrushEditingBoundary(reason: "beginTextureFillGesture") else { return false }
 
         guard
             let surfaceID = bootstrap.layerSurfaceStore.surfaceID(for: layerID),
@@ -415,17 +415,6 @@ extension WorkspaceViewModel {
             bounds: CanvasRect.bounding(points: rawEdgePoints),
             pathPoints: rawEdgePoints
         ).clamped(to: canvasSize)
-    }
-
-    func finishBrushWorkBeforePixelEdit(reason: String) -> Bool {
-        _ = flushBrushEditingBoundary(reason: reason)
-        guard straightLineState.phase != .pending,
-              !bootstrap.strokeEngine.hasPendingBrushWork,
-              !bootstrap.strokeEngine.hasPendingBrushCommitJobs else {
-            showStatus(.init(kind: .error, message: "笔触尚未成功提交，已保留输入并取消像素编辑，请稍后重试"))
-            return false
-        }
-        return true
     }
 
     func makePixelEditTextureCopy(from sourceTexture: MTLTexture) -> MTLTexture? {

@@ -19,6 +19,10 @@ extension WorkspaceViewModel {
             deferredGradientAction = .toolSwitch(normalizedTool)
             return
         }
+        if currentTool != normalizedTool, bootstrap.strokeEngine.hasOpenStroke || maskStrokeHistoryAccepted {
+            showStatus(.init(kind: .info, message: "请先抬笔，再切换工具"))
+            return
+        }
         if currentTool == normalizedTool {
             if isGeneratorStrokeModeEnabled {
                 exitGeneratorMode(showFeedback: false)
@@ -63,7 +67,7 @@ extension WorkspaceViewModel {
         }
         if (currentTool == .brush && normalizedTool != .brush)
             || (currentTool != .brush && isBrushLikeTool(currentTool) && !isBrushLikeTool(normalizedTool)) {
-            _ = drainPendingBrushCommitsIfNeeded(resetLiveSession: true)
+            guard flushBrushEditingBoundary(reason: "Tools.change") else { return }
         }
         if currentTool == .textureFill, normalizedTool != .textureFill {
             resetTextureFillGesture(reason: "toolChange")
@@ -97,7 +101,7 @@ extension WorkspaceViewModel {
               workspace.toolSession.activeTool != .blockReference,
               workspace.toolSession.activeTool != .brightnessAdjust,
               workspace.toolSession.activeTool != tool,
-              finishBrushWorkBeforePixelEdit(reason: "tool.temporary") else { return nil }
+              flushBrushEditingBoundary(reason: "tool.temporary") else { return nil }
         return .init(keyCode: keyCode, startedAt: timestamp, tool: tool,
             originalTool: workspace.toolSession.activeTool,
             originalBrush: workspace.toolSession.brush, originalMaskLayerID: activeMaskEditingLayerID)

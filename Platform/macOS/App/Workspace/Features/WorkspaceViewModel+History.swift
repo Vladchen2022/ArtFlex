@@ -42,7 +42,7 @@ extension WorkspaceViewModel {
             cancelStraightLineInteraction()
             return
         }
-        guard finishBrushWorkBeforeHistoryNavigation() else { return }
+        guard flushBrushEditingBoundary(reason: "history.navigate") else { return }
         let handler = direction == .undo ? ideationUndoHandler : ideationRedoHandler
         guard handler?() != true, resolveHistoryEditingBoundary(), permitsSimplePaintingHistoryStep(direction) else { return }
         historyNavigator.step(direction)
@@ -70,7 +70,7 @@ extension WorkspaceViewModel {
     var historyStorageWarning: String? { bootstrap.historyController.storageWarning }
 
     func prepareVisibleHistoryPresentation() {
-        _ = flushBrushEditingBoundary(reason: "openVisibleHistory")
+        guard flushBrushEditingBoundary(reason: "openVisibleHistory") else { return }
         historyNavigator.preparePreview(selection: workspace.selection)
     }
 
@@ -109,7 +109,7 @@ extension WorkspaceViewModel {
         pixelRegion: PixelRegion? = nil,
         preparedSnapshots: [LayerHistorySnapshot]? = nil
     ) -> Bool {
-        _ = flushBrushEditingBoundary(reason: "checkpointHistoryIfPossible")
+        guard flushBrushEditingBoundary(reason: "checkpointHistoryIfPossible") else { return false }
         do {
             let snapshots: [LayerHistorySnapshot]
             if let preparedSnapshots { snapshots = preparedSnapshots }
@@ -171,12 +171,12 @@ extension WorkspaceViewModel {
     }
 
     func captureWorkspaceSnapshot() throws -> WorkspaceHistoryEntry {
-        _ = flushBrushEditingBoundary(reason: "captureWorkspaceSnapshot")
+        try requireCommittedBrush(reason: "captureWorkspaceSnapshot")
         return try bootstrap.historyController.captureCurrentEntry()
     }
 
     func restoreWorkspaceSnapshot(_ entry: WorkspaceHistoryEntry) throws {
-        _ = flushBrushEditingBoundary(reason: "restoreWorkspaceSnapshot")
+        try requireCommittedBrush(reason: "restoreWorkspaceSnapshot")
         try bootstrap.historyController.restoreExact(entry: entry)
         refresh()
     }
@@ -225,7 +225,7 @@ extension WorkspaceViewModel {
 
 extension WorkspaceViewModel: HistoryNavigationBoundary {
     func prepareHistoryJump() -> Bool {
-        finishBrushWorkBeforeHistoryNavigation() && resolveHistoryEditingBoundary()
+        flushBrushEditingBoundary(reason: "history.navigate") && resolveHistoryEditingBoundary()
     }
 
     func cancelHistoryRasterization() { rasterJobs.cancel() }

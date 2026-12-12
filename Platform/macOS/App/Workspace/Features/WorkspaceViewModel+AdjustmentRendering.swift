@@ -33,7 +33,7 @@ extension WorkspaceViewModel {
     }
 
     func preparedEditableAdjustmentLayerContext(reason: String) -> PreparedAdjustmentLayerContext? {
-        _ = flushBrushEditingBoundary(reason: reason)
+        guard flushBrushEditingBoundary(reason: reason) else { return nil }
         return activeEditableAdjustmentLayerContext()
     }
 
