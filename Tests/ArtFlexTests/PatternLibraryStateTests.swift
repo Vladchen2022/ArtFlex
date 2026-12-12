@@ -321,7 +321,7 @@ struct PatternLibraryStateTests {
             failedFileNames: []
         )
 
-        let mergedResult = WorkspaceViewModel.mergedPatternImportResult(
+        let mergedResult = WorkspacePatternImport.mergedPatternImportResult(
             staleImportResult,
             into: currentLibrary
         )
@@ -359,7 +359,7 @@ struct PatternLibraryStateTests {
             failedFileNames: []
         )
 
-        let mergedResult = WorkspaceViewModel.mergedPatternImportResult(
+        let mergedResult = WorkspacePatternImport.mergedPatternImportResult(
             staleImportResult,
             into: currentLibrary
         )

@@ -33,7 +33,7 @@ struct PatternTransparencyBackdrop: View {
 }
 
 struct PatternImportSheet: View {
-    @ObservedObject var viewModel: WorkspaceViewModel
+    @ObservedObject var viewModel: WorkspacePatternImport
 
     var body: some View {
         VStack(spacing: 0) {

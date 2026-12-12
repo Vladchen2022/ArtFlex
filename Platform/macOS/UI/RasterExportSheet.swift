@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct RasterExportSheet: View {
-    @ObservedObject var viewModel: WorkspaceViewModel
+    @ObservedObject var viewModel: WorkspaceRasterExport
 
     @AppStorage("ArtFlex.export.lastOptions.v1") private var lastOptions = Data()
     @AppStorage("ArtFlex.export.presets.v1") private var savedPresets = Data()

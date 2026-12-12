@@ -7,7 +7,7 @@ struct NamedExportPreset: Identifiable, Codable {
 }
 
 struct ExportPreviewPanel: View {
-    @ObservedObject var viewModel: WorkspaceViewModel
+    @ObservedObject var viewModel: WorkspaceRasterExport
     let options: RasterExportOptions
     @State private var image: CGImage?
     @State private var preparing = true

@@ -282,17 +282,43 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     var hasRecoveryProject: Bool { documentSession.hasRecoveryProject }
     var isProjectSaving: Bool { documentSession.isProjectSaving }
     @Published var isNewCanvasSheetPresented = false
-    @Published var isRasterExportSheetPresented = false
-    @Published private(set) var isRasterExporting = false
-    @Published private(set) var rasterExportSourceBounds: RasterExportPixelBounds?
-    @Published private(set) var isPreparingRasterExportBounds = false
-    @Published private(set) var rasterExportBoundsError: String?
-    @Published private(set) var rasterExportError: String?
-    @Published private(set) var patternImportSheetState = PatternImportSheetState()
-    @Published private(set) var patternImportPreviewAsset: PatternImportPreviewAsset?
-    @Published private(set) var patternImportCurrentEraseMaskData: Data?
-    @Published private(set) var isPatternImportPreviewLoading = false
-    @Published private(set) var isPatternImporting = false
+    private(set) lazy var composites = WorkspaceComposites(
+        workspaceStore: bootstrap.workspaceStore,
+        strokeEngine: bootstrap.strokeEngine,
+        layerSurfaceStore: bootstrap.layerSurfaceStore,
+        canvasCompositeRenderer: bootstrap.canvasCompositeRenderer,
+        textureSerializer: bootstrap.textureSerializer
+    )
+    private(set) lazy var rasterExport = WorkspaceRasterExport(
+        workspaceStore: bootstrap.workspaceStore,
+        textureSerializer: bootstrap.textureSerializer,
+        filePanelService: bootstrap.filePanelService,
+        commandQueue: bootstrap.metalContext.commandQueue,
+        composites: composites,
+        rasterExporter: bootstrap.rasterExporter,
+        layerContentBoundsDetector: bootstrap.layerContentBoundsDetector,
+        generation: { [weak self] in self?.documentRenderGeneration ?? .max },
+        revision: { [weak self] in self?.documentChangeRevision ?? .max },
+        presentationChanged: { [weak self] in self?.objectWillChange.send() },
+        showStatus: { [weak self] status in self?.showStatus(status) }
+    )
+    var isRasterExportSheetPresented: Bool {
+        get { rasterExport.isRasterExportSheetPresented }
+        set { if !newValue { rasterExport.dismissRasterExportSheet() } }
+    }
+    var isRasterExporting: Bool { rasterExport.isRasterExporting }
+    private(set) lazy var patternImport = WorkspacePatternImport(
+        workspaceStore: bootstrap.workspaceStore,
+        filePanelService: bootstrap.filePanelService,
+        patternLibraryPersistenceController: bootstrap.patternLibraryPersistenceController,
+        generation: { [weak self] in self?.documentRenderGeneration ?? .max },
+        presentationChanged: { [weak self] in self?.objectWillChange.send() },
+        libraryUpdated: { [weak self] changed in
+            if changed { self?.persistPatternLibrary() }
+            self?.refreshLightweight()
+        },
+        showStatus: { [weak self] status in self?.showStatus(status) }
+    )
     private(set) var patternPlacementPhase: PatternPlacementPhase {
         get { editingSessions.patternPlacementPhase }
         set { editingSessions.patternPlacementPhase = newValue }
@@ -408,19 +434,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     private var brushTipDraftSnapshot: BrushTipDraftSnapshot?
     private var brushTipDraftHistory = BrushTipDraftHistory()
     private var statusDismissTask: Task<Void, Never>?
-    private var rasterExportPreviewTexture: MTLTexture?
-    private var rasterExportPreviewCancellation: WorkCancellation?
-    private let rasterPreviewStore = RasterPreviewStore()
     private let maskThumbnailStore = MaskThumbnailStore()
-    private var rasterExportTask: Task<Void, Never>?
-    private var rasterExportCancellation: WorkCancellation?
-    @Published private(set) var isRasterExportCancelling = false
-    func cancelRasterExportJob() {
-        guard let rasterExportCancellation else { return }
-        rasterExportCancellation.cancel()
-        isRasterExportCancelling = true
-    }
-    private var rasterExportBoundsRequest: UUID?
     private var layerOpacityEdit: (layerID: LayerID, didMutate: Bool)?
     private var transformState: TransformInteractionState {
         get { editingSessions.transformState }
@@ -690,10 +704,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     private var navigatorPreviewHasPendingRefresh = false
     private var navigatorPreviewRequestRevision: UInt64 = 0
     private var lastNavigatorPreviewRefreshUptimeNanoseconds: UInt64?
-    private var patternImportPreviewTask: Task<Void, Never>?
-    private var patternImportPreviewSourceFileURL: URL?
-    private var patternImportPreviewSourceAsset: PatternImportPreviewSourceAsset?
-    private var patternImportEraseMasksByFileURL: [URL: Data] = [:]
     private lazy var luminosityPresenter: StageOneCanvasPresenter? = {
         try? StageOneCanvasPresenter(device: bootstrap.metalContext.device)
     }()
@@ -749,7 +759,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             guard let self else {
                 throw CocoaError(.userCancelled)
             }
-            return try self.submitComposite(document: self.bootstrap.workspaceStore.state.document, includesLiveBrushContent: true)
+            return try self.composites.submitComposite(document: self.bootstrap.workspaceStore.state.document, includesLiveBrushContent: true)
         }
         bootstrap.timelapseRecorder.shouldDeferCapture = { [weak self] in
             guard let self else { return true }
@@ -833,7 +843,8 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         bootstrap.metalContext.resourceLedger.relieveMemoryPressure(critical: isCritical)
         bootstrap.persistenceController.purgeSaveResourceCache()
         bootstrap.canvasPresenter.purgeIdleCaches()
-        Task { await maskThumbnailStore.clear(); await rasterPreviewStore.clear() }
+        rasterExport.clearPreview()
+        Task { await maskThumbnailStore.clear() }
 
         cancelPendingSnapshotComparePreparation(resumeTimelapseIfNeeded: false)
         cancelSnapshotPreviewPreparationTasks()
@@ -4400,368 +4411,12 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         }
     }
 
-    var isPatternImportSheetPresented: Bool {
-        patternImportSheetState.isPresented
-    }
-
-    func setPatternImportSheetPresented(_ isPresented: Bool) {
-        if isPresented {
-            presentPatternImportSheet()
-        } else {
-            dismissPatternImportSheet()
-        }
-    }
-
-    func presentPatternImportSheet() {
-        patternImportPreviewTask?.cancel()
-        patternImportPreviewTask = nil
-        patternImportSheetState = .init(isPresented: true)
-        patternImportPreviewAsset = nil
-        patternImportPreviewSourceFileURL = nil
-        patternImportPreviewSourceAsset = nil
-        patternImportEraseMasksByFileURL = [:]
-        patternImportCurrentEraseMaskData = nil
-        isPatternImportPreviewLoading = false
-        isPatternImporting = false
-    }
-
-    func dismissPatternImportSheet() {
-        patternImportPreviewTask?.cancel()
-        patternImportPreviewTask = nil
-        patternImportSheetState = .init()
-        patternImportPreviewAsset = nil
-        patternImportPreviewSourceFileURL = nil
-        patternImportPreviewSourceAsset = nil
-        patternImportEraseMasksByFileURL = [:]
-        patternImportCurrentEraseMaskData = nil
-        isPatternImportPreviewLoading = false
-        isPatternImporting = false
-    }
-
-    func appendPatternImportFilesFromPanel() {
-        bootstrap.filePanelService.presentImageOpenPanelURLs(
-            allowsMultipleSelection: true,
-            completion: documentScopedFileSelection { owner, urls in
-                if let urls { owner.appendPatternImportFiles(urls) }
-            }
-        )
-    }
-
-    func appendPatternImportFolderFromPanel() {
-        bootstrap.filePanelService.presentDirectorySelectionPanel(
-            title: "选择图案素材文件夹",
-            prompt: "加入",
-            completion: documentScopedFileSelection { owner, url in
-                if let url { owner.appendPatternImportFolder(at: url) }
-            }
-        )
-    }
-
-    private func appendPatternImportFolder(at directoryURL: URL) {
-        let fileURLs = patternImportImageURLs(in: directoryURL)
-        guard !fileURLs.isEmpty else {
-            showStatus(.init(kind: .info, message: "所选文件夹中没有可导入的图片"))
-            return
-        }
-
-        appendPatternImportFiles(fileURLs)
-    }
-
-    func clearPatternImportFiles() {
-        patternImportSheetState.selectedFileURLs = []
-        patternImportSheetState.previewFileURL = nil
-        patternImportPreviewTask?.cancel()
-        patternImportPreviewTask = nil
-        patternImportPreviewAsset = nil
-        patternImportPreviewSourceFileURL = nil
-        patternImportPreviewSourceAsset = nil
-        patternImportEraseMasksByFileURL = [:]
-        patternImportCurrentEraseMaskData = nil
-        isPatternImportPreviewLoading = false
-    }
-
-    func selectPatternImportPreviewFile(_ url: URL) {
-        guard patternImportSheetState.selectedFileURLs.contains(url) else { return }
-        patternImportSheetState.previewFileURL = url
-        patternImportCurrentEraseMaskData = patternImportEraseMasksByFileURL[url]
-        refreshPatternImportPreview()
-    }
-
-    func setPatternImportMode(_ mode: PatternImportMode) {
-        guard patternImportSheetState.recipe.mode != mode else { return }
-        patternImportSheetState.recipe.mode = mode
-        refreshPatternImportPreview()
-    }
-
-    func setPatternImportContrast(_ value: Float) {
-        let clamped = min(max(value, -1), 1)
-        guard patternImportSheetState.recipe.contrast != clamped else { return }
-        patternImportSheetState.recipe.contrast = clamped
-        refreshPatternImportPreview()
-    }
-
-    func setPatternImportUsesSoftEdgeEraser(_ usesSoftEdge: Bool) {
-        guard patternImportSheetState.usesSoftEdgeEraser != usesSoftEdge else { return }
-        patternImportSheetState.usesSoftEdgeEraser = usesSoftEdge
-    }
-
-    func setPatternImportEraserRadius(_ value: Float) {
-        let clamped = min(max(value, 6), 48)
-        guard patternImportSheetState.eraserRadius != clamped else { return }
-        patternImportSheetState.eraserRadius = clamped
-    }
-
-    func setPatternImportSoftEdgeEraserAmount(_ value: Float) {
-        let clamped = min(max(value, 0), 1)
-        guard patternImportSheetState.softEdgeEraserAmount != clamped else { return }
-        patternImportSheetState.softEdgeEraserAmount = clamped
-    }
-
-    func updatePatternImportEraseMask(_ data: Data?) {
-        guard let previewFileURL = patternImportSheetState.previewFileURL else { return }
-        if let data, !data.isEmpty {
-            patternImportEraseMasksByFileURL[previewFileURL] = data
-            patternImportCurrentEraseMaskData = data
-        } else {
-            patternImportEraseMasksByFileURL.removeValue(forKey: previewFileURL)
-            patternImportCurrentEraseMaskData = nil
-        }
-    }
-
-    func clearPatternImportEraseMask() {
-        guard let previewFileURL = patternImportSheetState.previewFileURL else { return }
-        patternImportEraseMasksByFileURL.removeValue(forKey: previewFileURL)
-        patternImportCurrentEraseMaskData = nil
-        refreshPatternImportPreview()
-    }
-
-    func importPatternsFromSheet() {
-        let selectedFileURLs = patternImportSheetState.selectedFileURLs
-        guard !selectedFileURLs.isEmpty else {
-            showStatus(.init(kind: .info, message: "请先选择至少一张图片"))
-            return
-        }
-
-        let recipe = patternImportSheetState.recipe
-        let controller = bootstrap.patternLibraryPersistenceController
-        let currentLibrary = workspace.patternLibrary
-        let eraseMaskDataByFileURL = patternImportEraseMasksByFileURL
-        isPatternImporting = true
-
-        Task.detached(priority: .userInitiated) { [weak self] in
-            do {
-                let result = try controller.importFiles(
-                    selectedFileURLs,
-                    recipe: recipe,
-                    eraseMaskDataByFileURL: eraseMaskDataByFileURL,
-                    into: currentLibrary,
-                    persistsLibrary: false
-                )
-                await MainActor.run {
-                    guard let self else { return }
-                    let mergedResult = Self.mergedPatternImportResult(
-                        result,
-                        into: self.bootstrap.workspaceStore.state.patternLibrary
-                    )
-                    let libraryDidChange = mergedResult.updatedLibrary != self.bootstrap.workspaceStore.state.patternLibrary
-                    self.bootstrap.workspaceStore.updatePatternLibrary { library in
-                        library = mergedResult.updatedLibrary
-                    }
-                    if libraryDidChange {
-                        self.persistPatternLibrary()
-                    }
-                    self.isPatternImporting = false
-                    self.patternImportPreviewTask?.cancel()
-                    self.patternImportPreviewTask = nil
-                    self.patternImportSheetState = .init()
-                    self.patternImportPreviewAsset = nil
-                    self.patternImportPreviewSourceFileURL = nil
-                    self.patternImportPreviewSourceAsset = nil
-                    self.patternImportEraseMasksByFileURL = [:]
-                    self.patternImportCurrentEraseMaskData = nil
-                    self.isPatternImportPreviewLoading = false
-                    self.refreshLightweight()
-                    self.showPatternImportResultStatus(mergedResult)
-                }
-            } catch {
-                await MainActor.run {
-                    guard let self else { return }
-                    self.isPatternImporting = false
-                    self.showStatus(.init(kind: .error, message: error.localizedDescription))
-                }
-            }
-        }
-    }
-
     func patternLibraryThumbnailURL(for item: PatternLibraryItem) -> URL? {
         bootstrap.patternLibraryPersistenceController.resolveAssetURL(for: item.thumbnailLocation)
     }
 
-    private func appendPatternImportFiles(_ urls: [URL]) {
-        let normalizedURLs = uniqueNormalizedPatternImportURLs(
-            patternImportSheetState.selectedFileURLs + urls
-        )
-        patternImportSheetState.selectedFileURLs = normalizedURLs
-        patternImportEraseMasksByFileURL = patternImportEraseMasksByFileURL.filter { normalizedURLs.contains($0.key) }
-
-        if let previewFileURL = patternImportSheetState.previewFileURL,
-           normalizedURLs.contains(previewFileURL) == false {
-            patternImportSheetState.previewFileURL = normalizedURLs.first
-        } else if patternImportSheetState.previewFileURL == nil {
-            patternImportSheetState.previewFileURL = normalizedURLs.first
-        }
-
-        patternImportCurrentEraseMaskData = patternImportSheetState.previewFileURL.flatMap {
-            patternImportEraseMasksByFileURL[$0]
-        }
-        refreshPatternImportPreview()
-    }
-
-    private func refreshPatternImportPreview() {
-        patternImportPreviewTask?.cancel()
-        patternImportPreviewTask = nil
-
-        guard let previewFileURL = patternImportSheetState.previewFileURL else {
-            patternImportPreviewAsset = nil
-            patternImportCurrentEraseMaskData = nil
-            isPatternImportPreviewLoading = false
-            return
-        }
-
-        let recipe = patternImportSheetState.recipe
-        let controller = bootstrap.patternLibraryPersistenceController
-        let cachedSourceFileURL = patternImportPreviewSourceFileURL
-        let cachedSourceAsset = patternImportPreviewSourceAsset
-        isPatternImportPreviewLoading = true
-        patternImportCurrentEraseMaskData = patternImportEraseMasksByFileURL[previewFileURL]
-
-        patternImportPreviewTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let sourceAsset: PatternImportPreviewSourceAsset?
-            if cachedSourceFileURL == previewFileURL, let cachedSourceAsset {
-                sourceAsset = cachedSourceAsset
-            } else {
-                sourceAsset = controller.makePreviewSource(for: previewFileURL)
-            }
-            let preview = sourceAsset.flatMap {
-                controller.makePreview(from: $0, recipe: recipe)
-            }
-            await MainActor.run {
-                guard let self else { return }
-                guard self.patternImportSheetState.previewFileURL == previewFileURL else { return }
-                if let sourceAsset {
-                    self.patternImportPreviewSourceFileURL = previewFileURL
-                    self.patternImportPreviewSourceAsset = sourceAsset
-                } else {
-                    self.patternImportPreviewSourceFileURL = nil
-                    self.patternImportPreviewSourceAsset = nil
-                }
-                self.patternImportPreviewAsset = preview
-                self.isPatternImportPreviewLoading = false
-            }
-        }
-    }
-
-    nonisolated static func mergedPatternImportResult(
-        _ result: PatternLibraryImportBatchResult,
-        into currentLibrary: PatternLibraryState
-    ) -> PatternLibraryImportBatchResult {
-        var mergedLibrary = currentLibrary
-        var mergedImportedItems: [PatternLibraryItem] = []
-        var skippedDuplicateCount = result.skippedDuplicateCount
-
-        for item in result.importedItems {
-            let alreadyPresent = mergedLibrary.items.contains { existing in
-                existing.id == item.id || existing.renderAssetLocation == item.renderAssetLocation
-            }
-            guard !alreadyPresent else {
-                skippedDuplicateCount += 1
-                continue
-            }
-
-            var mergedItem = item
-            mergedItem.slotIndex = mergedLibrary.firstEmptySlotIndex()
-            mergedLibrary.items.append(mergedItem)
-            mergedImportedItems.append(mergedItem)
-        }
-
-        if let firstImportedID = mergedImportedItems.first?.id {
-            mergedLibrary.selectedItemID = firstImportedID
-        }
-
-        return PatternLibraryImportBatchResult(
-            updatedLibrary: mergedLibrary,
-            importedItems: mergedImportedItems,
-            skippedDuplicateCount: skippedDuplicateCount,
-            failedFileNames: result.failedFileNames
-        )
-    }
-
-    private func showPatternImportResultStatus(_ result: PatternLibraryImportBatchResult) {
-        let importedCount = result.importedItems.count
-        let skippedCount = result.skippedDuplicateCount
-        let failedCount = result.failedFileNames.count
-
-        if importedCount == 0, skippedCount == 0, failedCount > 0 {
-            showStatus(.init(kind: .error, message: "图案导入失败，共 \(failedCount) 个文件未能处理"))
-            return
-        }
-
-        var fragments: [String] = []
-        if importedCount > 0 {
-            fragments.append("已导入 \(importedCount) 个图案")
-        }
-        if skippedCount > 0 {
-            fragments.append("跳过 \(skippedCount) 个重复图案")
-        }
-        if failedCount > 0 {
-            fragments.append("\(failedCount) 个文件处理失败")
-        }
-
-        let message = fragments.joined(separator: "，")
-        showStatus(.init(
-            kind: failedCount > 0 ? .info : .success,
-            message: message.isEmpty ? "没有可导入的图案" : message
-        ))
-    }
-
-    private func patternImportImageURLs(in directoryURL: URL) -> [URL] {
-        let keys: [URLResourceKey] = [.isRegularFileKey, .contentTypeKey]
-        guard let enumerator = FileManager.default.enumerator(
-            at: directoryURL,
-            includingPropertiesForKeys: keys,
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
-
-        var results: [URL] = []
-        for case let url as URL in enumerator {
-            guard let values = try? url.resourceValues(forKeys: Set(keys)),
-                  values.isRegularFile == true,
-                  let contentType = values.contentType,
-                  contentType.conforms(to: .image) else {
-                continue
-            }
-            results.append(url)
-        }
-
-        return results.sorted {
-            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
-        }
-    }
-
-    private func uniqueNormalizedPatternImportURLs(_ urls: [URL]) -> [URL] {
-        var seen = Set<String>()
-        var result: [URL] = []
-
-        for url in urls {
-            let normalized = url.standardizedFileURL.resolvingSymlinksInPath()
-            if seen.insert(normalized.path).inserted {
-                result.append(normalized)
-            }
-        }
-
-        return result
+    func presentPatternImportSheet() {
+        patternImport.presentPatternImportSheet()
     }
 
     func exportBrushLibrary() {
@@ -4918,7 +4573,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                 showStatus(.init(kind: .error, message: "无法访问当前图层"))
                 return
             }
-            let topology = try makeFillTopologyReference(for: fillSettings.sampleSource)
+            let topology = try composites.makeFillTopologyReference(for: fillSettings.sampleSource)
             guard topology.isAvailable else {
                 showStatus(.init(kind: .info, message: "当前没有可见的填充参考图层"))
                 return
@@ -4987,7 +4642,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         let capturedKnownTransparent = bootstrap.layerSurfaceStore.isKnownTransparent(layerID: layerID)
         let referenceTexture: MTLTexture?
         do {
-            let topology = try makeFillTopologyReference(for: fillSettings.sampleSource)
+            let topology = try composites.makeFillTopologyReference(for: fillSettings.sampleSource)
             guard topology.isAvailable else {
                 showStatus(.init(kind: .info, message: "当前没有可见的填充参考图层"))
                 return
@@ -5916,7 +5571,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             document: documentToComposite, layers: layers, target: target, metal: bootstrap.metalContext,
             serializer: bootstrap.textureSerializer, merger: bootstrap.layerMergeController
         )
-        let composite = try makeCompositeTexture(layers: layers, document: documentToComposite, waitUntilCompleted: true)
+        let composite = try composites.makeCompositeTexture(layers: layers, document: documentToComposite, waitUntilCompleted: true)
         prepared.document.layers[targetIndex].mask = nil
         prepared.document.layers[targetIndex].adjustment = nil
         prepared.surfaces.swapTexture(for: targetSurfaceID, with: composite)
@@ -6355,7 +6010,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         let usesMaskedComposite = layer.mask?.isEnabled == true
         let texture: MTLTexture
         if usesMaskedComposite {
-            guard let composite = try? makeCompositeTexture(
+            guard let composite = try? composites.makeCompositeTexture(
                 layers: [layer],
                 document: workspace.document,
                 waitUntilCompleted: false
@@ -8395,13 +8050,13 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                     showStatus(.init(kind: .info, message: "当前层没有可采样的像素内容"))
                     return
                 }
-                    samplingTexture = try makeCompositeTexture(
+                    samplingTexture = try composites.makeCompositeTexture(
                         layers: [layer],
                         document: workspace.document,
                         waitUntilCompleted: false
                     )
             case .allVisibleLayers:
-                    samplingTexture = try makeVisibleCompositeTexture(waitUntilCompleted: false)
+                    samplingTexture = try composites.makeVisibleCompositeTexture(waitUntilCompleted: false)
                 }
             } catch {
                 showStatus(.init(kind: .error, message: "无法建立魔棒采样：\(error.localizedDescription)"))
@@ -11689,182 +11344,16 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     }
 
     func presentRasterExportSheet() {
-        guard !isRasterExportSheetPresented else { return }
-        guard canBeginDocumentPersistence(action: "导出") else { return }
-        rasterExportError = nil
-        isRasterExportSheetPresented = true
-        prepareRasterExportSourceBounds()
+        guard !isRasterExportSheetPresented, canBeginDocumentPersistence(action: "导出") else { return }
+        rasterExport.presentRasterExportSheet()
     }
 
-    func dismissRasterExportSheet() {
-        guard !isRasterExporting else { return }
-        isRasterExportSheetPresented = false
-        finishRasterExportPresentation()
+    func makeVisibleCompositeTexture() throws -> MTLTexture {
+        try composites.makeVisibleCompositeTexture()
     }
 
-    func finishRasterExportPresentation() {
-        rasterExportPreviewCancellation?.cancel()
-        rasterExportPreviewTexture = nil
-        Task { await rasterPreviewStore.clear() }
-        guard !isRasterExporting else { return }
-        rasterExportBoundsRequest = nil
-        rasterExportSourceBounds = nil
-        isPreparingRasterExportBounds = false
-        rasterExportBoundsError = nil
-    }
-
-    private func prepareRasterExportSourceBounds() {
-        rasterExportSourceBounds = nil
-        rasterExportBoundsError = nil
-        isPreparingRasterExportBounds = true
-        let request = UUID()
-        rasterExportBoundsRequest = request
-        let documentRevision = documentChangeRevision
-        let documentID = workspace.document.metadata.drawingStatsID
-        do {
-            let composite = try submitComposite(document: bootstrap.workspaceStore.state.document, includesLiveBrushContent: true)
-            let detector = WorkspaceUncheckedBox(bootstrap.layerContentBoundsDetector)
-            let queue = WorkspaceUncheckedBox(bootstrap.metalContext.commandQueue)
-            Task { [weak self] in
-                let detected = await Task.detached(priority: .utility) {
-                    Result { try detector.value.detect(texture: composite.completedTexture(), commandQueue: queue.value) }
-                }.value
-                guard let self, self.rasterExportBoundsRequest == request,
-                      self.isRasterExportSheetPresented else { return }
-                self.isPreparingRasterExportBounds = false
-                guard self.documentChangeRevision == documentRevision,
-                      self.workspace.document.metadata.drawingStatsID == documentID else {
-                    self.rasterExportBoundsError = "画布已变化，请关闭后重新打开导出窗口"
-                    return
-                }
-                do {
-                    switch try detected.get() {
-                    case .bounds(let bounds):
-                        self.rasterExportSourceBounds = RasterExportPixelBounds(
-                            originX: max(0, Int(floor(bounds.minX))),
-                            originY: max(0, Int(floor(bounds.minY))),
-                            width: max(1, Int(ceil(bounds.maxX)) - Int(floor(bounds.minX))),
-                            height: max(1, Int(ceil(bounds.maxY)) - Int(floor(bounds.minY)))
-                        )
-                    case .empty:
-                        self.rasterExportBoundsError = RasterExportError.noVisibleContent.localizedDescription
-                    }
-                } catch {
-                    self.rasterExportBoundsError = error.localizedDescription
-                }
-            }
-        } catch {
-            isPreparingRasterExportBounds = false
-            rasterExportBoundsError = error.localizedDescription
-        }
-    }
-
-    func rasterExportValidationMessage(options: RasterExportOptions) -> String? {
-        do {
-            try options.validate()
-            let size = workspace.document.canvasSize
-            let bounds: RasterExportPixelBounds
-            if options.scope == .visibleContent {
-                if isPreparingRasterExportBounds { return "正在计算可见内容边界…" }
-                if let error = rasterExportBoundsError { return error }
-                guard let source = rasterExportSourceBounds else {
-                    return "可见内容边界尚未准备好，请重新打开导出窗口"
-                }
-                bounds = source
-            } else {
-                bounds = .init(originX: 0, originY: 0, width: size.width, height: size.height)
-            }
-            try bootstrap.rasterExporter.validateOutput(
-                canvasWidth: size.width, canvasHeight: size.height, sourceBounds: bounds, options: options
-            )
-            return nil
-        } catch { return error.localizedDescription }
-    }
-
-    func exportRaster(options: RasterExportOptions) {
-        guard isRasterExportSheetPresented, !isRasterExporting else { return }
-        if let error = rasterExportValidationMessage(options: options) {
-            rasterExportError = error
-            return
-        }
-        rasterExportError = nil
-        // Busy includes destination selection, preventing duplicate panels and document replacement.
-        isRasterExporting = true
-        let documentID = workspace.document.metadata.drawingStatsID
-        bootstrap.filePanelService.presentRasterExportPanel(
-            defaultName: workspace.document.metadata.name,
-            format: options.format
-        ) { [weak self] url in
-            guard let self else { return }
-            guard let url else {
-                self.isRasterExporting = false
-                return
-            }
-            guard self.workspace.document.metadata.drawingStatsID == documentID else {
-                self.isRasterExporting = false
-                self.rasterExportError = "工程已切换，请重新打开导出窗口"
-                return
-            }
-            self.performRasterExport(options: options, to: url)
-        }
-    }
-
-    private func performRasterExport(options: RasterExportOptions, to url: URL) {
-        let cancellation = WorkCancellation()
-        rasterExportCancellation = cancellation
-        isRasterExportCancelling = false
-        let exporter = bootstrap.rasterExporter
-        showStatus(.init(kind: .info, message: "正在导出…"))
-        rasterExportTask = Task { @MainActor [weak self] in
-            await Task.yield()
-            guard let self else { return }
-            let composite: CanvasCompositeSubmission
-            do {
-                // Same visible-layer plan as recording; include the most recent adjustable stroke
-                // without forcing a synchronous history commit merely to export an image.
-                composite = try self.submitComposite(
-                    document: self.bootstrap.workspaceStore.state.document, includesLiveBrushContent: true
-                )
-            } catch {
-                self.rasterExportTask = nil
-                self.isRasterExporting = false
-                self.rasterExportCancellation = nil
-                self.isRasterExportCancelling = false
-                self.rasterExportError = error is CancellationError ? nil : error.localizedDescription
-                self.showStatus(.init(kind: error is CancellationError ? .info : .error, message: error is CancellationError ? "已取消导出，目标文件保持不变" : error.localizedDescription))
-                return
-            }
-
-            let serializer = WorkspaceUncheckedBox(self.bootstrap.textureSerializer)
-            let exportResult = await Task.detached(priority: .userInitiated) {
-                Result {
-                    try cancellation.check()
-                    let snapshot = try serializer.value.snapshot(texture: composite.completedTexture())
-                    return try exporter.export(
-                        snapshot: snapshot,
-                        options: options,
-                        to: url, cancellation: cancellation
-                    )
-                }
-            }.value
-
-            self.rasterExportTask = nil
-            self.isRasterExporting = false
-                self.rasterExportCancellation = nil
-                self.isRasterExportCancelling = false
-            do {
-                let result = try exportResult.get()
-                self.isRasterExportSheetPresented = false
-                self.finishRasterExportPresentation()
-                self.showStatus(.init(
-                    kind: .success,
-                    message: "已导出 \(options.format.rawValue.uppercased())：\(result.pixelWidth)×\(result.pixelHeight)"
-                ))
-            } catch {
-                self.rasterExportError = error is CancellationError ? nil : error.localizedDescription
-                self.showStatus(.init(kind: error is CancellationError ? .info : .error, message: error is CancellationError ? "已取消导出，目标文件保持不变" : error.localizedDescription))
-            }
-        }
+    func makeVisibleCompositeSnapshot() throws -> LayerTextureSnapshot {
+        try composites.makeVisibleCompositeSnapshot()
     }
 
     func exportPNG(to fileURL: URL) throws {
@@ -11931,7 +11420,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
         do {
             _ = flushBrushEditingBoundary(reason: "requestSnapshotSavePrimaryAction")
-            let composite = try submitComposite(document: bootstrap.workspaceStore.state.document, includesLiveBrushContent: false)
+            let composite = try composites.submitComposite(document: bootstrap.workspaceStore.state.document, includesLiveBrushContent: false)
             let serializerBox = WorkspaceUncheckedBox(bootstrap.textureSerializer)
             let documentID = workspace.document.metadata.drawingStatsID
 
@@ -11998,7 +11487,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         do {
             _ = flushBrushEditingBoundary(reason: "requestOpenSnapshotCompare")
             suspendTimelapseForSnapshotCompareIfNeeded()
-            let composite = try submitComposite(document: bootstrap.workspaceStore.state.document, includesLiveBrushContent: false)
+            let composite = try composites.submitComposite(document: bootstrap.workspaceStore.state.document, includesLiveBrushContent: false)
             let serializerBox = WorkspaceUncheckedBox(bootstrap.textureSerializer)
             let documentID = workspace.document.metadata.drawingStatsID
 
@@ -12329,7 +11818,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                 composites.append(
                     (
                         index: index,
-                        submission: try branch.viewModel.submitComposite(
+                        submission: try branch.viewModel.composites.submitComposite(
                             document: branch.viewModel.bootstrap.workspaceStore.state.document, includesLiveBrushContent: false
                         )
                     )
@@ -12561,7 +12050,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         let savedDocumentName = Self.projectDisplayName(for: url)
 
         do {
-            let previewTexture = try? makeVisibleCompositeTexture(waitUntilCompleted: false)
+            let previewTexture = try? composites.makeVisibleCompositeTexture(waitUntilCompleted: false)
             var capture = try bootstrap.persistenceController.enqueueProjectCapture(
                 referenceImages: try projectReferenceImagePayloads(),
                 savedSnapshots: persistentSavedSnapshotPayloads(),
@@ -12950,8 +12439,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         paintingBlocker = nil
         historyPreviewImages = [:]
 
-        isRasterExportSheetPresented = false
-        finishRasterExportPresentation()
+        rasterExport.dismissRasterExportSheet()
         imagePaletteExtractor.cancel()
         cancelBlockReferenceInteraction()
         blockReferenceWorkflow = .init()
@@ -14290,85 +13778,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
         return try bootstrap.historyController.snapshots(for: job.layerID,
             region: .init(originX: bounds.originX, originY: bounds.originY, width: bounds.width, height: bounds.height))
-    }
-
-    func makeVisibleCompositeTexture() throws -> MTLTexture {
-        try makeVisibleCompositeTexture(waitUntilCompleted: true)
-    }
-
-    private func makeVisibleCompositeTexture(
-        waitUntilCompleted: Bool,
-        includesLiveBrushContent: Bool = false
-    ) throws -> MTLTexture {
-        try makeCompositeTexture(
-            document: bootstrap.workspaceStore.state.document,
-            waitUntilCompleted: waitUntilCompleted,
-            includesLiveBrushContent: includesLiveBrushContent
-        )
-    }
-
-    private func makeReferenceCompositeTextureIfNeeded() throws -> MTLTexture? {
-        let document = bootstrap.workspaceStore.state.document
-        guard document.layers.contains(where: \.isReference) else { return nil }
-        let referenceLayers = VisibleLayerStack(document).layers.filter(\.isReference)
-        guard !referenceLayers.isEmpty else { return nil }
-        return try makeCompositeTexture(layers: referenceLayers, document: document, waitUntilCompleted: true)
-    }
-
-    private func makeFillTopologyReference(
-        for source: FillSampleSource
-    ) throws -> (texture: MTLTexture?, isAvailable: Bool) {
-        switch source {
-        case .automatic:
-            return (try makeReferenceCompositeTextureIfNeeded(), true)
-        case .currentLayer:
-            return (nil, true)
-        case .allVisibleLayers:
-            return (try makeVisibleCompositeTexture(), true)
-        case .markedReferenceLayers:
-            let texture = try makeReferenceCompositeTextureIfNeeded()
-            return (texture, texture != nil)
-        }
-    }
-
-    private func makeCompositeTexture(
-        layers: [LayerRecord]? = nil,
-        document: ArtDocument,
-        waitUntilCompleted: Bool,
-        includesLiveBrushContent: Bool = false
-    ) throws -> MTLTexture {
-        let composite = try submitComposite(
-            layers: layers, document: document, includesLiveBrushContent: includesLiveBrushContent
-        )
-        return waitUntilCompleted ? try composite.completedTexture() : composite.texture
-    }
-
-    private func submitComposite(
-        layers: [LayerRecord]? = nil,
-        document: ArtDocument,
-        includesLiveBrushContent: Bool
-    ) throws -> CanvasCompositeSubmission {
-        let plan = try CanvasCompositeInputPlan.make(
-            document: document,
-            orderedLayers: layers,
-            textureForLayer: { layerID in
-                // Recording may include adjustable strokes without committing them to history.
-                if includesLiveBrushContent, let live = bootstrap.strokeEngine.displayTexture(for: layerID) {
-                    return live
-                }
-                return bootstrap.layerSurfaceStore.surfaceID(for: layerID)
-                    .flatMap(bootstrap.layerSurfaceStore.readTexture(for:))
-            },
-            enabledMaskTextureForLayer: bootstrap.layerSurfaceStore.readMaskTexture(for:)
-        )
-        return try bootstrap.canvasCompositeRenderer.submit(
-            plan, size: document.canvasSize, pixelFormat: document.colorStandard.pixelFormat.encoding.metalPixelFormat
-        )
-    }
-
-    func makeVisibleCompositeSnapshot() throws -> LayerTextureSnapshot {
-        let targetTexture = try makeVisibleCompositeTexture()
-        return try bootstrap.textureSerializer.snapshot(texture: targetTexture)
     }
 
     func appendCompositeSnapshotAsNewLayer(
@@ -15931,35 +15340,13 @@ extension WorkspaceViewModel {
     }
 
     func currentCanvasPreview(maxDimension: Int) async -> CGImage? {
-        guard maxDimension > 0, let texture = try? makeVisibleCompositeTexture(waitUntilCompleted: false, includesLiveBrushContent: true) else { return nil }
+        guard maxDimension > 0, let texture = try? composites.makeVisibleCompositeTexture(waitUntilCompleted: false, includesLiveBrushContent: true) else { return nil }
         let serializer = WorkspaceUncheckedBox(bootstrap.textureSerializer)
         let textureBox = WorkspaceUncheckedBox(texture)
         return await Task.detached(priority: .utility) {
             guard let snapshot = try? serializer.value.downsampledSnapshot(texture: textureBox.value, divisor: max(1, max(textureBox.value.width, textureBox.value.height) / maxDimension)) else { return nil }
             return Self.snapshotImage(from: snapshot, maxDimension: maxDimension, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
         }.value
-    }
-}
-
-extension WorkspaceViewModel {
-    func rasterExportPreview(options: RasterExportOptions) async -> CGImage? {
-        guard isRasterExportSheetPresented else { return nil }
-        let generation = documentRenderGeneration, revision = documentChangeRevision
-        rasterExportPreviewCancellation?.cancel()
-        let token = WorkCancellation()
-        rasterExportPreviewCancellation = token
-        if rasterExportPreviewTexture == nil {
-            rasterExportPreviewTexture = try? makeVisibleCompositeTexture(waitUntilCompleted: false, includesLiveBrushContent: true)
-        }
-        guard let texture = rasterExportPreviewTexture else { return nil }
-        let image = await withTaskCancellationHandler {
-            await rasterPreviewStore.image(texture: WorkspaceUncheckedBox(texture),
-                serializer: WorkspaceUncheckedBox(bootstrap.textureSerializer), exporter: bootstrap.rasterExporter,
-                options: options, cancellation: token)
-        } onCancel: { token.cancel() }
-        guard !token.isCancelled, isRasterExportSheetPresented,
-              generation == documentRenderGeneration, revision == documentChangeRevision else { return nil }
-        return image
     }
 }
 
@@ -16123,7 +15510,7 @@ extension WorkspaceViewModel {
             throw CanvasResourceError(message: "请先完成当前编辑，再保存方案")
         }
         var capture = try bootstrap.persistenceController.enqueueProjectCapture(referenceImages: projectReferenceImagePayloads(),
-            savedSnapshots: persistentSavedSnapshotPayloads(), previewTexture: try? makeVisibleCompositeTexture(waitUntilCompleted: false))
+            savedSnapshots: persistentSavedSnapshotPayloads(), previewTexture: try? composites.makeVisibleCompositeTexture(waitUntilCompleted: false))
         capture.workspace.document.storedBranches = nil
         return capture
     }
@@ -16250,7 +15637,7 @@ extension WorkspaceViewModel: WorkspacePersistenceBoundary {
         try bootstrap.persistenceController.enqueueIncrementalRecovery(
             referenceImages: try projectReferenceImagePayloads(),
             savedSnapshots: persistentSavedSnapshotPayloads(),
-            previewTexture: try? makeVisibleCompositeTexture(waitUntilCompleted: false)
+            previewTexture: try? composites.makeVisibleCompositeTexture(waitUntilCompleted: false)
         )
     }
 

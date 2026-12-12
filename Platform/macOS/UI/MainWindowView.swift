@@ -73,15 +73,15 @@ struct MainWindowView: View {
         .sheet(isPresented: Binding(get: { viewModel.layerExchange.isPresented }, set: { viewModel.layerExchange.isPresented = $0 })) { LayerExchangeSheet(controller: viewModel.layerExchange) }
         .sheet(isPresented: $viewModel.isColorManagementPresented) { ColorManagementSheet(viewModel: viewModel) }
         .sheet(isPresented: $viewModel.isRasterExportSheetPresented) {
-            RasterExportSheet(viewModel: viewModel)
+            RasterExportSheet(viewModel: viewModel.rasterExport)
         }
         .sheet(
             isPresented: Binding(
-                get: { viewModel.isPatternImportSheetPresented },
-                set: { viewModel.setPatternImportSheetPresented($0) }
+                get: { viewModel.patternImport.isPatternImportSheetPresented },
+                set: { viewModel.patternImport.setPatternImportSheetPresented($0) }
             )
         ) {
-            PatternImportSheet(viewModel: viewModel)
+            PatternImportSheet(viewModel: viewModel.patternImport)
         }
         .background(
             SettingsSheetPresenter(
