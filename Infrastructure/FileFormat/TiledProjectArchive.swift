@@ -44,7 +44,7 @@ enum TiledProjectArchive {
         let header = try JSONDecoder().decode(Header.self, from: database.read("header", maximum: 4096))
         let bytes = try database.read("manifest", maximum: limits.maximumManifestBytes)
         guard ProjectReferenceImageHash.sha256Hex(bytes) == header.manifestDigest,
-              header.metadataBytes > 0, header.metadataBytes <= limits.maximumTotalUncompressedBytes + 32 * 1024 * 1024 else {
+              header.metadataBytes > 0, header.metadataBytes - 32 * 1024 * 1024 <= limits.maximumTotalUncompressedBytes else {
             throw PersistenceError.invalidProject("分块工程清单或元数据长度不符")
         }
         let manifest = try JSONDecoder().decode(IncrementalRecoveryManifest.self, from: bytes)
@@ -198,7 +198,7 @@ enum TiledProjectArchive {
             placeholders.append(.init(layerID: key.layerID, resourceKind: key.kind, texture: .init(width: 1,
                 height: 1, bytesPerRow: bpp, pixelData: Data(count: bpp), encoding: encoding)))
         }
-        try IncrementalRecoveryArchive.validate(manifest, limits: limits)
+        // index() below validates the encoded manifest read back from staging before commit.
         let retained = Set(manifest.resources.flatMap { $0.tiles.map(\.sha256) })
         for hash in oldHashes.subtracting(retained) { try database.remove(hash) }
         let metadata = ProjectArchivePayload(package: .fromWorkspace(capture.workspace, layerSnapshots: placeholders),
@@ -236,10 +236,20 @@ enum TiledProjectArchive {
             try database.put("manifest", manifestBytes)
             try database.put("header", JSONEncoder().encode(header))
             let verified = try index(database, limits: limits)
-            try withMetadata(database: database, header: verified.0, limits: limits, context: context) { directory in
+            // The encoded archive is still available. Compare every staged chunk
+            // to it before unpacking, avoiding a second full temporary copy.
+            guard verified.0.generation == generation, verified.0.metadataBytes == bytes.count,
+                  verified.0.manifestDigest == header.manifestDigest else { throw CocoaError(.fileReadCorruptFile) }
+            for offset in stride(from: 0, to: bytes.count, by: chunkSize) {
+                try context?.check()
+                let end = min(offset + chunkSize, bytes.count)
+                let stored = try database.read("m/\(offset)", maximum: end - offset)
+                guard stored == bytes[offset..<end] else { throw CocoaError(.fileReadCorruptFile) }
+            }
+            try ProjectArchiveFlatContainer().withExtractedPackage(from: flat, limits: limits, context: context) { directory in
                 let reader = ProjectArchiveV2Reader(limits: limits, context: context)
-                try reader.validateArchive(at: directory)
-                _ = try IncrementalRecoveryArchive.inspect(metadata: reader.inspect(from: directory), manifest: verified.1, limits: limits)
+                let inspection = try reader.validateArchive(at: directory)
+                _ = try IncrementalRecoveryArchive.inspect(metadata: inspection, manifest: verified.1, limits: limits)
             }
         }
     }

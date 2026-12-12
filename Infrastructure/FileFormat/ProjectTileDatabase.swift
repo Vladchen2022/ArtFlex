@@ -85,9 +85,10 @@ final class ProjectTileDatabase {
         try statement("INSERT OR REPLACE INTO assets VALUES(?,?)") { query in
             try bind(name, to: query)
             try bytes.withUnsafeBytes { buffer in
+                // SQLite borrows this pointer. End the borrow even when step fails.
+                defer { sqlite3_clear_bindings(query) }
                 guard sqlite3_bind_blob64(query, 2, buffer.baseAddress, UInt64(buffer.count), nil) == SQLITE_OK,
                       sqlite3_step(query) == SQLITE_DONE else { throw failure() }
-                sqlite3_clear_bindings(query)
             }
         }
     }

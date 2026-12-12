@@ -1003,6 +1003,17 @@ final class ProjectArchiveV2Reader {
     }
 
     func inspect(from archiveURL: URL) throws -> ProjectArchiveInspection {
+        try inspect(from: archiveURL, verifyAssets: false)
+    }
+
+    /// Check the actual staged assets and return their budget in the same pass.
+    /// Opening a document still uses the metadata-only path before allocating pixels.
+    @discardableResult
+    func validateArchive(at archiveURL: URL) throws -> ProjectArchiveInspection {
+        try inspect(from: archiveURL, verifyAssets: true)
+    }
+
+    private func inspect(from archiveURL: URL, verifyAssets: Bool) throws -> ProjectArchiveInspection {
         try context?.check()
         context?.report(.inspecting)
         let manifest = try loadManifest(from: archiveURL)
@@ -1035,6 +1046,10 @@ final class ProjectArchiveV2Reader {
                 )
             }
             try reserve(preview)
+            if verifyAssets {
+                _ = try readAsset(preview, from: archiveURL,
+                    maximumUncompressedBytes: ProjectArchiveV2Manifest.maximumPreviewByteCount)
+            }
         }
         let projectData = try readAsset(
             manifest.projectState,
@@ -1052,11 +1067,15 @@ final class ProjectArchiveV2Reader {
         }
         try validateCanvasSize(package.document.canvasSize)
         try loadRetainedCrop(into: &package, manifest: manifest, from: archiveURL)
-        try loadEditableSources(into: &package, manifest: manifest, from: archiveURL, verifyBytes: false, hydrate: false)
+        try loadEditableSources(into: &package, manifest: manifest, from: archiveURL, verifyBytes: verifyAssets, hydrate: false)
 
         for layer in manifest.layers {
             try validate(layer, canvasSize: package.document.canvasSize, encoding: package.document.colorStandard.pixelFormat.encoding)
             try reserve(layer.asset)
+            if verifyAssets {
+                _ = try readAsset(layer.asset, from: archiveURL,
+                    maximumUncompressedBytes: limits.maximumUncompressedAssetBytes)
+            }
         }
         let expectedResourceKeys = Self.expectedLayerResourceKeys(in: package.document)
         let actualResourceKeys = Set(manifest.layers.map {
@@ -1072,6 +1091,15 @@ final class ProjectArchiveV2Reader {
         for entry in manifest.referenceImages {
             if reservedReferencePaths.insert(entry.asset.relativePath).inserted {
                 try reserve(entry.asset)
+                if verifyAssets {
+                    let data = try readAsset(entry.asset, from: archiveURL,
+                        maximumUncompressedBytes: limits.maximumUncompressedAssetBytes)
+                    do {
+                        _ = try ProjectReferenceImagePayload(descriptor: entry.descriptor, encodedImageData: data)
+                    } catch {
+                        throw ProjectArchiveV2Error.invalidReferenceImage(error.localizedDescription)
+                    }
+                }
                 referenceArchiveBytes = Self.saturatingAdd(
                     referenceArchiveBytes,
                     entry.asset.uncompressedByteCount
@@ -1091,6 +1119,10 @@ final class ProjectArchiveV2Reader {
         for entry in manifest.savedSnapshots {
             try validate(entry, canvasSize: package.document.canvasSize, readerVersion: manifest.minimumReaderVersion)
             try reserve(entry.asset)
+            if verifyAssets {
+                _ = try readAsset(entry.asset, from: archiveURL,
+                    maximumUncompressedBytes: limits.maximumUncompressedAssetBytes)
+            }
         }
 
         var workspace = package.workspaceState
@@ -1103,101 +1135,6 @@ final class ProjectArchiveV2Reader {
             estimatedReferenceResidentBytes: estimatedReferenceResidentBytes,
             totalUncompressedAssetBytes: totalUncompressedBytes
         )
-    }
-
-    /// Performs a complete integrity pass without retaining decoded layer and snapshot pixels.
-    /// The writer uses this against its staging directory before replacing the last good project.
-    func validateArchive(at archiveURL: URL) throws {
-        let manifest = try loadManifest(from: archiveURL)
-        var totalUncompressedBytes = 0
-        func reserveUncompressedBytes(_ count: Int) throws {
-            let (sum, overflow) = totalUncompressedBytes.addingReportingOverflow(count)
-            guard !overflow, sum <= limits.maximumTotalUncompressedBytes else {
-                throw ProjectArchiveV2Error.totalAssetSizeTooLarge
-            }
-            totalUncompressedBytes = sum
-        }
-
-        try reserveUncompressedBytes(manifest.projectState.uncompressedByteCount)
-        if let retainedCrop = manifest.retainedCrop { try reserveUncompressedBytes(retainedCrop.uncompressedByteCount) }
-        for source in manifest.editableSources { try reserveUncompressedBytes(source.uncompressedByteCount) }
-        if let preview = manifest.preview {
-            guard preview.uncompressedByteCount <= ProjectArchiveV2Manifest.maximumPreviewByteCount else {
-                throw ProjectArchiveV2Error.assetTooLarge(
-                    path: preview.relativePath,
-                    byteCount: preview.uncompressedByteCount
-                )
-            }
-            try reserveUncompressedBytes(preview.uncompressedByteCount)
-            _ = try readAsset(
-                preview,
-                from: archiveURL,
-                maximumUncompressedBytes: ProjectArchiveV2Manifest.maximumPreviewByteCount
-            )
-        }
-        let projectData = try readAsset(
-            manifest.projectState,
-            from: archiveURL,
-            maximumUncompressedBytes: limits.maximumProjectStateBytes
-        )
-        var package: ProjectPackage
-        do {
-            package = try Self.makeDecoder().decode(ProjectPackage.self, from: projectData)
-        } catch {
-            throw ProjectArchiveV2Error.malformedProjectState(error.localizedDescription)
-        }
-        guard package.layerSnapshots.isEmpty else {
-            throw ProjectArchiveV2Error.projectStateContainsInlineLayerSnapshots
-        }
-        try validateCanvasSize(package.document.canvasSize)
-        try loadRetainedCrop(into: &package, manifest: manifest, from: archiveURL)
-        try loadEditableSources(into: &package, manifest: manifest, from: archiveURL, verifyBytes: true, hydrate: false)
-
-        for layer in manifest.layers {
-            try validate(layer, canvasSize: package.document.canvasSize, encoding: package.document.colorStandard.pixelFormat.encoding)
-            try reserveUncompressedBytes(layer.asset.uncompressedByteCount)
-            _ = try readAsset(
-                layer.asset,
-                from: archiveURL,
-                maximumUncompressedBytes: limits.maximumUncompressedAssetBytes
-            )
-        }
-        let expectedResourceKeys = Self.expectedLayerResourceKeys(in: package.document)
-        let decodedResourceKeys = Set(manifest.layers.map {
-            ProjectArchiveLayerResourceKey(layerID: $0.layerID, resourceKind: $0.resourceKind)
-        })
-        guard decodedResourceKeys == expectedResourceKeys else {
-            throw ProjectArchiveV2Error.projectLayerSetMismatch
-        }
-
-        var validatedReferencePaths = Set<String>()
-        for entry in manifest.referenceImages {
-            guard validatedReferencePaths.insert(entry.asset.relativePath).inserted else { continue }
-            try reserveUncompressedBytes(entry.asset.uncompressedByteCount)
-            let data = try readAsset(
-                entry.asset,
-                from: archiveURL,
-                maximumUncompressedBytes: limits.maximumUncompressedAssetBytes
-            )
-            do {
-                _ = try ProjectReferenceImagePayload(
-                    descriptor: entry.descriptor,
-                    encodedImageData: data
-                )
-            } catch {
-                throw ProjectArchiveV2Error.invalidReferenceImage(error.localizedDescription)
-            }
-        }
-
-        for entry in manifest.savedSnapshots {
-            try validate(entry, canvasSize: package.document.canvasSize, readerVersion: manifest.minimumReaderVersion)
-            try reserveUncompressedBytes(entry.asset.uncompressedByteCount)
-            _ = try readAsset(
-                entry.asset,
-                from: archiveURL,
-                maximumUncompressedBytes: limits.maximumUncompressedAssetBytes
-            )
-        }
     }
 
     func read(from archiveURL: URL,

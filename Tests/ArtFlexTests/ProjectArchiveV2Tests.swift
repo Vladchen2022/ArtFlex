@@ -152,12 +152,21 @@ struct ProjectArchiveV2Tests {
         let payload = try makePayload(pixelSeed: 17)
         let manifest = try ProjectArchiveV2Writer().write(payload, to: archiveURL)
 
+        let checked = try ProjectArchiveV2Reader().validateArchive(at: archiveURL)
+        let budget = try ProjectArchiveV2Reader().inspect(from: archiveURL)
+        #expect(checked.workspace.document == budget.workspace.document)
+        #expect(checked.totalUncompressedAssetBytes == budget.totalUncompressedAssetBytes)
+        #expect(checked.referenceArchiveBytes == budget.referenceArchiveBytes)
+
         // Damage a pixel asset after the manifest is written. Metadata inspection must still be
         // able to reject an unsafe document before touching that asset; a real read must fail.
         let layerAsset = try #require(manifest.layers.first?.asset)
         let layerURL = archiveURL.appendingPathComponent(layerAsset.relativePath)
         try Data([0]).write(to: layerURL, options: .atomic)
 
+        #expect(throws: ProjectArchiveV2Error.self) {
+            try ProjectArchiveV2Reader().validateArchive(at: archiveURL)
+        }
         let inspection = try ProjectArchiveV2Reader().inspect(from: archiveURL)
         #expect(inspection.workspace.document.canvasSize == .init(width: 3, height: 2))
         #expect(inspection.layerResourceCount == payload.package.layerSnapshots.count)
