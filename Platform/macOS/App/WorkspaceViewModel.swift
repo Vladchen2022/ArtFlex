@@ -11,11 +11,6 @@ private func emitSelectionTraceViewModel(_ message: String) {
     appendSelectionTrace(message)
 }
 
-private struct SelectionGeometryOptions {
-    var constrainsProportions: Bool
-    var drawsFromCenter: Bool
-}
-
 private struct RecentBrushAdjustmentSyncState: Equatable {
     let layerID: LayerID?
     let selectionLimit: Int
@@ -94,7 +89,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     }
     lazy var momentaryTools = WorkspaceMomentaryTools(owner: self)
     private let canvasLayerPicker = CanvasLayerPicker()
-    private lazy var thumbnailRenderer = try? LayerThumbnailRenderer(device: bootstrap.metalContext.device)
     weak var commandHost: WorkspaceViewModel?
     private lazy var editingSessions: WorkspaceEditingSessions = {
         let sessions = WorkspaceEditingSessions()
@@ -414,10 +408,11 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     @Published private(set) var isBrushTipEditorVisible = false
     @Published private(set) var brushTipEditorBrushSize: Float = 28
     @Published private(set) var isColorBlocksPanelFocused = false
-    @Published private(set) var brushTipDraftMaskData: Data?
-    @Published private(set) var hasPendingBrushTipDraft = false
-    @Published private(set) var canUndoBrushTipDraft = false
-    @Published private(set) var canRedoBrushTipDraft = false
+    @Published private var brushTipDraft = BrushTipDraft()
+    var brushTipDraftMaskData: Data? { brushTipDraft.pending?.maskData }
+    var hasPendingBrushTipDraft: Bool { brushTipDraft.pending != nil }
+    var canUndoBrushTipDraft: Bool { brushTipDraft.canUndo }
+    var canRedoBrushTipDraft: Bool { brushTipDraft.canRedo }
     private(set) var lassoSamplingDebugPoints: [CanvasPoint] = []
     private(set) var samePathCommittedDebugShape: SelectionShape?
     private(set) var samePathPreviewDebugShape: SelectionShape?
@@ -431,8 +426,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     var ideationRedoHandler: (() -> Bool)?
     var canvasContentChangeHandler: (() -> Void)?
     private var isApplyingMirroredIdeationOperation = false
-    private var brushTipDraftSnapshot: BrushTipDraftSnapshot?
-    private var brushTipDraftHistory = BrushTipDraftHistory()
     private var statusDismissTask: Task<Void, Never>?
     private let maskThumbnailStore = MaskThumbnailStore()
     private var layerOpacityEdit: (layerID: LayerID, didMutate: Bool)?
@@ -461,7 +454,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     var blockReferenceCameraNavigationMode: BlockReferenceNavigationMode?
     var blockReferenceCameraNavigationStart: BlockReferenceCamera?
     var blockReferenceCameraZoomCommitTask: Task<Void, Never>?
-    private var layerThumbnailCache: [LayerID: CGImage] = [:]
     private var generatorStrokeSession = GeneratorStrokeSession()
     private var activeLassoRawPoints: [CanvasPoint] {
         get { editingSessions.activeLassoRawPoints }
@@ -521,7 +513,11 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     @Published private(set) var selectionRevision: UInt64 = 0
     @Published private(set) var viewportRevision: UInt64 = 0
     @Published private(set) var canvasViewportMetricsRevision: UInt64 = 0
-    @Published private(set) var layerThumbnailRevision: UInt64 = 0
+    private lazy var thumbnails = WorkspaceLayerThumbnails(
+        surfaces: bootstrap.layerSurfaceStore, queue: bootstrap.metalContext.commandQueue,
+        serializer: bootstrap.textureSerializer, composites: composites
+    )
+    var layerThumbnailRevision: UInt64 { thumbnails.revision }
     @Published private(set) var transformPreviewRevision: UInt64 = 0
     @Published private(set) var savedSnapshots: [CanvasSavedSnapshot] = [] {
         didSet {
@@ -856,8 +852,8 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             savedSnapshots = trimmedSnapshots
         }
         if isCritical {
-            layerThumbnailCache.removeAll(keepingCapacity: false)
-            layerThumbnailRevision &+= 1
+            objectWillChange.send()
+            thumbnails.clear()
             if hasUnsavedChanges {
                 documentSession.scheduleRecoveryAutosave(delay: .seconds(10))
             }
@@ -1784,17 +1780,8 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         updateBrushTipDraft(nil)
     }
 
-    func undoBrushTipDraft() {
-        let current = activeBrushTipDraftSnapshot
-        guard let previous = brushTipDraftHistory.undo(current: current) else { return }
-        restoreBrushTipDraftSnapshot(previous)
-    }
-
-    func redoBrushTipDraft() {
-        let current = activeBrushTipDraftSnapshot
-        guard let next = brushTipDraftHistory.redo(current: current) else { return }
-        restoreBrushTipDraftSnapshot(next)
-    }
+    func undoBrushTipDraft() { editBrushTip(.undo) }
+    func redoBrushTipDraft() { editBrushTip(.redo) }
 
     func discardBrushTipDraft() {
         discardPendingBrushTipDraft()
@@ -1802,7 +1789,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
     @discardableResult
     func applyBrushTipDraft() -> Bool {
-        guard hasPendingBrushTipDraft, let draft = brushTipDraftSnapshot else { return false }
+        guard let draft = brushTipDraft.pending else { return false }
         if workspace.toolSession.activeTool != .brush {
             selectTool(.brush)
             guard bootstrap.workspaceStore.state.toolSession.activeTool == .brush else {
@@ -2150,59 +2137,28 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     }
 
     private func discardPendingBrushTipDraft() {
-        brushTipDraftSnapshot = nil
-        brushTipDraftMaskData = nil
-        hasPendingBrushTipDraft = false
-        brushTipDraftHistory.reset()
-        syncBrushTipDraftHistoryAvailability()
+        brushTipDraft = BrushTipDraft()
     }
 
     private var committedBrushTipSnapshot: BrushTipDraftSnapshot {
         let brush = workspace.toolSession.brush
         return BrushTipDraftSnapshot(
             maskData: brush.customTipMaskData,
-            sourceSemantic: effectiveBrushTipSourceSemantic(for: brush),
+            sourceSemantic: brush.customTipMaskData == nil ? .procedural : brush.customTipSourceSemantic,
             assetID: brush.customTipAssetID,
             sourceInfo: brush.customTipImportedSourceInfo
         )
     }
 
-    private var activeBrushTipDraftSnapshot: BrushTipDraftSnapshot {
-        brushTipDraftSnapshot ?? committedBrushTipSnapshot
-    }
-
-    private func effectiveBrushTipSourceSemantic(for brush: BrushSettings) -> TipSourceSemantic {
-        if brush.customTipMaskData == nil {
-            return .procedural
-        }
-        return brush.customTipSourceSemantic
-    }
-
     private func setBrushTipDraftSnapshot(_ snapshot: BrushTipDraftSnapshot) {
-        let current = activeBrushTipDraftSnapshot
-        guard current != snapshot else { return }
-        brushTipDraftHistory.record(current: current, next: snapshot)
-        restoreBrushTipDraftSnapshot(snapshot)
+        editBrushTip(.replace(snapshot))
     }
 
-    private func restoreBrushTipDraftSnapshot(_ snapshot: BrushTipDraftSnapshot) {
+    private func editBrushTip(_ edit: BrushTipDraft.Edit) {
         let baseline = committedBrushTipSnapshot
-        if snapshot == baseline {
-            brushTipDraftSnapshot = nil
-            brushTipDraftMaskData = nil
-            hasPendingBrushTipDraft = false
-        } else {
-            brushTipDraftSnapshot = snapshot
-            brushTipDraftMaskData = snapshot.maskData
-            hasPendingBrushTipDraft = true
+        if brushTipDraft.apply(edit, baseline: baseline) {
+            StageOneBrushPreviewRasterizer.resetCache()
         }
-        syncBrushTipDraftHistoryAvailability()
-        StageOneBrushPreviewRasterizer.resetCache()
-    }
-
-    private func syncBrushTipDraftHistoryAvailability() {
-        canUndoBrushTipDraft = brushTipDraftHistory.canUndo
-        canRedoBrushTipDraft = brushTipDraftHistory.canRedo
     }
 
     private func canonicalMaskFingerprint(_ maskData: Data) -> BrushTipImageAssetID {
@@ -4766,7 +4722,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             }
             try history.captureCheckpoint(captureMode: captureMode, providedLayerSnapshots: snapshots, auditContext: auditContext)
         }
-        layerThumbnailCache.removeValue(forKey: layerID)
+        thumbnails.invalidate(layerID)
         bootstrap.strokeEngine.resetBrushPipelineState()
         clearRecentBrushAdjustmentState()
         refresh(invalidatedLayerIDs: [layerID])
@@ -5967,7 +5923,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             surfaces: bootstrap.layerSurfaceStore, serializer: bootstrap.textureSerializer, metal: bootstrap.metalContext)
         let image = try await Task.detached(priority: .utility) {
             guard let snapshot = try pending.read().first else { return nil as CGImage? }
-            return Self.snapshotImage(from: snapshot, maxDimension: 256, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            return SnapshotPreview.snapshotImage(from: snapshot, maxDimension: 256, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
         }.value
         guard !Task.isCancelled, isCanvasLayerPickCurrent(requestID) else { throw CancellationError() }
         return image
@@ -5992,58 +5948,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     }
 
     func loadLayerThumbnail(for layerID: LayerID, maxDimension: Int = 40) async -> CGImage? {
-        guard maxDimension > 0, !Task.isCancelled else { return nil }
-        let canvas = workspace.document.canvasSize
-        let size = Self.fittedSnapshotPreviewSize(width: canvas.width, height: canvas.height, maxDimension: maxDimension)
-        if let cached = layerThumbnailCache[layerID], cached.width == size.width, cached.height == size.height {
-            return cached
-        }
-
-        guard
-            let layer = workspace.document.layers.first(where: { $0.id == layerID }),
-            let surfaceID = bootstrap.layerSurfaceStore.surfaceID(for: layerID),
-            let contentTexture = bootstrap.layerSurfaceStore.readTexture(for: surfaceID)
-        else {
-            return nil
-        }
-
-        let usesMaskedComposite = layer.mask?.isEnabled == true
-        let texture: MTLTexture
-        if usesMaskedComposite {
-            guard let composite = try? composites.makeCompositeTexture(
-                layers: [layer],
-                document: workspace.document,
-                waitUntilCompleted: false
-            ) else { return nil }
-            texture = composite
-        } else {
-            texture = contentTexture
-        }
-
-        let capturedRevision = layerThumbnailRevision
-        let pending: DeferredLayerRegionSnapshots
-        if let read = try? thumbnailRenderer?.enqueue(texture: texture, width: size.width, height: size.height,
-                                                       queue: bootstrap.metalContext.commandQueue) {
-            pending = read
-        } else {
-            // Compatibility fallback for unavailable compute pipelines and full-size requests.
-            guard let read = try? bootstrap.textureSerializer.enqueueRegionSnapshots([
-                .init(texture: texture, originX: 0, originY: 0, width: texture.width, height: texture.height)
-            ]) else { return nil }
-            pending = read
-        }
-        let image = await Task.detached(priority: .utility) {
-            guard let snapshot = try? pending.read().first else { return nil as CGImage? }
-            return Self.snapshotImage(from: snapshot, maxDimension: maxDimension)
-        }.value
-        guard !Task.isCancelled, capturedRevision == layerThumbnailRevision,
-              bootstrap.layerSurfaceStore.surfaceID(for: layerID) == surfaceID,
-              bootstrap.layerSurfaceStore.readTexture(for: surfaceID) === contentTexture else { return nil }
-
-        if let image {
-            layerThumbnailCache[layerID] = image
-        }
-        return image
+        await thumbnails.image(for: layerID, in: workspace.document, maxDimension: maxDimension)
     }
 
     func savedSnapshot(with id: UUID) -> CanvasSavedSnapshot? {
@@ -6060,7 +5965,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     func beginSelection(kind: SelectionShapeKind, at start: CanvasPoint, modifiers: NSEvent.ModifierFlags = []) {
         guard !isWorkflowAdjustmentActive else { return }
         ideationBranchActivityHandler?()
-        let combineMode = selectionCombineMode(for: kind, modifiers: modifiers)
+        let combineMode = SelectionGestureGeometry.selectionCombineMode(for: kind, preferred: preferredSelectionCombineMode, modifiers: .init(flags: modifiers))
         if RuntimeDiagnostics.selectionTraceLoggingEnabled, kind == .lasso {
             let message = "[beginSelection] kind=lasso start=(\(start.x),\(start.y)) combine=\(combineMode.rawValue)"
             selectionTraceLogger.debug("\(message, privacy: .public)")
@@ -6087,12 +5992,12 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             selection.anchorPoint = start
             selection.activeKind = kind
             selection.activeCombineMode = combineMode
-            selection.inProgressShape = selectionPreviewShape(
+            selection.inProgressShape = SelectionGestureGeometry.selectionPreviewShape(
                 kind: kind,
                 start: start,
                 currentPoint: start,
                 existingPoints: nil,
-                modifiers: modifiers,
+                modifiers: .init(flags: modifiers),
                 combineMode: combineMode
             )
         }
@@ -6292,7 +6197,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                 if let editableContent { self.setEditableContent(editableContent, layerID: layerID) }
                 self.bootstrap.layerSurfaceStore.compactTexture(for: surfaceID)
                 self.bootstrap.strokeEngine.resetBrushPipelineState()
-                self.layerThumbnailCache.removeValue(forKey: layerID)
+                self.thumbnails.invalidate(layerID)
                 self.noteCanvasContentChanged(changedLayerIDs: [layerID])
                 self.refresh(invalidatedLayerIDs: [layerID])
                 self.recordDrawingActivityIfNeeded()
@@ -6644,7 +6549,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                 return
             }
             let pointB = linearGradientState.pointB ?? point
-            guard distanceBetween(pointA, pointB) > 0.5 else {
+            guard SelectionGestureGeometry.distanceBetween(pointA, pointB) > 0.5 else {
                 linearGradientState = .init()
                 showStatus(.init(kind: .info, message: "渐变长度太短"))
                 return
@@ -6901,7 +6806,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
         // Append raw drag points at a moderate spacing; smoothing handles curve fitting.
         // Avoids dense 0.75px interpolation that creates thousands of points and causes lag.
-        let distance = distanceBetween(last, point)
+        let distance = SelectionGestureGeometry.distanceBetween(last, point)
         if distance < 3.0 {
             return
         }
@@ -6940,7 +6845,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
         switch polygonSelectionState.phase {
         case .idle:
-            let combineMode = selectionCombineMode(for: .lasso, modifiers: modifiers)
+            let combineMode = SelectionGestureGeometry.selectionCombineMode(for: .lasso, preferred: preferredSelectionCombineMode, modifiers: .init(flags: modifiers))
             if combineMode == .replace {
                 bootstrap.workspaceStore.updateSelection { selection in
                     selection.committedShape = nil
@@ -6964,7 +6869,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                 return
             }
 
-            let closesToFirst = vertices.count >= 3 && distanceBetween(first, normalizedPoint) <= 12
+            let closesToFirst = vertices.count >= 3 && SelectionGestureGeometry.distanceBetween(first, normalizedPoint) <= 12
             if closesToFirst {
                 commitPolygonSelection(points: vertices + [first], combineMode: polygonSelectionState.combineMode)
                 return
@@ -6972,14 +6877,14 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
             if clickCount >= 2, vertices.count >= 2 {
                 var finalPoints = vertices
-                if distanceBetween(vertices.last ?? normalizedPoint, normalizedPoint) > 0.05 {
+                if SelectionGestureGeometry.distanceBetween(vertices.last ?? normalizedPoint, normalizedPoint) > 0.05 {
                     finalPoints.append(normalizedPoint)
                 }
                 commitPolygonSelection(points: finalPoints, combineMode: polygonSelectionState.combineMode)
                 return
             }
 
-            guard distanceBetween(vertices.last ?? normalizedPoint, normalizedPoint) > 0.05 else {
+            guard SelectionGestureGeometry.distanceBetween(vertices.last ?? normalizedPoint, normalizedPoint) > 0.05 else {
                 return
             }
             polygonSelectionState.vertices.append(normalizedPoint)
@@ -7002,7 +6907,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                 y: min(max($0.y, 0), Double(canvasSize.height))
             )
         }
-        if let first = clampedPoints.first, let last = clampedPoints.last, distanceBetween(first, last) > 0.05 {
+        if let first = clampedPoints.first, let last = clampedPoints.last, SelectionGestureGeometry.distanceBetween(first, last) > 0.05 {
             clampedPoints.append(first)
         }
         guard clampedPoints.count >= 3 else {
@@ -7096,7 +7001,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                 }
                 if activeLassoRawPoints.last != point {
                     activeLassoRawPoints.append(point)
-                    activeLassoBounds = expandedBounds(activeLassoBounds, including: point)
+                    activeLassoBounds = SelectionGestureGeometry.expandedBounds(activeLassoBounds, including: point)
                     appendActiveLassoPreviewPointIfNeeded(point)
                 }
                 // lassoSamplingDebugPoints 只在 debug overlay 开启时才需要每帧更新
@@ -7118,14 +7023,14 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                 }
                 #endif
             }
-            let previewShape = selectionPreviewShape(
+            let previewShape = SelectionGestureGeometry.selectionPreviewShape(
                 kind: currentKind,
                 start: currentStart,
                 currentPoint: point,
                 existingPoints: currentKind == .lasso
                     ? activeLassoPreviewPath(endingAt: point)
                     : selection.inProgressShape?.pathPoints,
-                modifiers: modifiers,
+                modifiers: .init(flags: modifiers),
                 combineMode: selection.activeCombineMode,
                 precomputedBounds: currentKind == .lasso ? activeLassoBounds : nil
             )
@@ -7170,18 +7075,18 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         }
         for point in points where activeLassoRawPoints.last != point {
             activeLassoRawPoints.append(point)
-            activeLassoBounds = expandedBounds(activeLassoBounds, including: point)
+            activeLassoBounds = SelectionGestureGeometry.expandedBounds(activeLassoBounds, including: point)
             appendActiveLassoPreviewPointIfNeeded(point)
         }
         guard let currentPoint = activeLassoRawPoints.last else { return }
         var nextPreviewShape: SelectionShape?
         bootstrap.workspaceStore.updateSelection { selection in
-            let previewShape = selectionPreviewShape(
+            let previewShape = SelectionGestureGeometry.selectionPreviewShape(
                 kind: .lasso,
                 start: currentStart,
                 currentPoint: currentPoint,
                 existingPoints: activeLassoPreviewPath(endingAt: currentPoint),
-                modifiers: modifiers,
+                modifiers: .init(flags: modifiers),
                 combineMode: selection.activeCombineMode,
                 precomputedBounds: activeLassoBounds
             )
@@ -7256,12 +7161,13 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         } else {
             combineMode = storeSelection.activeCombineMode
         }
-        let input = selectionInput(
+        let input = SelectionGestureGeometry.selectionInput(
             kind: currentKind,
             currentStart: currentStart,
             end: end,
+            activeLassoRawPoints: activeLassoRawPoints,
             inProgressShape: storeSelection.inProgressShape,
-            modifiers: modifiers,
+            modifiers: .init(flags: modifiers),
             combineMode: combineMode
         )
         guard !input.polygonShapes.isEmpty else {
@@ -7788,7 +7694,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         bootstrap.layerSurfaceStore.swapTexture(for: state.surfaceID, with: resultTexture)
         if let editableContent { setEditableContent(editableContent, layerID: state.layerID) }
         bootstrap.layerSurfaceStore.compactTexture(for: state.surfaceID)
-        layerThumbnailCache.removeValue(forKey: state.layerID)
+        thumbnails.invalidate(state.layerID)
         bootstrap.strokeEngine.resetBrushPipelineState()
         clearRecentBrushAdjustmentState()
         noteCanvasContentChanged(changedLayerIDs: [state.layerID])
@@ -8204,7 +8110,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         if workspace.toolSession.activeTool == .lassoFill {
             cancelActiveRasterizationTask()
             selectionEpoch += 1
-            pendingCombineMode = selectionCombineMode(for: .lasso, modifiers: normalized)
+            pendingCombineMode = SelectionGestureGeometry.selectionCombineMode(for: .lasso, preferred: preferredSelectionCombineMode, modifiers: .init(flags: normalized))
             pendingCombineBaseShape = nil
             activeLassoRawPoints = []
             activeLassoPreviewPoints = []
@@ -8255,7 +8161,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             pendingCombineBaseShape = bootstrap.workspaceStore.state.selection.committedShape
             let kind = selectionKindForActiveTool()
             // 在 beginSelection 之前计算并保存 combineMode，因为 commitSelection 时 modifiers 可能已松开
-            pendingCombineMode = selectionCombineMode(for: kind, modifiers: normalized)
+            pendingCombineMode = SelectionGestureGeometry.selectionCombineMode(for: kind, preferred: preferredSelectionCombineMode, modifiers: .init(flags: normalized))
             beginSelection(kind: kind, at: point, modifiers: modifiers)
             return .beginDrawing
         }
@@ -10670,28 +10576,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             for: state.document,
             metal: bootstrap.metalContext
         ) else { showStatus(.init(kind: .error, message: bootstrap.layerSurfaceStore.lastResourceError ?? "图层资源不完整")); return }
-        if let invalidatedLayerIDs {
-            for layerID in invalidatedLayerIDs {
-                layerThumbnailCache.removeValue(forKey: layerID)
-            }
-        } else {
-            let previousDocument = workspace.document
-            let currentDocument = state.document
-            let previousLayerByID = Dictionary(uniqueKeysWithValues: previousDocument.layers.map { ($0.id, $0) })
-            let currentLayerByID = Dictionary(uniqueKeysWithValues: currentDocument.layers.map { ($0.id, $0) })
-            let validLayerIDs = Set(currentLayerByID.keys)
-            layerThumbnailCache = layerThumbnailCache.filter { validLayerIDs.contains($0.key) }
-            for layerID in validLayerIDs where previousLayerByID[layerID] != currentLayerByID[layerID] {
-                // Visibility, ordering and active selection do not alter an
-                // individual layer thumbnail. Mask or adjustment changes do.
-                let previous = previousLayerByID[layerID]
-                let current = currentLayerByID[layerID]
-                if previous?.mask != current?.mask || previous?.adjustment != current?.adjustment {
-                    layerThumbnailCache.removeValue(forKey: layerID)
-                }
-            }
-        }
-        layerThumbnailRevision &+= 1
+        thumbnails.refresh(from: workspace.document, to: state.document, invalidated: invalidatedLayerIDs)
         workspace = state
         syncColorAdjustmentSessionToCurrentContextIfNeeded()
         syncCurveAdjustmentSessionToCurrentContextIfNeeded()
@@ -10850,7 +10735,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     }
 
     func finalizeCommittedSingleLayerMutation(_ layerID: LayerID) {
-        layerThumbnailCache.removeValue(forKey: layerID)
+        thumbnails.invalidate(layerID)
         bootstrap.strokeEngine.resetBrushPipelineState()
         clearRecentBrushAdjustmentState()
         noteCanvasContentChanged(changedLayerIDs: [layerID])
@@ -12334,7 +12219,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                     displayName: payload.descriptor.displayName,
                     createdAt: payload.descriptor.createdAt,
                     snapshot: payload.pixels,
-                    thumbnailImage: Self.snapshotImage(
+                    thumbnailImage: SnapshotPreview.snapshotImage(
                         from: payload.pixels,
                         maxDimension: Self.savedSnapshotThumbnailDimension
                     )
@@ -13362,9 +13247,9 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         CanvasSavedSnapshot(
             displayName: "快照 \(savedSnapshots.count + 1)",
             snapshot: snapshot,
-            thumbnailImage: Self.snapshotImage(from: snapshot, maxDimension: Self.savedSnapshotThumbnailDimension),
+            thumbnailImage: SnapshotPreview.snapshotImage(from: snapshot, maxDimension: Self.savedSnapshotThumbnailDimension),
             previewImage: includesPreviewImage
-                ? Self.snapshotImage(from: snapshot, maxDimension: Self.snapshotComparePreviewDimension)
+                ? SnapshotPreview.snapshotImage(from: snapshot, maxDimension: Self.snapshotComparePreviewDimension)
                 : nil
         )
     }
@@ -13376,7 +13261,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         let sourceSnapshot = snapshot.snapshot
         let previewDimension = Self.snapshotComparePreviewDimension
         snapshotPreviewPreparationTasks[id] = Task.detached(priority: .utility) { [sourceSnapshot] in
-            let image = WorkspaceViewModel.snapshotImage(
+            let image = SnapshotPreview.snapshotImage(
                 from: sourceSnapshot,
                 maxDimension: previewDimension
             )
@@ -13411,7 +13296,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         let previewDimension = Self.snapshotComparePreviewDimension
 
         frozenSnapshotPreviewPreparationTask = Task.detached(priority: .utility) { [sourceSnapshot] in
-            let image = WorkspaceViewModel.snapshotImage(
+            let image = SnapshotPreview.snapshotImage(
                 from: sourceSnapshot,
                 maxDimension: previewDimension
             )
@@ -13454,81 +13339,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
         frozenSnapshotPreviewPreparationTask?.cancel()
         frozenSnapshotPreviewPreparationTask = nil
-    }
-
-    nonisolated private static func snapshotImage(
-        from snapshot: LayerTextureSnapshot,
-        maxDimension: Int?,
-        colorSpace: CGColorSpace = CGColorSpaceCreateDeviceRGB()
-    ) -> CGImage? {
-        let (targetWidth, targetHeight) = fittedSnapshotPreviewSize(
-            width: snapshot.width,
-            height: snapshot.height,
-            maxDimension: maxDimension
-        )
-        let bytesPerPixel = 4
-        let targetBytesPerRow = targetWidth * bytesPerPixel
-        var rgba = [UInt8](repeating: 0, count: targetHeight * targetBytesPerRow)
-        var wasCancelled = false
-
-        snapshot.pixelData.withUnsafeBytes { rawBuffer in
-            for targetY in 0..<targetHeight {
-                if Task.isCancelled {
-                    wasCancelled = true
-                    break
-                }
-                let sourceY = Swift.min((targetY * snapshot.height) / targetHeight, snapshot.height - 1)
-                for targetX in 0..<targetWidth {
-                    let sourceX = Swift.min((targetX * snapshot.width) / targetWidth, snapshot.width - 1)
-                    let sourceOffset = (sourceY * snapshot.bytesPerRow) + (sourceX * snapshot.encoding.bytesPerPixel)
-                    let targetOffset = (targetY * targetBytesPerRow) + (targetX * bytesPerPixel)
-                    let color = CanvasPixelCodec.read(rawBuffer, offset: sourceOffset, encoding: snapshot.encoding).bgra8PremultipliedBytes
-                    rgba[targetOffset] = color.red
-                    rgba[targetOffset + 1] = color.green
-                    rgba[targetOffset + 2] = color.blue
-                    rgba[targetOffset + 3] = color.alpha
-                }
-            }
-        }
-
-        guard !wasCancelled else { return nil }
-
-        guard let provider = CGDataProvider(data: Data(rgba) as CFData) else {
-            return nil
-        }
-
-        return CGImage(
-            width: targetWidth,
-            height: targetHeight,
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: targetBytesPerRow,
-            space: colorSpace,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: true,
-            intent: .defaultIntent
-        )
-    }
-
-    nonisolated private static func fittedSnapshotPreviewSize(
-        width: Int,
-        height: Int,
-        maxDimension: Int?
-    ) -> (width: Int, height: Int) {
-        guard
-            let maxDimension,
-            maxDimension > 0,
-            max(width, height) > maxDimension
-        else {
-            return (max(1, width), max(1, height))
-        }
-
-        let scale = Double(maxDimension) / Double(max(width, height))
-        let targetWidth = max(1, Int((Double(width) * scale).rounded()))
-        let targetHeight = max(1, Int((Double(height) * scale).rounded()))
-        return (targetWidth, targetHeight)
     }
 
     private static func normalizeLegacySelectionIfNeeded(in workspaceStore: WorkspaceStore) {
@@ -14093,7 +13903,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
               bootstrap.layerSurfaceStore.publish(stagedEdit) else { return false }
         bootstrap.layerSurfaceStore.compactTexture(for: surfaceID)
 
-        layerThumbnailCache.removeValue(forKey: layerID)
+        thumbnails.invalidate(layerID)
         bootstrap.strokeEngine.resetBrushPipelineState()
         clearRecentBrushAdjustmentState()
         noteCanvasContentChanged(changedLayerIDs: [layerID])
@@ -14261,7 +14071,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             return false
         }
         bootstrap.layerSurfaceStore.compactTexture(for: surfaceID)
-        layerThumbnailCache.removeValue(forKey: layerID)
+        thumbnails.invalidate(layerID)
         let uiConfirmStartNs = auditEnabled ? DispatchTime.now().uptimeNanoseconds : 0
         refresh(invalidatedLayerIDs: [layerID])
         noteCanvasContentChanged(changedLayerIDs: [layerID])
@@ -14284,156 +14094,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         return color
     }
 
-    nonisolated private func distanceBetween(_ lhs: CanvasPoint, _ rhs: CanvasPoint) -> Double {
-        hypot(lhs.x - rhs.x, lhs.y - rhs.y)
-    }
-
-    private func selectionCombineMode(
-        for kind: SelectionShapeKind,
-        modifiers: NSEvent.ModifierFlags
-    ) -> SelectionCombineMode {
-        guard kind == .lasso || kind == .rectangle || kind == .ellipse else {
-            return .replace
-        }
-        let normalized = modifiers.intersection(.deviceIndependentFlagsMask)
-        if normalized.contains(.shift), normalized.contains(.option) {
-            return .intersect
-        }
-        if normalized.contains(.option) {
-            return .subtract
-        }
-        if normalized.contains(.shift) {
-            return .add
-        }
-        return preferredSelectionCombineMode
-    }
-
-    private func selectionGeometryOptions(
-        modifiers: NSEvent.ModifierFlags,
-        combineMode: SelectionCombineMode
-    ) -> SelectionGeometryOptions {
-        let normalized = modifiers.intersection(.deviceIndependentFlagsMask)
-        guard combineMode == .replace else {
-            return SelectionGeometryOptions(constrainsProportions: false, drawsFromCenter: false)
-        }
-        return SelectionGeometryOptions(
-            constrainsProportions: normalized.contains(.shift),
-            drawsFromCenter: normalized.contains(.control)
-        )
-    }
-
-    private func selectionPreviewShape(
-        kind: SelectionShapeKind,
-        start: CanvasPoint,
-        currentPoint: CanvasPoint,
-        existingPoints: [CanvasPoint]?,
-        modifiers: NSEvent.ModifierFlags,
-        combineMode: SelectionCombineMode,
-        precomputedBounds: CanvasRect? = nil
-    ) -> SelectionShape? {
-        switch kind {
-        case .lasso:
-            let points = existingPoints ?? [start]
-            guard points.count >= 2 else { return nil }
-            if RuntimeDiagnostics.selectionTraceLoggingEnabled,
-               points.count == 2 || points.count % 24 == 0 {
-                let lastPoint = points.last ?? currentPoint
-                let message = "[selectionPreviewShape] pointCount=\(points.count) current=(\(currentPoint.x),\(currentPoint.y)) previewLast=(\(lastPoint.x),\(lastPoint.y))"
-                selectionTraceLogger.debug("\(message, privacy: .public)")
-                emitSelectionTraceViewModel(message)
-            }
-            return SelectionShape(
-                kind: .lasso,
-                bounds: precomputedBounds ?? CanvasRect.bounding(points: points),
-                pathPoints: points
-            )
-        case .rectangle, .ellipse:
-            let bounds = selectionBounds(
-                start: start,
-                end: currentPoint,
-                options: selectionGeometryOptions(
-                    modifiers: modifiers,
-                    combineMode: combineMode
-                )
-            )
-            return SelectionShape(
-                kind: kind,
-                bounds: bounds,
-                pathPoints: []
-            )
-        case .mask, .composite:
-            return nil
-        }
-    }
-
-    private func selectionInput(
-        kind: SelectionShapeKind,
-        currentStart: CanvasPoint,
-        end: CanvasPoint,
-        inProgressShape: SelectionShape?,
-        modifiers: NSEvent.ModifierFlags,
-        combineMode: SelectionCombineMode
-    ) -> SelectionInputShape {
-        switch kind {
-        case .lasso:
-            let rawPoints = activeLassoRawPoints.isEmpty
-                ? (inProgressShape?.pathPoints ?? [currentStart])
-                : activeLassoRawPoints
-            let points = finalizedLassoPoints(
-                rawPoints: rawPoints,
-                closingTo: end
-            )
-            guard points.count >= 3 else {
-                return SelectionInputShape(polygonShapes: [], preferredDisplayShape: nil)
-            }
-            if RuntimeDiagnostics.selectionTraceLoggingEnabled {
-                let lastPoint = points.last ?? end
-                let message = "[selectionInput] polygonPointCount=\(points.count) end=(\(end.x),\(end.y)) inputLast=(\(lastPoint.x),\(lastPoint.y))"
-                selectionTraceLogger.debug("\(message, privacy: .public)")
-                emitSelectionTraceViewModel(message)
-            }
-            return SelectionInputShape(
-                polygonShapes: [[points.map { CGPoint(x: $0.x, y: $0.y) }]],
-                preferredDisplayShape: SelectionShape(
-                    kind: .lasso,
-                    bounds: CanvasRect.bounding(points: points),
-                    pathPoints: points
-                )
-            )
-        case .rectangle, .ellipse:
-            let bounds = selectionBounds(
-                start: currentStart,
-                end: end,
-                options: selectionGeometryOptions(
-                    modifiers: modifiers,
-                    combineMode: combineMode
-                )
-            )
-            guard !bounds.isEmpty else {
-                return SelectionInputShape(polygonShapes: [], preferredDisplayShape: nil)
-            }
-
-            let outlinePoints = SelectionMaskRasterizer.selectionOutlinePoints(for: kind, bounds: bounds)
-            return SelectionInputShape(
-                polygonShapes: [outlinePoints],
-                preferredDisplayShape: SelectionShape(
-                    kind: kind,
-                    bounds: bounds,
-                    pathPoints: []
-                )
-            )
-        case .mask, .composite:
-            return SelectionInputShape(polygonShapes: [], preferredDisplayShape: nil)
-        }
-    }
-
-    nonisolated private func finalizedLassoPoints(
-        rawPoints: [CanvasPoint],
-        closingTo endPoint: CanvasPoint
-    ) -> [CanvasPoint] {
-        smoothedClosedLassoPoints(rawPoints: rawPoints, closingTo: endPoint)
-    }
-
     private func appendActiveLassoPreviewPointIfNeeded(_ point: CanvasPoint) {
         let displayScale = currentCanvasViewportTransform?.actualDisplayScale ?? 1
         // The authoritative path retains every sample. Four display pixels are
@@ -14443,7 +14103,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             activeLassoPreviewPoints = [point]
             return
         }
-        if distanceBetween(lastPoint, point) >= minimumCanvasDistance {
+        if SelectionGestureGeometry.distanceBetween(lastPoint, point) >= minimumCanvasDistance {
             activeLassoPreviewPoints.append(point)
         }
     }
@@ -14462,62 +14122,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         var previewPoints = activeLassoPreviewPoints
         previewPoints.append(point)
         return previewPoints
-    }
-
-    private func expandedBounds(_ current: CanvasRect?, including point: CanvasPoint) -> CanvasRect {
-        guard let current else {
-            return CanvasRect(origin: point, size: .init(x: 0, y: 0))
-        }
-
-        let minX = min(current.minX, point.x)
-        let minY = min(current.minY, point.y)
-        let maxX = max(current.maxX, point.x)
-        let maxY = max(current.maxY, point.y)
-        return CanvasRect(
-            origin: .init(x: minX, y: minY),
-            size: .init(x: maxX - minX, y: maxY - minY)
-        )
-    }
-
-    private func selectionBounds(
-        start: CanvasPoint,
-        end: CanvasPoint,
-        options: SelectionGeometryOptions
-    ) -> CanvasRect {
-        var deltaX = end.x - start.x
-        var deltaY = end.y - start.y
-
-        if options.constrainsProportions {
-            let side = max(abs(deltaX), abs(deltaY))
-            deltaX = signedMagnitude(for: deltaX, fallback: deltaY) * side
-            deltaY = signedMagnitude(for: deltaY, fallback: deltaX) * side
-        }
-
-        if options.drawsFromCenter {
-            return CanvasRect(
-                origin: CanvasPoint(
-                    x: start.x - abs(deltaX),
-                    y: start.y - abs(deltaY)
-                ),
-                size: CanvasPoint(
-                    x: abs(deltaX) * 2,
-                    y: abs(deltaY) * 2
-                )
-            )
-        }
-
-        return CanvasRect.fromPoints(
-            start,
-            CanvasPoint(x: start.x + deltaX, y: start.y + deltaY)
-        )
-    }
-
-    private func signedMagnitude(for value: Double, fallback: Double) -> Double {
-        if value > 0 { return 1 }
-        if value < 0 { return -1 }
-        if fallback > 0 { return 1 }
-        if fallback < 0 { return -1 }
-        return 1
     }
 
     private func applyPickerColorFromPanel() {
@@ -15136,7 +14740,7 @@ extension WorkspaceViewModel {
             await maskThumbnailStore.image(key: key, cancellation: token) {
                 guard let snapshot = try? serializer.value.downsampledSnapshot(texture: box.value,
                     divisor: max(1, (max(box.value.width, box.value.height) + 47) / 48)) else { return nil }
-                return Self.snapshotImage(from: snapshot, maxDimension: 40)
+                return SnapshotPreview.snapshotImage(from: snapshot, maxDimension: 40)
             }
         } onCancel: { token.cancel() }
         guard key == maskThumbnailKey(for: id), !Task.isCancelled else { return nil }
@@ -15345,7 +14949,7 @@ extension WorkspaceViewModel {
         let textureBox = WorkspaceUncheckedBox(texture)
         return await Task.detached(priority: .utility) {
             guard let snapshot = try? serializer.value.downsampledSnapshot(texture: textureBox.value, divisor: max(1, max(textureBox.value.width, textureBox.value.height) / maxDimension)) else { return nil }
-            return Self.snapshotImage(from: snapshot, maxDimension: maxDimension, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            return SnapshotPreview.snapshotImage(from: snapshot, maxDimension: maxDimension, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
         }.value
     }
 }
@@ -15450,7 +15054,7 @@ extension WorkspaceViewModel {
             editableLayerDraft = EditableLayerDraft(layerID: layerID, content: content, canvas: workspace.document.canvasSize,
                 renderer: EditableLayerRenderer(metal: bootstrap.metalContext, serializer: bootstrap.textureSerializer), serializer: bootstrap.textureSerializer,
                 retainedBounds: workspace.document.cropRetention?.fullBounds,
-                makeImage: { Self.snapshotImage(from: $0, maxDimension: 600, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!) }
+                makeImage: { SnapshotPreview.snapshotImage(from: $0, maxDimension: 600, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!) }
             ) { [weak self] content, result, retained in
                 guard let self, self.documentSession.version == version,
                       self.bootstrap.layerSurfaceStore.readTexture(for: surface).map(ObjectIdentifier.init) == sourceID else {
@@ -15467,7 +15071,7 @@ extension WorkspaceViewModel {
                     }
                 }
                 self.bootstrap.strokeEngine.resetBrushPipelineState()
-                self.layerThumbnailCache.removeValue(forKey: layerID)
+                self.thumbnails.invalidate(layerID)
                 self.noteCanvasContentChanged(changedLayerIDs: [layerID])
                 self.refresh(invalidatedLayerIDs: [layerID])
                 self.showStatus(.init(kind: .success, message: "已应用可编辑图层，可从图层菜单继续修改"))
