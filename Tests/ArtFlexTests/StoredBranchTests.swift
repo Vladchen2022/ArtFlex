@@ -24,6 +24,24 @@ struct StoredBranchTests {
         return .init(package: .fromWorkspace(workspace, layerSnapshots: snapshots), referenceImages: [])
     }
 
+    @Test func importingGroupsDoesNotLeaveAnUnpaintableGroupActive() throws {
+        var source = try payload()
+        let child = source.package.document.layers[2]
+        let parent = source.package.document.layers.remove(at: 1)
+        source.package.document.layers.append(parent)
+        let empty = source.package.document.addGroup()
+        var destination = ArtDocument.stageOneDefault()
+        destination.canvasSize = source.package.document.canvasSize
+        let plan = try LayerSubsetImport.prepare(source: source, selected: [child.id], destination: destination, name: "导入")
+        #expect(plan.document.layer(plan.document.activeLayerID)?.name == child.name)
+        let groupOnly = try LayerSubsetImport.prepare(source: source, selected: [empty.id], destination: destination, name: "空")
+        #expect(groupOnly.document.activeLayerID == destination.activeLayerID)
+        source.package.document.layers.append(child)
+        #expect(throws: (any Error).self) {
+            try LayerSubsetImport.prepare(source: source, selected: [child.id], destination: destination, name: "重复")
+        }
+    }
+
     @Test func namedBranchRoundTripsInsideNativeProjectWithoutRecursiveShelf() throws {
         var input = try payload()
         let branch = try IdeationBranchArchive.encode(input, name: "透视方案", limits: .standard)

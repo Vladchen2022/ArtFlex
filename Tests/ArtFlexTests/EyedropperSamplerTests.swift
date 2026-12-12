@@ -4,6 +4,31 @@ import Testing
 @testable import ArtFlex
 
 struct EyedropperSamplerTests {
+    @Test @MainActor func hiddenBaseSuppressesChainedClipsInBothSamplers() throws {
+        let background = LayerRecord.stageOneDefault()
+        var base = LayerRecord.stageOneDefault()
+        base.isVisible = false
+        var middle = LayerRecord.stageOneDefault()
+        middle.clipTargetLayerID = base.id
+        var top = LayerRecord.stageOneDefault()
+        top.clipTargetLayerID = middle.id
+        let doc = makeDocument(canvasSize: .init(width: 3, height: 3),
+            layers: [background, base, middle, top], activeLayerID: top.id)
+        let h = try EyedropperTestHarness(document: doc)
+        for layer in doc.layers {
+            let red: Float = layer.id == background.id ? 0 : 1
+            try h.restore(snapshot: renderedColorSnapshot(width: 3, height: 3,
+                color: .init(red: red, green: 0, blue: 1 - red, alpha: 1)), to: layer.id)
+        }
+        let settings = EyedropperSettings.stageOneDefault
+        let cpu = try h.sample(at: .init(x: 1, y: 1), settings: settings)
+        let ticket = try h.sampler.enqueueVisibleColor(at: .init(x: 1, y: 1), document: doc,
+            layerSurfaceStore: h.layerSurfaceStore, metal: h.metalContext, settings: settings)
+        let gpu = h.sampler.sampledColor(from: try ticket.read(), settings: settings)
+        #expect(cpu.blue > 0.99 && gpu.blue > 0.99)
+        #expect(cpu.red < 0.01 && gpu.red < 0.01)
+    }
+
     @Test @MainActor
     func boundedGPUSamplingMatchesCanonicalCPUAcrossFormatsSourcesAndStatistics() async throws {
         for standard in [ArtColorStandard.stageOneDefault, .highPrecision] {

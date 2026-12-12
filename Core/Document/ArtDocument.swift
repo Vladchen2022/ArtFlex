@@ -269,41 +269,19 @@ struct ArtDocument: Codable, Sendable, Equatable {
     }
 
     mutating func removeActiveLayer() {
-        guard paintLayers.count > 1 else { return }
-        guard let activeIndex = layers.firstIndex(where: { $0.id == activeLayerID }) else { return }
-
-        if !layers[activeIndex].isAdjustmentLayer, drawablePaintLayers.count <= 1 {
-            return
-        }
-
-        let removedID = layers[activeIndex].id
-        layers.remove(at: activeIndex)
-        cropRetention?.tiles.removeAll { $0.key.layerID == removedID }
-        for index in layers.indices where layers[index].clipTargetLayerID == removedID {
-            layers[index].clipTargetLayerID = nil
-        }
-
-        if let fallbackLayer = layers.last(where: \.isPaintLayer) {
-            activeLayerID = fallbackLayer.id
-        }
+        guard layer(activeLayerID)?.isPaintLayer == true else { return }
+        removeLayers([activeLayerID])
     }
 
     @discardableResult
     mutating func removeLayers(_ layerIDs: Set<LayerID>) -> Set<LayerID> {
-        guard !layerIDs.isEmpty else { return [] }
-        var removalIDs = layerIDs
-        let groupIDs = layers.filter { layerIDs.contains($0.id) && $0.isGroup }.map(\.id)
-        for groupID in groupIDs {
-            removalIDs.formUnion(descendantLayerIDs(of: groupID))
-        }
-
-        let remainingPaintCount = layers.filter {
+        let removalIDs = LayerHierarchy(layers).includingDescendants(layerIDs)
+        guard !removalIDs.isEmpty, layers.contains(where: {
             $0.isPaintLayer && !$0.isAdjustmentLayer && !removalIDs.contains($0.id)
-        }.count
-        guard remainingPaintCount >= 1 else { return [] }
+        }) else { return [] }
 
         layers.removeAll { removalIDs.contains($0.id) }
-        if !groupIDs.isEmpty { removeBakedGroupReferences(removalIDs) }
+        if hasBakedGroupOpacity { removeBakedGroupReferences(removalIDs) }
         cropRetention?.tiles.removeAll { removalIDs.contains($0.key.layerID) }
         for index in layers.indices {
             if layers[index].parentID.map(removalIDs.contains) == true {
@@ -320,46 +298,32 @@ struct ArtDocument: Codable, Sendable, Equatable {
     }
 
     func descendantLayerIDs(of groupID: LayerID) -> Set<LayerID> {
-        let children = Dictionary(grouping: layers.filter { $0.parentID != nil }, by: \.parentID)
-        var result: Set<LayerID> = []
-        var frontier: [LayerID] = [groupID]
-        while let parent = frontier.popLast() {
-            for child in children[parent] ?? [] where child.id != groupID && result.insert(child.id).inserted {
-                if child.isGroup { frontier.append(child.id) }
-            }
-        }
-        return result
+        LayerHierarchy(layers).includingDescendants([groupID]).subtracting([groupID])
     }
 
     mutating func normalizeLayerHierarchy() {
-        let validGroupIDs = Set(layers.filter(\.isGroup).map(\.id))
-        let validPaintIDs = Set(layers.filter(\.isPaintLayer).map(\.id))
-        for index in layers.indices {
-            if let parentID = layers[index].parentID, !validGroupIDs.contains(parentID) {
-                layers[index].parentID = nil
-            }
-        }
-
-        let indices = Dictionary(layers.enumerated().lazy.map { ($0.element.id, $0.offset) },
-                                 uniquingKeysWith: { first, _ in first })
-        for index in layers.indices where layers[index].parentID != nil {
-            let layerID = layers[index].id
-            var visited: Set<LayerID> = [layerID]
-            var parentID = layers[index].parentID
-            var invalid = false
-            while let resolvedParentID = parentID {
-                guard visited.insert(resolvedParentID).inserted,
-                      let parent = indices[resolvedParentID], layers[parent].isGroup else {
-                    invalid = true
+        let indices = LayerHierarchy.index(layers)
+        enum Visit { case unseen, visiting, done }
+        var marks = Array(repeating: Visit.unseen, count: layers.count)
+        var path: [Int] = []
+        for start in layers.indices where marks[start] == .unseen {
+            var i = start
+            while marks[i] == .unseen {
+                marks[i] = .visiting
+                path.append(i)
+                guard let id = layers[i].parentID else { break }
+                guard let parent = indices[id], layers[parent].isGroup, marks[parent] != .visiting else {
+                    // Cut only the bad edge, preserving valid descendants of a cycle.
+                    layers[i].parentID = nil
                     break
                 }
-                parentID = layers[parent].parentID
+                i = parent
             }
-            if invalid { layers[index].parentID = nil }
+            for index in path { marks[index] = .done }
+            path.removeAll(keepingCapacity: true)
         }
-
         reconcileLayerClipping()
-        if !validPaintIDs.contains(activeLayerID), let fallback = layers.last(where: \.isPaintLayer) {
+        if layer(activeLayerID)?.isPaintLayer != true, let fallback = layers.last(where: \.isPaintLayer) {
             activeLayerID = fallback.id
         }
     }
@@ -375,8 +339,7 @@ struct ArtDocument: Codable, Sendable, Equatable {
     /// A clipping base must remain below its layer and in the same group.
     mutating func reconcileLayerClipping() {
         guard layers.contains(where: { $0.clipTargetLayerID != nil }) else { return }
-        let indices = Dictionary(layers.enumerated().lazy.map { ($0.element.id, $0.offset) },
-                                 uniquingKeysWith: { first, _ in first })
+        let indices = LayerHierarchy.index(layers)
         for index in layers.indices where layers[index].clipTargetLayerID != nil {
             guard let targetID = layers[index].clipTargetLayerID,
                   layers[index].isPaintLayer, !layers[index].isAdjustmentLayer,
@@ -437,10 +400,14 @@ struct ArtDocument: Codable, Sendable, Equatable {
     @discardableResult
     mutating func setParent(_ layerIDs: Set<LayerID>, groupID: LayerID?) -> Bool {
         if let groupID {
-            guard let group = layer(groupID), group.isGroup else { return false }
-            guard !layerIDs.contains(groupID) else { return false }
-            for layerID in layerIDs {
-                guard !descendantLayerIDs(of: layerID).contains(groupID) else { return false }
+            // A cycle is possible only if the destination is in a selected subtree.
+            let indices = LayerHierarchy.index(layers)
+            var ancestor: LayerID? = groupID
+            var visited = Set<LayerID>()
+            while let id = ancestor {
+                guard !layerIDs.contains(id), visited.insert(id).inserted,
+                      let i = indices[id], layers[i].isGroup else { return false }
+                ancestor = layers[i].parentID
             }
         }
         var changed = false
@@ -488,29 +455,12 @@ struct ArtDocument: Codable, Sendable, Equatable {
     }
 
     mutating func moveLayer(_ layerID: LayerID, toDisplayInsertionIndex insertionIndex: Int) -> Bool {
-        var displayLayers = Array(layers.reversed())
-        guard let sourceDisplayIndex = displayLayers.firstIndex(where: { $0.id == layerID }) else {
-            return false
-        }
-
-        let layer = displayLayers.remove(at: sourceDisplayIndex)
-        let clampedInsertionIndex = min(max(insertionIndex, 0), displayLayers.count)
-        let adjustedInsertionIndex = sourceDisplayIndex < clampedInsertionIndex
-            ? clampedInsertionIndex - 1
-            : clampedInsertionIndex
-
-        displayLayers.insert(layer, at: adjustedInsertionIndex)
-
-        let reorderedLayers = Array(displayLayers.reversed())
-        guard reorderedLayers.map(\.id) != layers.map(\.id) else {
-            return false
-        }
-
-        layers = reorderedLayers
-        reconcileLayerClipping()
-        return true
+        guard let source = layers.firstIndex(where: { $0.id == layerID }) else { return false }
+        let boundary = layers.count - min(max(insertionIndex, 0), layers.count)
+        return moveLayer(layerID, toIndex: boundary > source ? boundary - 1 : boundary)
     }
 
+    @discardableResult
     mutating func renameLayer(_ layerID: LayerID, to name: String) -> Bool {
         guard let index = layers.firstIndex(where: { $0.id == layerID }) else {
             return false
@@ -590,8 +540,7 @@ struct ArtDocument: Codable, Sendable, Equatable {
     }
 
     var mergeVisibleContext: MergeVisibleContext? {
-        let states = effectiveLayerStates()
-        let visibleLayers = layers.filter { $0.isPaintLayer && states[$0.id]?.isVisible == true }
+        let visibleLayers = VisibleLayerStack(self).layers
         guard visibleLayers.count >= 2, let target = visibleLayers.last else { return nil }
         return MergeVisibleContext(target: target, visibleLayers: visibleLayers)
     }

@@ -6,42 +6,31 @@ struct LayerSubsetImport {
     var snapshots: [LayerHistorySnapshot]
 
     static func includedLayerIDs(in source: ArtDocument, selected: Set<LayerID>) -> Set<LayerID> {
-        var included = selected.intersection(Set(source.layers.map(\.id)))
-        var pending = Array(included)
-        while let id = pending.popLast(), let layer = source.layer(id) {
-            var dependencies: [LayerID] = []
-            if let parent = layer.parentID { dependencies.append(parent) }
-            if let clip = layer.clipTargetLayerID { dependencies.append(clip) }
-            // An explicitly selected group selects its descendants. Ancestors added only to
-            // preserve structure do not import all their otherwise unselected children.
-            if layer.isGroup && selected.contains(id) {
-                dependencies.append(contentsOf: source.descendantLayerIDs(of: id))
-            }
-            if layer.isAdjustmentLayer, let index = source.layers.firstIndex(where: { $0.id == id }) {
-                dependencies += source.layers.prefix(index).filter { $0.parentID == layer.parentID }.map(\.id)
-            }
-            for dependency in dependencies where source.layer(dependency) != nil && included.insert(dependency).inserted { pending.append(dependency) }
-        }
-        return included
+        LayerHierarchy(source.layers).importSelection(selected)
     }
 
     static func prepare(source: ProjectArchivePayload, selected: Set<LayerID>, destination: ArtDocument, name: String) throws -> Self {
         guard source.package.document.colorStandard == destination.colorStandard else {
             throw CanvasResourceError(message: "来源与目标的颜色精度或工作色彩空间不同，请先统一后再复制")
         }
-        let included = includedLayerIDs(in: source.package.document, selected: selected)
+        let hierarchy = LayerHierarchy(source.package.document.layers)
+        guard hierarchy.indices.count == hierarchy.layers.count else {
+            throw CanvasResourceError(message: "来源工程存在重复的图层标识")
+        }
+        let included = hierarchy.importSelection(selected)
+        guard !included.isEmpty else { throw CanvasResourceError(message: "请至少选择一个图层") }
         let source = try LayerImportCanvasAdapter.adapt(source, included: included, to: destination.canvasSize)
         let sourceDocument = source.package.document
-        guard !included.isEmpty else { throw CanvasResourceError(message: "请至少选择一个图层") }
-        let ids = Dictionary(uniqueKeysWithValues: sourceDocument.layers.filter { included.contains($0.id) }.map { ($0.id, LayerID()) })
+        let ids = Dictionary(uniqueKeysWithValues: included.map { ($0, LayerID()) })
         let group = LayerRecord(id: LayerID(), name: name, kind: .group, isVisible: true, isLocked: false, locksTransparentPixels: false, opacity: 1)
         var document = destination
         document.layers.append(group)
-        for layer in sourceDocument.layers where included.contains(layer.id) {
+        for layer in sourceDocument.layers {
+            guard let newID = ids[layer.id] else { continue }
             let baked = layer.bakedGroupOpacities?.reduce(into: [LayerID: Float]()) { result, entry in
                 if let remappedID = ids[entry.key] { result[remappedID] = entry.value }
             }
-            document.layers.append(.init(id: ids[layer.id]!, name: layer.name, kind: layer.kind,
+            document.layers.append(.init(id: newID, name: layer.name, kind: layer.kind,
                 parentID: layer.parentID.flatMap { ids[$0] } ?? group.id, isVisible: layer.isVisible, isLocked: layer.isLocked,
                 locksTransparentPixels: layer.locksTransparentPixels, opacity: layer.opacity,
                 bakedGroupOpacities: baked?.isEmpty == false ? baked : nil, blendMode: layer.blendMode,
@@ -62,7 +51,9 @@ struct LayerSubsetImport {
             }
             document.cropRetention = try retention.validated(for: document)
         }
-        document.activeLayerID = ids[sourceDocument.activeLayerID] ?? document.layers.last!.id
+        let fallback = sourceDocument.layers.last { included.contains($0.id) && $0.isPaintLayer && !$0.isAdjustmentLayer }
+        let active = sourceDocument.layer(sourceDocument.activeLayerID).flatMap { $0.isPaintLayer ? ids[$0.id] : nil }
+        document.activeLayerID = active ?? fallback.flatMap { ids[$0.id] } ?? destination.activeLayerID
         return .init(document: document, importedLayerIDs: Set(ids.values), snapshots: snapshots)
     }
 }

@@ -310,90 +310,33 @@ final class EyedropperSampler {
         contentTextureForLayer: ((LayerID) -> MTLTexture?)?,
         displayTextureForLayer: ((LayerID) -> MTLTexture?)?
     ) -> [SamplingLayer] {
+        let stack = VisibleLayerStack(document)
         let layers: [LayerRecord]
         switch source {
         case .currentLayer:
             layers = document.layers.filter { $0.id == document.activeLayerID && $0.isPaintLayer }
         case .allVisibleLayers, .displayedColor:
-            layers = document.layers.filter {
-                $0.isPaintLayer && document.isLayerEffectivelyVisible($0.id)
-            }
+            layers = stack.layers
         }
 
+        func texture(_ id: LayerID) -> MTLTexture? {
+            samplingTexture(for: id, source: source, originX: originX, originY: originY,
+                width: width, height: height, layerSurfaceStore: layerSurfaceStore,
+                contentTextureForLayer: contentTextureForLayer, displayTextureForLayer: displayTextureForLayer)
+        }
+        func mask(_ layer: LayerRecord) -> MTLTexture? {
+            guard layer.mask?.isEnabled == true, let texture = layerSurfaceStore.readMaskTexture(for: layer.id),
+                  originX + width <= texture.width, originY + height <= texture.height else { return nil }
+            return texture
+        }
         return layers.compactMap { layer -> SamplingLayer? in
-            guard let texture = samplingTexture(
-                for: layer.id,
-                source: source,
-                originX: originX,
-                originY: originY,
-                width: width,
-                height: height,
-                layerSurfaceStore: layerSurfaceStore,
-                contentTextureForLayer: contentTextureForLayer,
-                displayTextureForLayer: displayTextureForLayer
-            ) else {
-                return nil
-            }
-            let clipMaskTexture: MTLTexture? = layer.clipTargetLayerID.flatMap { clipLayerID -> MTLTexture? in
-                guard document.isLayerEffectivelyVisible(clipLayerID) else { return nil }
-                return samplingTexture(
-                    for: clipLayerID,
-                    source: source,
-                    originX: originX,
-                    originY: originY,
-                    width: width,
-                    height: height,
-                    layerSurfaceStore: layerSurfaceStore,
-                    contentTextureForLayer: contentTextureForLayer,
-                    displayTextureForLayer: displayTextureForLayer
-                )
-            }
-            if layer.clipTargetLayerID != nil, clipMaskTexture == nil { return nil }
-            return SamplingLayer(
-                layer: layer,
-                texture: texture,
-                layerMaskTexture: enabledMaskTexture(
-                    for: layer.id,
-                    document: document,
-                    originX: originX,
-                    originY: originY,
-                    width: width,
-                    height: height,
-                    layerSurfaceStore: layerSurfaceStore
-                ),
-                clipMaskTexture: clipMaskTexture,
-                clipLayerMaskTexture: layer.clipTargetLayerID.flatMap {
-                    enabledMaskTexture(
-                        for: $0,
-                        document: document,
-                        originX: originX,
-                        originY: originY,
-                        width: width,
-                        height: height,
-                        layerSurfaceStore: layerSurfaceStore
-                    )
-                },
-                effectiveOpacity: document.effectiveLayerOpacity(layer.id)
-            )
+            guard let content = texture(layer.id), let state = stack.states[layer.id] else { return nil }
+            let base = layer.clipTargetLayerID.flatMap { stack.byID[$0] }
+            let clip = base.flatMap { texture($0.id) }
+            guard layer.clipTargetLayerID == nil || clip != nil else { return nil }
+            return SamplingLayer(layer: layer, texture: content, layerMaskTexture: mask(layer),
+                clipMaskTexture: clip, clipLayerMaskTexture: base.flatMap(mask), effectiveOpacity: state.opacity)
         }
-    }
-
-    private func enabledMaskTexture(
-        for layerID: LayerID,
-        document: ArtDocument,
-        originX: Int,
-        originY: Int,
-        width: Int,
-        height: Int,
-        layerSurfaceStore: StageOneLayerSurfaceStore
-    ) -> MTLTexture? {
-        guard document.layer(layerID)?.mask?.isEnabled == true,
-              let texture = layerSurfaceStore.readMaskTexture(for: layerID),
-              originX + width <= texture.width,
-              originY + height <= texture.height else {
-            return nil
-        }
-        return texture
     }
 
     private func samplingTexture(

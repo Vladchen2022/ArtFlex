@@ -753,11 +753,6 @@ struct BrushPaintControls: View {
 
 struct RightInspectorView: View {
     static let standardWidth: CGFloat = 560
-    private struct LayerPanelEntry {
-        var layer: LayerRecord
-        var depth: Int
-    }
-
     private enum LibraryInspectorTab: String {
         case brush = "画笔库"
         case pattern = "图案库"
@@ -4139,13 +4134,14 @@ struct RightInspectorView: View {
 
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 6) {
-                        if !viewModel.workspace.document.layers.contains(where: \.isGroup) {
+                        let allowsReordering = !viewModel.workspace.document.layers.contains(where: \.isGroup)
+                        if allowsReordering {
                             layerDropInsertionStrip(at: 0)
                         }
 
                         ForEach(Array(displayLayerEntries.enumerated()), id: \.element.layer.id) { index, entry in
-                            layerRow(entry.layer, depth: entry.depth)
-                            if !viewModel.workspace.document.layers.contains(where: \.isGroup) {
+                            layerRow(entry.layer, depth: entry.depth, childCount: entry.childCount)
+                            if allowsReordering {
                                 layerDropInsertionStrip(at: index + 1)
                             }
                         }
@@ -4572,7 +4568,7 @@ struct RightInspectorView: View {
         }
     }
 
-    private func layerRow(_ layer: LayerRecord, depth: Int) -> some View {
+    private func layerRow(_ layer: LayerRecord, depth: Int, childCount: Int) -> some View {
         let selectedGroup = selectedLayerGroup?.id
         let isActive = selectedGroup == nil && layer.isPaintLayer && layer.id == viewModel.workspace.document.activeLayerID
         let isSelectedGroup = selectedGroup == layer.id
@@ -4647,7 +4643,7 @@ struct RightInspectorView: View {
                         .foregroundStyle(Color.white.opacity(0.92))
                         .lineLimit(1)
                     if layer.isGroup {
-                        Text("\(viewModel.workspace.document.childLayers(of: layer.id).count) 个项目")
+                        Text("\(childCount) 个项目")
                             .font(.system(size: 9, weight: .medium))
                             .foregroundStyle(Color.white.opacity(0.42))
                     }
@@ -6229,27 +6225,8 @@ struct RightInspectorView: View {
         return layer
     }
 
-    private var displayLayerEntries: [LayerPanelEntry] {
-        let layers = viewModel.workspace.document.layers
-        var entries: [LayerPanelEntry] = []
-        var visited: Set<LayerID> = []
-
-        func append(_ layer: LayerRecord, depth: Int) {
-            guard visited.insert(layer.id).inserted else { return }
-            entries.append(LayerPanelEntry(layer: layer, depth: depth))
-            guard layer.isGroup, !collapsedLayerGroupIDs.contains(layer.id) else { return }
-            for child in layers.filter({ $0.parentID == layer.id }).reversed() {
-                append(child, depth: depth + 1)
-            }
-        }
-
-        for layer in layers.filter({ $0.parentID == nil }).reversed() {
-            append(layer, depth: 0)
-        }
-        for orphan in layers.reversed() where !visited.contains(orphan.id) {
-            append(orphan, depth: 0)
-        }
-        return entries
+    private var displayLayerEntries: [LayerHierarchy.Row] {
+        LayerHierarchy(viewModel.workspace.document.layers).rows(collapsed: collapsedLayerGroupIDs)
     }
 }
 

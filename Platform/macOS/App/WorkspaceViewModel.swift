@@ -6004,7 +6004,8 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         }
 
         _ = flushBrushEditingBoundary(reason: "stampVisibleLayers")
-        guard workspace.document.layers.contains(where: { $0.isVisible && $0.opacity > 0 }) else {
+        let visible = VisibleLayerStack(workspace.document)
+        guard visible.layers.contains(where: { (visible.states[$0.id]?.opacity ?? 0) > 0 }) else {
             showStatus(.init(kind: .info, message: "当前没有可盖印的可见图层"))
             return
         }
@@ -10013,7 +10014,8 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         }
 
         guard finishBrushWorkBeforePixelEdit(reason: "copyMergedPixels") else { return }
-        guard workspace.document.layers.contains(where: { $0.isVisible && $0.opacity > 0 }) else {
+        let visible = VisibleLayerStack(workspace.document)
+        guard visible.layers.contains(where: { (visible.states[$0.id]?.opacity ?? 0) > 0 }) else {
             showStatus(.init(kind: .info, message: "当前没有可合并拷贝的可见图层"))
             return
         }
@@ -15231,9 +15233,8 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
     private func makeReferenceCompositeTextureIfNeeded() throws -> MTLTexture? {
         let document = bootstrap.workspaceStore.state.document
-        let referenceLayers = document.layers.filter {
-            $0.isPaintLayer && $0.isReference && document.isLayerEffectivelyVisible($0.id)
-        }
+        guard document.layers.contains(where: \.isReference) else { return nil }
+        let referenceLayers = VisibleLayerStack(document).layers.filter(\.isReference)
         guard !referenceLayers.isEmpty else { return nil }
         return try makeCompositeTexture(layers: referenceLayers, document: document, waitUntilCompleted: true)
     }

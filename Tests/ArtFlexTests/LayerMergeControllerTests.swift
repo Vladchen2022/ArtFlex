@@ -276,15 +276,31 @@ struct LayerMergeControllerTests {
         try #require(vm.workspace.document.layer(clipped)?.clipTargetLayerID == clipBase)
         vm.setLayerVisibility(clipBase, isVisible: false)
         let before = try vm.makeVisibleCompositeSnapshot()
-
-        if visible { vm.mergeVisibleLayers() } else { vm.mergeActiveLayerDown() }
-
-        #expect(vm.workspace.document.activeLayerID == (visible ? clipped : clipBase))
-        #expect(vm.workspace.document.paintLayers.count == 2)
+        let original = try harness.snapshot(clipped)
+        if visible {
+            let history = harness.bootstrap.historyController.currentStateID
+            vm.mergeVisibleLayers()
+            // Only the background contributes. A no-op must not consume a history step.
+            #expect(harness.bootstrap.historyController.currentStateID == history)
+            #expect(vm.workspace.document.paintLayers.count == 3)
+            #expect(try harness.snapshot(clipped) == original)
+            vm.addLayer()
+            let other = harness.layerID
+            vm.mergeVisibleLayers()
+            #expect(vm.workspace.document.activeLayerID == other)
+            #expect(vm.workspace.document.paintLayers.count == 3)
+            #expect(vm.workspace.document.layer(clipped)?.clipTargetLayerID == clipBase)
+            #expect(try harness.snapshot(clipped) == original)
+        } else {
+            vm.mergeActiveLayerDown()
+            #expect(vm.workspace.document.activeLayerID == clipBase)
+            #expect(vm.workspace.document.paintLayers.count == 2)
+        }
         #expect(try vm.makeVisibleCompositeSnapshot() == before)
         vm.undo()
         #expect(vm.workspace.document.layer(clipped)?.clipTargetLayerID == clipBase)
         #expect(try vm.makeVisibleCompositeSnapshot() == before)
+        #expect(try harness.snapshot(clipped) == original)
     }
 
     @Test @MainActor

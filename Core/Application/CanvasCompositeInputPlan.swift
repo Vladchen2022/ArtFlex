@@ -6,6 +6,7 @@ import Metal
 struct CanvasCompositeInputPlan {
     struct Entry {
         let layerID: LayerID
+        let isLocked: Bool
         let input: CanvasLayerCompositeInput
         let resources: [LayerResourceKey]
     }
@@ -22,16 +23,7 @@ struct CanvasCompositeInputPlan {
         textureForLayer: (LayerID) -> MTLTexture?,
         enabledMaskTextureForLayer: (LayerID) -> MTLTexture?
     ) throws -> CanvasCompositeInputPlan {
-        let states = document.effectiveLayerStates()
-        var visibleByID: [LayerID: LayerRecord] = [:]
-        var visibleLayers: [LayerRecord] = []
-        for layer in document.layers where layer.isPaintLayer && states[layer.id]?.isVisible == true {
-            // A clip base always precedes the layer it clips. A hidden base also hides
-            // any clips that depend on that layer further up the stack.
-            if let baseID = layer.clipTargetLayerID, visibleByID[baseID] == nil { continue }
-            visibleByID[layer.id] = layer
-            visibleLayers.append(layer)
-        }
+        let stack = VisibleLayerStack(document)
 
         struct Resources {
             let texture: MTLTexture
@@ -60,12 +52,12 @@ struct CanvasCompositeInputPlan {
             return result
         }
 
-        let entries = try (orderedLayers ?? visibleLayers).compactMap { requested -> Entry? in
-            guard let layer = visibleByID[requested.id], let state = states[layer.id] else { return nil }
+        let entries = try (orderedLayers ?? stack.layers).compactMap { requested -> Entry? in
+            guard let layer = stack.byID[requested.id], let state = stack.states[layer.id] else { return nil }
             let own = try resources(for: layer)
-            let clip = try layer.clipTargetLayerID.flatMap { visibleByID[$0] }.map { try resources(for: $0) }
+            let clip = try layer.clipTargetLayerID.flatMap { stack.byID[$0] }.map { try resources(for: $0) }
             return Entry(
-                layerID: layer.id,
+                layerID: layer.id, isLocked: state.isLocked,
                 input: CanvasLayerCompositeInput(
                     texture: own.texture,
                     opacity: state.opacity,

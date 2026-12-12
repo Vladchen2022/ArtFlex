@@ -57,17 +57,21 @@ final class CanvasLayerPicker {
             requests.append(.init(texture: texture, originX: Int(point.x), originY: Int(point.y), width: 1, height: 1))
             return next
         }
+        let indicesByID = LayerHierarchy.index(document.layers)
         let entries = try plan(document: document, surfaces: surfaces).entries.reversed().compactMap { entry -> Readback.Entry? in
-            guard let layer = document.layer(entry.layerID), !layer.isAdjustmentLayer, entry.input.opacity > 0 else { return nil }
+            guard let i = indicesByID[entry.layerID], entry.input.opacity > 0 else { return nil }
+            let layer = document.layers[i]
+            guard !layer.isAdjustmentLayer else { return nil }
             var groups: [String] = []
             var parent = layer.parentID
             var visited: Set<LayerID> = [layer.id]
-            while let id = parent, visited.insert(id).inserted, let group = document.layer(id) {
+            while let id = parent, visited.insert(id).inserted, let parentIndex = indicesByID[id] {
+                let group = document.layers[parentIndex]
                 groups.append(group.name); parent = group.parentID
             }
             return .init(candidate: .init(id: layer.id, name: layer.name,
                 groupPath: groups.reversed().joined(separator: " / "),
-                isLocked: document.isLayerEffectivelyLocked(layer.id), isEditableFill: layer.editableContent != nil),
+                isLocked: entry.isLocked, isEditableFill: layer.editableContent != nil),
                 content: index(entry.input.texture)!, mask: index(entry.input.layerMaskTexture),
                 clip: index(entry.input.clipMaskTexture), clipMask: index(entry.input.clipLayerMaskTexture), opacity: entry.input.opacity)
         }
