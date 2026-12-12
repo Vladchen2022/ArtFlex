@@ -258,6 +258,7 @@ private struct StandardWorkspaceShell: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .canvasOverlayControl()
                     .padding(.top, 50)
                     .padding(.trailing, 12)
                     .popover(isPresented: $showsCompactInspector, arrowEdge: .top) {

@@ -136,6 +136,7 @@ func shouldBeginOutsideCanvasBrushStroke(
 @MainActor
 final class OutsideCanvasBrushInputRelay: ObservableObject {
     weak var captureView: StrokeCaptureMTKView?
+    var isCapturing: Bool { captureView?.isOutsideCanvasBrushStrokeActive == true }
 
     func begin(with event: NSEvent) {
         captureView?.beginOutsideCanvasBrushStroke(with: event)
@@ -990,7 +991,7 @@ final class StrokeCaptureMTKView: MTKView {
     private var activeFreeTransformDragMode: FreeTransformInteractionMode?
     private var isGradientDragActive = false
     private var eyedropperSamplingGestureMode: EyedropperSamplingGestureMode = .inactive
-    private var isOutsideCanvasBrushStrokeActive = false
+    fileprivate private(set) var isOutsideCanvasBrushStrokeActive = false
     private var previousMouseCoalescingEnabled: Bool?
     private var brushDebugRecords: [BrushInputDebugRecord] = []
     private let minimumTabletPressure: Float = 0.02
@@ -2457,7 +2458,7 @@ final class StrokeCaptureMTKView: MTKView {
     }
 
     func beginOutsideCanvasBrushStroke(with event: NSEvent) {
-        guard activeTool == .brush, !isPanModeActive, !hasCapturedStroke else { return }
+        guard !blocksEditingInput, activeTool == .brush, !isPanModeActive, !hasCapturedStroke else { return }
         activeModifierFlags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard !activeModifierFlags.contains(.option) else { return }
         pointerGestureChangedHandler?(true)
@@ -2486,7 +2487,7 @@ final class StrokeCaptureMTKView: MTKView {
     }
 
     func appendOutsideCanvasBrushStroke(events: [NSEvent]) {
-        guard isOutsideCanvasBrushStrokeActive, !events.isEmpty else { return }
+        guard isOutsideCanvasBrushStrokeActive, !blocksEditingInput, !isPanModeActive, !events.isEmpty else { return }
         if let lastEvent = events.last {
             activeModifierFlags = lastEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
             hoverLocation = convert(lastEvent.locationInWindow, from: nil)

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Metal
 import Testing
 @testable import ArtFlex
@@ -97,6 +98,63 @@ struct PaintingConvenienceTests {
         #expect(h.vm.momentaryTools.state?.tool == .eraser)
         _ = h.vm.handleKeyUp(keyEvent("e", 14, at: 2, up: true))
         #expect(h.vm.workspace.toolSession.activeTool == .brush)
+    }
+
+    @Test func compactInspectorWinsOverCanvasMargin() throws {
+        let h = try ConvenienceHarness(); defer { h.cleanUp() }
+        let frame = NSRect(x: 0, y: 0, width: 960, height: 700)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        let host = NSHostingView(rootView: MainWindowView(viewModel: h.vm,
+            presentationState: AppPresentationState(), onCanvasReady: {}))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        #expect(!WorkspaceInspectorLayout.docks(width: host.bounds.width, simple: false))
+        func isControl(_ x: CGFloat, _ y: CGFloat) throws -> Bool {
+            let position = NSPoint(x: host.bounds.maxX - x, y: host.isFlipped ? y : host.bounds.maxY - y)
+            let event = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: host.convert(position, to: nil),
+                modifierFlags: [], timestamp: 1, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            return CanvasControlEventExclusionView.contains(event)
+        }
+        // The button is inset 12 points, 50 points from the top of this shell.
+        #expect(try isControl(45, 64))
+        #expect(try !isControl(45, 105))
+        #expect(try !isControl(5, 64))
+    }
+
+    @Test func outsideBrushHonorsBlockedInputAndStopsAtFocusLoss() throws {
+        let h = try ConvenienceHarness(); defer { h.cleanUp() }
+        let bounds = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        let view = StrokeCaptureMTKView(frame: bounds, device: h.bootstrap.metalContext.device)
+        view.canvasSize = .init(width: 64, height: 64)
+        view.activeTool = .brush
+        window.contentView = view
+        let previous = NSEvent.isMouseCoalescingEnabled
+        defer { view.cancelOutsideCanvasBrushStroke(); NSEvent.isMouseCoalescingEnabled = previous }
+        var changes: [Bool] = []
+        view.pointerGestureChangedHandler = { changes.append($0) }
+        let press = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: .init(x: -10, y: 32),
+            modifierFlags: [], timestamp: 1, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        let relay = OutsideCanvasBrushInputRelay()
+        relay.captureView = view
+        view.blocksEditingInput = true
+        relay.begin(with: press)
+        #expect(changes.isEmpty)
+        #expect(!relay.isCapturing)
+        view.blocksEditingInput = false
+        relay.begin(with: press)
+        #expect(relay.isCapturing)
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        #expect(!relay.isCapturing)
+        relay.end(with: press)
+        #expect(changes == [true, false])
+        relay.begin(with: press)
+        relay.cancel()
+        #expect(changes == [true, false, true, false])
     }
 
     @Test func ordinaryStrokeLosingFocusFlushesOnceAndIgnoresLateInput() throws {

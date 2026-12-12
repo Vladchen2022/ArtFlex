@@ -28,6 +28,7 @@ struct ProjectLoadingView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }.padding(18).frame(width: 360).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.18)))
+            .canvasOverlayControl()
             .shadow(radius: 12)
             .task(id: progress.previewPNGData != nil) {
                 guard let data = progress.previewPNGData else { preview = nil; return }

@@ -140,7 +140,7 @@ private extension View {
         padding(.horizontal, 10).padding(.vertical, 7)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(.white.opacity(0.12)))
-            .background(CanvasControlEventExclusion())
+            .canvasOverlayControl()
     }
 }
 
@@ -163,8 +163,14 @@ struct MaskThumbnailButton: View {
     }
 }
 
-// Local event monitors run before normal hit testing. Identify the actual control
-// bounds so canvas-margin input never interprets a capsule click as a gesture.
+extension View {
+    /// Mark only the visible control, before positioning or adding outer margins.
+    /// AppKit monitors see the press before SwiftUI can dispatch it to the button.
+    func canvasOverlayControl() -> some View {
+        background(CanvasControlEventExclusion())
+    }
+}
+
 private struct CanvasControlEventExclusion: NSViewRepresentable {
     func makeNSView(context: Context) -> CanvasControlEventExclusionView { CanvasControlEventExclusionView() }
     func updateNSView(_ nsView: CanvasControlEventExclusionView, context: Context) {}

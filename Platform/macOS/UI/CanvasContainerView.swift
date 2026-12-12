@@ -685,6 +685,7 @@ struct CanvasContainerView: View {
                             viewModel.setViewportRotation(0)
                         }
                     )
+                    .canvasOverlayControl()
                     .position(
                         x: geometry.size.width / 2,
                         y: 28
@@ -727,6 +728,7 @@ struct CanvasContainerView: View {
                         onApply: viewModel.commitActivePatternPlacement,
                         onCancel: { viewModel.cancelPatternPlacement(keepSelection: true) }
                     )
+                    .canvasOverlayControl()
                     .position(x: geometry.size.width / 2, y: 28)
                 }
 
@@ -907,7 +909,7 @@ struct CanvasContainerView: View {
         .overlay(alignment: .bottomTrailing) {
             if let profile = viewModel.colorProofProfile {
                 Button("校样：\(profile.name) · 关闭") { viewModel.colorProofProfile = nil }
-                    .buttonStyle(.borderedProminent).tint(.orange).padding(12)
+                    .buttonStyle(.borderedProminent).tint(.orange).canvasOverlayControl().padding(12)
             }
         }
     }
@@ -1603,7 +1605,8 @@ private final class OutsideCanvasBrushEventView: NSView {
     var inputRelay: OutsideCanvasBrushInputRelay?
 
     private var localEventMonitor: Any?
-    private var isCapturingOutsideStart = false
+    // The capture view already ends the gesture on focus loss, even without mouseUp.
+    private var isCapturingOutsideStart: Bool { inputRelay?.isCapturing == true }
 
     override var isFlipped: Bool { true }
 
@@ -1647,8 +1650,8 @@ private final class OutsideCanvasBrushEventView: NSView {
 
         switch event.type {
         case .leftMouseDown:
-            guard !isCapturingOutsideStart else { return nil }
-            guard !CanvasControlEventExclusionView.contains(event) else { return event }
+            cancelCaptureIfNeeded()
+            guard event.window === window, !CanvasControlEventExclusionView.contains(event) else { return event }
             let startsOutsideCanvas = outsideCanvasPoint(for: event) != nil
             let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             guard shouldBeginOutsideCanvasBrushStroke(
@@ -1659,9 +1662,8 @@ private final class OutsideCanvasBrushEventView: NSView {
             ) else {
                 return event
             }
-            isCapturingOutsideStart = true
             inputRelay?.begin(with: event)
-            return nil
+            return isCapturingOutsideStart ? nil : event
 
         case .leftMouseDragged:
             guard isCapturingOutsideStart else { return event }
@@ -1670,7 +1672,6 @@ private final class OutsideCanvasBrushEventView: NSView {
 
         case .leftMouseUp:
             guard isCapturingOutsideStart else { return event }
-            isCapturingOutsideStart = false
             inputRelay?.end(with: event)
             return nil
 
@@ -1714,7 +1715,6 @@ private final class OutsideCanvasBrushEventView: NSView {
 
     private func cancelCaptureIfNeeded() {
         guard isCapturingOutsideStart else { return }
-        isCapturingOutsideStart = false
         inputRelay?.cancel()
     }
 }
@@ -1784,8 +1784,8 @@ private final class OutsideCanvasSelectionEventView: NSView {
 
         switch event.type {
         case .leftMouseDown:
-            guard !isCapturingOutsideStart else { return nil }
-            guard !CanvasControlEventExclusionView.contains(event) else { return event }
+            if isCapturingOutsideStart { resetCapture() }
+            guard event.window === window, !CanvasControlEventExclusionView.contains(event) else { return event }
             guard let point = outsideCanvasPoint(for: event) else { return event }
             let modifiers = normalizedModifiers(for: event)
             isCapturingOutsideStart = true

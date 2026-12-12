@@ -106,6 +106,7 @@ struct BlockReferencePaintingBar: View {
             .font(.system(size: 12)).buttonStyle(.borderless)
             .padding(10).foregroundStyle(.white)
             .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 10))
+            .canvasOverlayControl()
             .frame(maxWidth: 660)
             .environment(\.colorScheme, .dark)
         }
