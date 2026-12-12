@@ -7,6 +7,41 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct FileWorkflowSafetyTests {
+    @Test func closedImportSheetCannotReceiveFilesFromEarlierPanel() throws {
+        let h = try FileWorkflowHarness()
+        defer { h.cleanUp() }
+        var finish: (([URL]?) -> Void)?
+        h.bootstrap.filePanelService.selectURLsForTesting = { _, completion in finish = completion }
+        let sheet = h.viewModel.patternImport
+        sheet.presentPatternImportSheet()
+        sheet.appendPatternImportFilesFromPanel()
+        sheet.dismissPatternImportSheet()
+        sheet.presentPatternImportSheet()
+        let resolve = try #require(finish)
+        resolve([h.root.appendingPathComponent("late.png")])
+        #expect(sheet.patternImportSheetState.selectedFileURLs.isEmpty)
+        #expect(sheet.isPatternImportSheetPresented)
+    }
+
+    @Test func destinationChosenAfterCanvasChangeDoesNotOverwriteExport() throws {
+        let h = try FileWorkflowHarness()
+        defer { h.cleanUp() }
+        var finish: (([URL]?) -> Void)?
+        h.bootstrap.filePanelService.selectURLsForTesting = { _, completion in finish = completion }
+        let url = h.root.appendingPathComponent("untouched.png")
+        let previous = Data([12, 34])
+        try previous.write(to: url)
+        h.viewModel.presentRasterExportSheet()
+        h.viewModel.rasterExport.exportRaster(options: .init())
+        let resolve = try #require(finish)
+        h.viewModel.addLayer()
+        resolve([url])
+        #expect(!h.viewModel.isRasterExporting)
+        #expect(h.viewModel.rasterExport.rasterExportError != nil)
+        #expect(try Data(contentsOf: url) == previous)
+        h.viewModel.rasterExport.dismissRasterExportSheet()
+    }
+
     @Test func externalReplacementCannotBeOverwrittenAndSaveAsRemainsAvailable() async throws {
         let h = try FileWorkflowHarness()
         defer { h.cleanUp() }

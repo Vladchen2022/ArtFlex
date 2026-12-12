@@ -391,7 +391,8 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     @Published private(set) var fillSettings = FillSettings.stageOneDefault
     @Published private(set) var smartSelectionSettings = SmartSelectionSettings.stageOneDefault
     @Published private(set) var smartSelectionDisplayMode: SmartSelectionDisplayMode = .tint
-    @Published private(set) var isRefiningSelection = false
+    private lazy var rasterJobs = WorkspaceRasterJobs { [weak self] in self?.objectWillChange.send() }
+    var isRefiningSelection: Bool { rasterJobs.kind == .refinement }
     @Published private(set) var isSavingSnapshot = false
     @Published private(set) var isPreparingSnapshotCompare = false
     var isProjectOpening: Bool { documentSession.isProjectOpening }
@@ -7272,21 +7273,15 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             let capturedPreferredShape = preferredShape
             let capturedCanvasSize = canvasSize
             let capturedIsGeneratorArmed = isGeneratorRegionSelectionArmed
-            selectionEpoch += 1
-            let capturedEpoch = selectionEpoch
-            cancelActiveRasterizationTask()
-            activeRasterizationTask = Task { [weak self] in
+            rasterJobs.submit(.selection) { _ in
+                SelectionMaskRasterizer.selectionMaskShape(
+                    from: polygonShapes,
+                    canvasSize: capturedCanvasSize,
+                    preferredDisplayShape: capturedPreferredShape
+                )
+            } publish: { [weak self] rasterized in
                 guard let self else { return }
-                let rasterized = await Task.detached(priority: .userInitiated) {
-                    SelectionMaskRasterizer.selectionMaskShape(
-                        from: polygonShapes,
-                        canvasSize: capturedCanvasSize,
-                        preferredDisplayShape: capturedPreferredShape
-                    )
-                }.value
-                guard !Task.isCancelled, self.selectionEpoch == capturedEpoch,
-                      self.bootstrap.workspaceStore.state.selection.committedShape == immediateShape else { return }
-                self.activeRasterizationTask = nil
+                guard self.bootstrap.workspaceStore.state.selection.committedShape == immediateShape else { return }
                 self.bootstrap.workspaceStore.updateSelection { selection in
                     selection.committedShape = rasterized
                     selection.inProgressShape = nil
@@ -7332,25 +7327,19 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             let capturedPreferredShape = preferredShape
             let capturedCanvasSize = canvasSize
             let capturedBaseShape = baseShapeForCombine?.clamped(to: canvasSize)
-            selectionEpoch += 1
-            let capturedEpoch = selectionEpoch
-            cancelActiveRasterizationTask()
-            activeRasterizationTask = Task { [weak self] in
+            rasterJobs.submit(.selection) { _ in
+                SelectionInputShape.commit(
+                    input: SelectionInputShape(
+                        polygonShapes: polygonShapes,
+                        preferredDisplayShape: capturedPreferredShape
+                    ),
+                    canvasSize: capturedCanvasSize,
+                    mode: capturedCombineMode,
+                    baseShape: capturedBaseShape
+                )
+            } publish: { [weak self] result in
                 guard let self else { return }
-                let result = await Task.detached(priority: .userInitiated) {
-                    SelectionInputShape.commit(
-                        input: SelectionInputShape(
-                            polygonShapes: polygonShapes,
-                            preferredDisplayShape: capturedPreferredShape
-                        ),
-                        canvasSize: capturedCanvasSize,
-                        mode: capturedCombineMode,
-                        baseShape: capturedBaseShape
-                    )
-                }.value
-                guard !Task.isCancelled, self.selectionEpoch == capturedEpoch,
-                      self.bootstrap.workspaceStore.state.selection.committedShape == previousCommittedShape else { return }
-                self.activeRasterizationTask = nil
+                guard self.bootstrap.workspaceStore.state.selection.committedShape == previousCommittedShape else { return }
                 let nextShape = capturedCombineMode == .add ? result ?? baseShapeForCombine : result
                 if nextShape != previousCommittedShape,
                    !self.checkpointSelectionChangeIfPossible(previousCommittedShape: previousCommittedShape) {
@@ -7428,26 +7417,20 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         let capturedCanvasSize = canvasSize
         let capturedBaseShape = baseShapeForCombine?.clamped(to: canvasSize)
         let capturedCombineMode = combineMode
-        selectionEpoch += 1
-        let capturedEpoch = selectionEpoch
-        cancelActiveRasterizationTask()
-        activeRasterizationTask = Task { [weak self] in
+        rasterJobs.submit(.selection) { _ in
+            SelectionInputShape.commit(
+                input: SelectionInputShape(
+                    polygonShapes: polygonShapes,
+                    preferredDisplayShape: capturedPreferredShape
+                ),
+                canvasSize: capturedCanvasSize,
+                mode: capturedCombineMode,
+                baseShape: capturedBaseShape
+            )
+        } publish: { [weak self] result in
             guard let self else { return }
-            let result = await Task.detached(priority: .userInitiated) {
-                SelectionInputShape.commit(
-                    input: SelectionInputShape(
-                        polygonShapes: polygonShapes,
-                        preferredDisplayShape: capturedPreferredShape
-                    ),
-                    canvasSize: capturedCanvasSize,
-                    mode: capturedCombineMode,
-                    baseShape: capturedBaseShape
-                )
-            }.value
             let expectedShape = capturedCombineMode == .replace ? immediateShape : baseShapeForCombine
-            guard !Task.isCancelled, self.selectionEpoch == capturedEpoch,
-                  self.bootstrap.workspaceStore.state.selection.committedShape == expectedShape else { return }
-            self.activeRasterizationTask = nil
+            guard self.bootstrap.workspaceStore.state.selection.committedShape == expectedShape else { return }
             let nextShape = capturedCombineMode == .add ? result ?? baseShapeForCombine : result
             if capturedCombineMode != .replace, nextShape != previousCommittedShape,
                !self.checkpointSelectionChangeIfPossible(previousCommittedShape: previousCommittedShape) {
@@ -7906,21 +7889,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
     // MARK: - 选区鼠标交互
 
-    // 每次开始新选区操作时递增，用于让过期的异步栅格化任务自动丢弃结果
-    private var selectionEpoch: Int = 0
-    private var generatorRequestID: UUID?
-    private var activeRasterizationTask: Task<Void, Never>?
-    private var selectionWorkCancellation: WorkCancellation?
-
-    private func cancelActiveRasterizationTask() {
-        generatorRequestID = nil
-        selectionWorkCancellation?.cancel()
-        selectionWorkCancellation = nil
-        activeRasterizationTask?.cancel()
-        activeRasterizationTask = nil
-        isRefiningSelection = false
-    }
-
     private func requestMagicWandSelection(
         at point: CanvasPoint,
         modifiers: NSEvent.ModifierFlags
@@ -7931,9 +7899,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             return
         }
 
-        cancelActiveRasterizationTask()
-        selectionEpoch += 1
-        let capturedEpoch = selectionEpoch
+        rasterJobs.cancel()
         let historyBaseShape = bootstrap.workspaceStore.state.selection.committedShape
         let baseShape = historyBaseShape?.clamped(to: canvasSize)
         let historyBaseMask = SelectionMaskRasterizer.boundedSelectionMask(for: baseShape, canvasSize: canvasSize)
@@ -7971,28 +7937,20 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
             let textureBox = WorkspaceUncheckedBox(samplingTexture)
             let engineBox = WorkspaceUncheckedBox(bootstrap.magicWandSelectionEngine)
-            isRefiningSelection = true
             showStatus(.init(kind: .info, message: "正在按点击颜色建立魔棒选区…"))
-            let cancellation = WorkCancellation()
-            selectionWorkCancellation = cancellation
 
-            activeRasterizationTask = Task { [weak self] in
-                let result = await Task.detached(priority: .userInitiated) {
-                    Result<SmartSelectionSegmentationResult?, Error> {
-                        try engineBox.value.select(
-                            texture: textureBox.value,
-                            at: point,
-                            settings: settings,
-                            cancellation: cancellation
-                        )
-                    }
-                }.value
-
-                guard let self, self.selectionEpoch == capturedEpoch else { return }
-                self.activeRasterizationTask = nil
-                self.isRefiningSelection = false
-                guard !Task.isCancelled,
-                      self.bootstrap.workspaceStore.state.selection.committedShape == historyBaseShape else { return }
+            rasterJobs.submit(.refinement) { cancellation in
+                Result<SmartSelectionSegmentationResult?, Error> {
+                    try engineBox.value.select(
+                        texture: textureBox.value,
+                        at: point,
+                        settings: settings,
+                        cancellation: cancellation
+                    )
+                }
+            } publish: { [weak self] result in
+                guard let self else { return }
+                guard self.bootstrap.workspaceStore.state.selection.committedShape == historyBaseShape else { return }
                 guard self.canvasContentRevision == capturedRevision else {
                     self.showStatus(.init(kind: .info, message: "画布已变化，已取消过期魔棒结果"))
                     return
@@ -8095,8 +8053,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             }
 
             if let committed = bootstrap.workspaceStore.state.selection.committedShape, committed.contains(point) {
-                cancelActiveRasterizationTask()
-                selectionEpoch += 1
+                rasterJobs.cancel()
                 pendingCombineMode = nil
                 selectionMoveBaseShape = committed
                 selectionMoveAccumulatedDelta = CanvasPoint(x: 0, y: 0)
@@ -8108,8 +8065,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         }
 
         if workspace.toolSession.activeTool == .lassoFill {
-            cancelActiveRasterizationTask()
-            selectionEpoch += 1
+            rasterJobs.cancel()
             pendingCombineMode = SelectionGestureGeometry.selectionCombineMode(for: .lasso, preferred: preferredSelectionCombineMode, modifiers: .init(flags: normalized))
             pendingCombineBaseShape = nil
             activeLassoRawPoints = []
@@ -8131,8 +8087,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         }
 
         if workspace.toolSession.activeTool == .textureFill {
-            cancelActiveRasterizationTask()
-            selectionEpoch += 1
+            rasterJobs.cancel()
             pendingCombineMode = nil
             pendingCombineBaseShape = nil
             activeLassoRawPoints = []
@@ -8156,7 +8111,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
         if hasModifier {
             // 增减选：保存当前选区作为 base，开始画新选区
-            cancelActiveRasterizationTask()
+            rasterJobs.cancel()
             selectionMoveBaseShape = nil
             pendingCombineBaseShape = bootstrap.workspaceStore.state.selection.committedShape
             let kind = selectionKindForActiveTool()
@@ -8168,16 +8123,14 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
         if let committed = bootstrap.workspaceStore.state.selection.committedShape {
             if committed.contains(point) {
-                cancelActiveRasterizationTask()
-                selectionEpoch += 1
+                rasterJobs.cancel()
                 pendingCombineMode = nil
                 selectionMoveBaseShape = committed
                 selectionMoveAccumulatedDelta = CanvasPoint(x: 0, y: 0)
                 selectionMovePreviewOffset = CanvasPoint(x: 0, y: 0)
                 return .beginMoving
             } else {
-                cancelActiveRasterizationTask()
-                selectionEpoch += 1
+                rasterJobs.cancel()
                 pendingCombineMode = nil
                 pendingCombineBaseShape = nil
                 activeLassoRawPoints = []
@@ -8287,8 +8240,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                 previousCommittedShape: workspace.selection.committedShape
             ) else { return }
         }
-        cancelActiveRasterizationTask()
-        selectionEpoch += 1
+        rasterJobs.cancel()
         activeLassoRawPoints = []
         activeLassoPreviewPoints = []
         lassoSamplingDebugPoints = []
@@ -8314,8 +8266,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             return
         }
         guard checkpointSelectionChangeIfPossible(previousCommittedShape: previousSelection) else { return }
-        cancelActiveRasterizationTask()
-        selectionEpoch += 1
+        rasterJobs.cancel()
         bootstrap.workspaceStore.updateSelection { selection in
             selection.committedShape = fullCanvas
             selection.inProgressShape = nil
@@ -8356,43 +8307,35 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         }
 
         _ = flushBrushEditingBoundary(reason: "refineSelection")
-        cancelActiveRasterizationTask()
-        selectionEpoch += 1
-        let capturedEpoch = selectionEpoch
         let capturedCanvasSize = workspace.document.canvasSize
         showStatus(.init(kind: .info, message: "正在调整选区…"))
-        isRefiningSelection = true
 
-        activeRasterizationTask = Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) {
-                switch request.kind {
-                case .invert:
-                    return SelectionRefinement.inverted(
-                        capturedSelection,
-                        canvasSize: capturedCanvasSize
-                    )
-                case .expand:
-                    guard let capturedSelection else { return nil }
-                    return SelectionRefinement.expanded(
-                        capturedSelection,
-                        canvasSize: capturedCanvasSize,
-                        radiusPixels: request.radiusPixels
-                    )
-                case .contract:
-                    guard let capturedSelection else { return nil }
-                    return SelectionRefinement.contracted(
-                        capturedSelection,
-                        canvasSize: capturedCanvasSize,
-                        radiusPixels: request.radiusPixels
-                    )
-                case .feather:
-                    return nil
-                }
-            }.value
-
-            guard let self, !Task.isCancelled, self.selectionEpoch == capturedEpoch else { return }
-            self.activeRasterizationTask = nil
-            self.isRefiningSelection = false
+        rasterJobs.submit(.refinement) { _ in
+            switch request.kind {
+            case .invert:
+                return SelectionRefinement.inverted(
+                    capturedSelection,
+                    canvasSize: capturedCanvasSize
+                )
+            case .expand:
+                guard let capturedSelection else { return nil }
+                return SelectionRefinement.expanded(
+                    capturedSelection,
+                    canvasSize: capturedCanvasSize,
+                    radiusPixels: request.radiusPixels
+                )
+            case .contract:
+                guard let capturedSelection else { return nil }
+                return SelectionRefinement.contracted(
+                    capturedSelection,
+                    canvasSize: capturedCanvasSize,
+                    radiusPixels: request.radiusPixels
+                )
+            case .feather:
+                return nil
+            }
+        } publish: { [weak self] result in
+            guard let self else { return }
             guard self.bootstrap.workspaceStore.state.selection.committedShape == capturedSelection else { return }
             guard let result else {
                 if request.kind == .contract, capturedSelection != nil {
@@ -8449,28 +8392,19 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         }
 
         _ = flushBrushEditingBoundary(reason: "featherSelection")
-        cancelActiveRasterizationTask()
-        selectionEpoch += 1
-        let capturedEpoch = selectionEpoch
         let capturedCanvasSize = workspace.document.canvasSize
         showStatus(.init(kind: .info, message: "正在羽化选区…"))
-        isRefiningSelection = true
 
-        activeRasterizationTask = Task { [weak self] in
+        rasterJobs.submit(.refinement) { _ in
+            Result {
+                try SelectionMaskRasterizer.featheredSelectionShape(
+                    capturedSelection,
+                    canvasSize: capturedCanvasSize,
+                    radiusPixels: radiusPixels
+                )
+            }
+        } publish: { [weak self] result in
             guard let self else { return }
-            let result = await Task.detached(priority: .userInitiated) {
-                Result {
-                    try SelectionMaskRasterizer.featheredSelectionShape(
-                        capturedSelection,
-                        canvasSize: capturedCanvasSize,
-                        radiusPixels: radiusPixels
-                    )
-                }
-            }.value
-
-            guard !Task.isCancelled, self.selectionEpoch == capturedEpoch else { return }
-            self.activeRasterizationTask = nil
-            self.isRefiningSelection = false
             guard self.bootstrap.workspaceStore.state.selection.committedShape == capturedSelection else { return }
 
             do {
@@ -8750,7 +8684,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
     private func applySelectionTransform(clearSelectionAfterApply: Bool) {
         guard !isApplyingTransformCommit else { return }
-        guard let pendingSelection = activeRasterizationTask else {
+        guard let pendingSelection = rasterJobs.pending else {
             applyPreparedSelectionTransform(clearSelectionAfterApply: clearSelectionAfterApply)
             return
         }
@@ -8760,7 +8694,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         transformCommitRequestID = requestID
         isApplyingTransformCommit = true
         let version = documentSession.version
-        let epoch = selectionEpoch
+        let epoch = rasterJobs.revision
         let target = workspace.document.activeLayerID
         let tool = workspace.toolSession.activeTool
         Task { [weak self] in
@@ -8768,7 +8702,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             guard let self, self.transformCommitRequestID == requestID else { return }
             self.isApplyingTransformCommit = false
             self.transformCommitRequestID = nil
-            guard self.documentSession.version == version, self.selectionEpoch == epoch,
+            guard self.documentSession.version == version, self.rasterJobs.revision == epoch,
                   self.workspace.document.activeLayerID == target, self.workspace.toolSession.activeTool == tool else {
                 self.rejectTransformCommit()
                 self.showStatus(.init(kind: .info, message: "选区或画布已变化，已取消本次变形"))
@@ -9893,37 +9827,26 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
                 width: maxX - minX,
                 height: maxY - minY
             )
-            cancelActiveRasterizationTask()
-            let requestID = UUID()
-            generatorRequestID = requestID
-            let cancellation = WorkCancellation()
-            selectionWorkCancellation = cancellation
             let version = documentSession.version
             let sourceCursor = bootstrap.layerSurfaceStore.changeJournal(for: .init(layerID: layerID, kind: .content)).cursor
             showStatus(.init(kind: .info, message: "正在生成\(generator.kind.displayName)…"))
-            activeRasterizationTask = Task { [weak self] in
-                let result = await Task.detached(priority: .userInitiated) {
-                    var bytes = [UInt8](snapshot.pixelData)
-                    let summary = GeneratorRegionRasterizer.apply(
-                        settings: generator,
-                        color: generatorColor,
-                        targetShape: targetShape,
-                        originX: minX,
-                        originY: minY,
-                        width: snapshot.width,
-                        height: snapshot.height,
-                        bytesPerRow: snapshot.bytesPerRow,
-                        bytes: &bytes,
-                        encoding: snapshot.encoding, cancellation: cancellation
-                    )
-                    return (summary, Data(bytes))
-                }.value
-
-                guard let self, !Task.isCancelled, !cancellation.isCancelled,
-                      self.generatorRequestID == requestID else { return }
-                self.generatorRequestID = nil
-                self.selectionWorkCancellation = nil
-                self.activeRasterizationTask = nil
+            rasterJobs.submit(.generator) { cancellation in
+                var bytes = [UInt8](snapshot.pixelData)
+                let summary = GeneratorRegionRasterizer.apply(
+                    settings: generator,
+                    color: generatorColor,
+                    targetShape: targetShape,
+                    originX: minX,
+                    originY: minY,
+                    width: snapshot.width,
+                    height: snapshot.height,
+                    bytesPerRow: snapshot.bytesPerRow,
+                    bytes: &bytes,
+                    encoding: snapshot.encoding, cancellation: cancellation
+                )
+                return (summary, Data(bytes))
+            } publish: { [weak self] result in
+                guard let self else { return }
                 guard result.0.touchedPixelCount > 0 else {
                     self.showStatus(.init(kind: .info, message: "生成区域内没有可绘制像素"))
                     return
@@ -10744,8 +10667,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     }
 
     func clearCommittedSelectionWithoutHistory() {
-        selectionEpoch += 1
-        cancelActiveRasterizationTask()
+        rasterJobs.cancel()
         pendingCombineMode = nil
         pendingCombineBaseShape = nil
         activeLassoRawPoints = []
@@ -10778,7 +10700,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     func applyStroke(samples: [CanvasStrokeSample]) {
         guard paintingBlocker == nil, selectionRefinementDraft == nil, textureAdjustmentSettings == nil else { return }
         if !samples.isEmpty, isHistoryNavigating || historyNavigator.isPreviewing { historyNavigator.abandonHistoryPreviewForEditing() }
-        if !samples.isEmpty, generatorRequestID != nil { cancelActiveRasterizationTask() }
+        if !samples.isEmpty, rasterJobs.kind == .generator { rasterJobs.cancel() }
         if applyLayerMaskStrokeIfNeeded(samples: samples) {
             return
         }
@@ -15262,7 +15184,7 @@ extension WorkspaceViewModel: HistoryNavigationBoundary {
         finishBrushWorkBeforeHistoryNavigation() && resolveHistoryEditingBoundary()
     }
 
-    func cancelHistoryRasterization() { cancelActiveRasterizationTask() }
+    func cancelHistoryRasterization() { rasterJobs.cancel() }
 
     func restorePreviewSelection(_ selection: SelectionState) {
         bootstrap.workspaceStore.updateSelection { $0 = selection }
