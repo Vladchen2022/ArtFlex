@@ -89,4 +89,37 @@ struct WorkspaceModuleTests {
         #expect(values == [2, 3])
         #expect(jobs.kind == nil)
     }
+
+    @MainActor @Test func snapshotRemovalCancelsComparisonAndKeepsTheLimit() {
+        var edits = 0
+        let snapshots = WorkspaceSnapshots(onChange: {}, onContentChange: { edits += 1 })
+        let pixels = LayerTextureSnapshot(width: 1, height: 1, bytesPerRow: 4, pixelData: Data(repeating: 0, count: 4))
+        for _ in 0...WorkspaceSnapshots.limit { snapshots.append(pixels) }
+        #expect(snapshots.saved.count == 6 && edits == 6)
+        snapshots.releasePreviews()
+        #expect(edits == 6)
+        snapshots.restore(Array(snapshots.saved.prefix(1)))
+        snapshots.capture(.compare, read: { pixels }) { _ in Issue.record("Cancelled comparison published") }
+        #expect(snapshots.capture == .compare)
+        snapshots.remove(snapshots.saved[0].id)
+        #expect(snapshots.capture == nil && snapshots.comparison == nil)
+        #expect(snapshots.saved.isEmpty)
+    }
+
+    @MainActor @Test func assigningAndRemovingSnapshotDoesNotLeaveDanglingSlots() throws {
+        let snapshots = WorkspaceSnapshots(onChange: {}, onContentChange: {})
+        let pixels = LayerTextureSnapshot(width: 1, height: 1, bytesPerRow: 4, pixelData: Data(repeating: 0, count: 4))
+        snapshots.append(pixels)
+        snapshots.append(pixels)
+        let first = snapshots.saved[0].id
+        snapshots.compare(with: snapshots.makeSnapshot(pixels))
+        snapshots.assign(first, to: .topLeading)
+        let comparison = try #require(snapshots.comparison)
+        #expect(comparison.selectedSnapshotID == first)
+        snapshots.remove(first)
+        #expect(comparison.assignedSnapshotID(for: .topLeading) == nil)
+        #expect(comparison.selectedSnapshotID == nil)
+        snapshots.remove(snapshots.saved[0].id)
+        #expect(snapshots.comparison == nil)
+    }
 }

@@ -139,9 +139,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
 
     static let runSamePathCommitTest = false
     private static let runSamplingTruthTest = false
-    static let maxSavedSnapshotCount = 6
-    static let savedSnapshotThumbnailDimension = 92
-    static let snapshotComparePreviewDimension = 960
     private static let maxReferenceImageSlotCount = 5
     static let luminosityReferenceAutoRefreshDelay: Duration = .seconds(2)
     static let luminosityReferenceVisibleResumeDelay: Duration = .milliseconds(150)
@@ -272,8 +269,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     @Published var smartSelectionDisplayMode: SmartSelectionDisplayMode = .tint
     private(set) lazy var rasterJobs = WorkspaceRasterJobs { [weak self] in self?.objectWillChange.send() }
     var isRefiningSelection: Bool { rasterJobs.kind == .refinement }
-    @Published var isSavingSnapshot = false
-    @Published var isPreparingSnapshotCompare = false
     var isProjectOpening: Bool { documentSession.isProjectOpening }
     @Published var isLuminosityPreviewEnabled = false
     @Published var isBrushTipCanvasFocused = false
@@ -322,10 +317,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     var textureFillSeedSequence: UInt64 = 0
     var isChoosingPaletteImage = false
     var imagePaletteExtractor: ImagePaletteExtractor { bootstrap.imagePaletteExtractor }
-    var snapshotSaveRequestID: UInt64 = 0
-    var snapshotSaveTask: Task<Void, Never>?
-    var snapshotComparePreparationRequestID: UInt64 = 0
-    var snapshotComparePreparationTask: Task<Void, Never>?
     var adjustmentLayerCheckpointResetTask: Task<Void, Never>?
     var adjustmentLayerCheckpointLayerID: LayerID?
     var lastLassoOverlayRefreshUptime: TimeInterval = 0
@@ -339,13 +330,11 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     )
     var layerThumbnailRevision: UInt64 { thumbnails.revision }
     @Published var transformPreviewRevision: UInt64 = 0
-    @Published var savedSnapshots: [CanvasSavedSnapshot] = [] {
-        didSet {
-            if oldValue.map(\.id) != savedSnapshots.map(\.id) { documentSession.noteExternalChange() }
-        }
-    }
+    private(set) lazy var snapshots = WorkspaceSnapshots(
+        onChange: { [weak self] in self?.objectWillChange.send() },
+        onContentChange: { [weak self] in self?.documentSession.noteExternalChange() }
+    )
     @Published var ideationSession: IdeationSessionState?
-    @Published var snapshotCompareSession: SnapshotCompareSessionState?
     let quickColorPickerPresentation = QuickColorPickerPresentationProxy()
     var quickColorPickerState: QuickColorPickerState? {
         didSet {
@@ -378,8 +367,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     var shouldResumeTimelapseAfterIdeation = false
     var shouldResumeTimelapseAfterSnapshotCompare = false
     var isChoosingTimelapseDirectory = false
-    var snapshotPreviewPreparationTasks: [UUID: Task<Void, Never>] = [:]
-    var frozenSnapshotPreviewPreparationTask: Task<Void, Never>?
     let patternPlacementTextureCache: NSCache<NSUUID, PatternPlacementTextureCacheEntry> = {
         let cache = NSCache<NSUUID, PatternPlacementTextureCacheEntry>()
         cache.countLimit = 8
@@ -566,7 +553,7 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
             return self.isProjectSaving
                 || self.isProjectOpening
                 || self.documentSession.shouldDeferRecording
-                || self.snapshotSaveTask != nil
+                || self.isSavingSnapshot
                 || self.isRasterExporting
                 || self.bootstrap.strokeEngine.hasPendingBrushWork
         }
@@ -646,15 +633,8 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         rasterExport.clearPreview()
         Task { await maskThumbnailStore.clear() }
 
-        cancelPendingSnapshotComparePreparation(resumeTimelapseIfNeeded: false)
-        cancelSnapshotPreviewPreparationTasks()
-        if snapshotCompareSession == nil {
-            var trimmedSnapshots = savedSnapshots
-            for index in trimmedSnapshots.indices {
-                trimmedSnapshots[index].previewImage = nil
-            }
-            savedSnapshots = trimmedSnapshots
-        }
+        cancelPendingSnapshotComparePreparation(resumeTimelapseIfNeeded: true)
+        snapshots.releasePreviews()
         if isCritical {
             objectWillChange.send()
             thumbnails.clear()

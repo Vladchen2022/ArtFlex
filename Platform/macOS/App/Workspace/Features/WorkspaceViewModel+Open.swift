@@ -235,7 +235,7 @@ extension WorkspaceViewModel {
     }
 
     func persistentSavedSnapshotPayloads() -> [PersistentCanvasSnapshotPayload] {
-        savedSnapshots.prefix(Self.maxSavedSnapshotCount).map { savedSnapshot in
+        savedSnapshots.prefix(WorkspaceSnapshots.limit).map { savedSnapshot in
             PersistentCanvasSnapshotPayload(
                 descriptor: PersistentCanvasSnapshotDescriptor(
                     id: savedSnapshot.id,
@@ -252,12 +252,9 @@ extension WorkspaceViewModel {
     func restorePersistentSavedSnapshots(
         _ payloads: [PersistentCanvasSnapshotPayload]
     ) {
-        cancelPendingSnapshotSave()
-        cancelPendingSnapshotComparePreparation(resumeTimelapseIfNeeded: false)
-        cancelSnapshotPreviewPreparationTasks()
-        snapshotCompareSession = nil
-        savedSnapshots = payloads
-            .prefix(Self.maxSavedSnapshotCount)
+        shouldResumeTimelapseAfterSnapshotCompare = false
+        let restored = payloads
+            .prefix(WorkspaceSnapshots.limit)
             .map { payload in
                 CanvasSavedSnapshot(
                     id: payload.descriptor.id,
@@ -266,10 +263,11 @@ extension WorkspaceViewModel {
                     snapshot: payload.pixels,
                     thumbnailImage: SnapshotPreview.snapshotImage(
                         from: payload.pixels,
-                        maxDimension: Self.savedSnapshotThumbnailDimension
+                        maxDimension: WorkspaceSnapshots.thumbnailDimension
                     )
                 )
             }
+        snapshots.restore(restored)
     }
 
     func restoreProjectReferenceImages(_ payloads: [ProjectReferenceImagePayload]) {

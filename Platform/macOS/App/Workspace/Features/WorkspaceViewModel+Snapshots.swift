@@ -2,6 +2,11 @@ import AppKit
 @preconcurrency import Metal
 
 extension WorkspaceViewModel {
+    var isSavingSnapshot: Bool { snapshots.capture == .save }
+    var isPreparingSnapshotCompare: Bool { snapshots.capture == .compare }
+    var snapshotCompareSession: SnapshotCompareSessionState? { snapshots.comparison }
+    var savedSnapshots: [CanvasSavedSnapshot] { snapshots.saved }
+
     func savedSnapshot(with id: UUID) -> CanvasSavedSnapshot? {
         savedSnapshots.first { $0.id == id }
     }
@@ -13,102 +18,30 @@ extension WorkspaceViewModel {
         return index + 1
     }
 
-    func handleSnapshotSavePrimaryAction() {
-        guard snapshotCompareSession == nil else { return }
+    func handleSnapshotSavePrimaryAction() { saveSnapshot(inBackground: false) }
+    func requestSnapshotSavePrimaryAction() { saveSnapshot(inBackground: true) }
+
+    private func saveSnapshot(inBackground: Bool) {
+        guard snapshots.capture == nil, snapshotCompareSession == nil else { return }
         guard ideationSession == nil else {
             showStatus(.init(kind: .info, message: "方案试探期间不可使用快照保存"))
             return
         }
-
-        if savedSnapshots.count >= Self.maxSavedSnapshotCount {
-            openSnapshotCompare()
+        if savedSnapshots.count >= WorkspaceSnapshots.limit {
+            beginSnapshotCompare(inBackground: inBackground)
             return
         }
-
-        guard ensureDocumentResourceBudget(
-            additionalSavedSnapshots: 1,
-            action: "保存画布快照"
-        ) else { return }
-
-        do {
-            _ = flushBrushEditingBoundary(reason: "handleSnapshotSavePrimaryAction")
-            let snapshot = try makeVisibleCompositeSnapshot()
-            let savedSnapshot = makeSavedCanvasSnapshot(from: snapshot, includesPreviewImage: false)
-            savedSnapshots.append(savedSnapshot)
-            hasUnsavedChanges = true
-            showStatus(.init(kind: .success, message: "已保存快照（\(savedSnapshots.count)/\(Self.maxSavedSnapshotCount)）"))
-        } catch {
-            showStatus(.init(kind: .error, message: error.localizedDescription))
-        }
+        guard ensureDocumentResourceBudget(additionalSavedSnapshots: 1, action: "保存画布快照") else { return }
+        captureSnapshot(.save, inBackground: inBackground)
     }
 
-    func requestSnapshotSavePrimaryAction() {
-        guard !isSavingSnapshot else { return }
-        guard !isPreparingSnapshotCompare else { return }
-        guard snapshotCompareSession == nil else { return }
-        guard ideationSession == nil else {
-            showStatus(.init(kind: .info, message: "方案试探期间不可使用快照保存"))
-            return
-        }
+    func requestOpenSnapshotCompare() { beginSnapshotCompare(inBackground: true) }
 
-        if savedSnapshots.count >= Self.maxSavedSnapshotCount {
-            requestOpenSnapshotCompare()
-            return
-        }
-
-        guard ensureDocumentResourceBudget(
-            additionalSavedSnapshots: 1,
-            action: "保存画布快照"
-        ) else { return }
-
-        do {
-            _ = flushBrushEditingBoundary(reason: "requestSnapshotSavePrimaryAction")
-            let composite = try composites.submitComposite(document: bootstrap.workspaceStore.state.document, includesLiveBrushContent: false)
-            let serializerBox = WorkspaceUncheckedBox(bootstrap.textureSerializer)
-            let documentID = workspace.document.metadata.drawingStatsID
-
-            snapshotSaveRequestID &+= 1
-            let requestID = snapshotSaveRequestID
-            isSavingSnapshot = true
-            showStatus(.init(kind: .info, message: "正在保存快照…"))
-
-            snapshotSaveTask = Task { [weak self] in
-                let result = await Task.detached(priority: .userInitiated) {
-                    Result {
-                        try serializerBox.value.snapshot(texture: composite.completedTexture())
-                    }
-                }.value
-
-                guard let self, self.snapshotSaveRequestID == requestID else { return }
-                self.snapshotSaveTask = nil
-                self.isSavingSnapshot = false
-                guard !Task.isCancelled else { return }
-                guard self.workspace.document.metadata.drawingStatsID == documentID else { return }
-
-                do {
-                    let savedSnapshot = self.makeSavedCanvasSnapshot(
-                        from: try result.get(),
-                        includesPreviewImage: false
-                    )
-                    guard self.savedSnapshots.count < Self.maxSavedSnapshotCount else { return }
-                    self.savedSnapshots.append(savedSnapshot)
-                    self.hasUnsavedChanges = true
-                    self.showStatus(
-                        .init(
-                            kind: .success,
-                            message: "已保存快照（\(self.savedSnapshots.count)/\(Self.maxSavedSnapshotCount)）"
-                        )
-                    )
-                } catch {
-                    self.showStatus(.init(kind: .error, message: error.localizedDescription))
-                }
-            }
-        } catch {
-            showStatus(.init(kind: .error, message: error.localizedDescription))
-        }
+    func openSnapshotCompare(frozenSnapshotOverride: CanvasSavedSnapshot? = nil) {
+        beginSnapshotCompare(inBackground: false, frozen: frozenSnapshotOverride)
     }
 
-    func requestOpenSnapshotCompare() {
+    private func beginSnapshotCompare(inBackground: Bool, frozen: CanvasSavedSnapshot? = nil) {
         guard !isPreparingSnapshotCompare else { return }
         guard !isSavingSnapshot else {
             showStatus(.init(kind: .info, message: "快照保存完成后再进入对比"))
@@ -126,105 +59,56 @@ extension WorkspaceViewModel {
             showStatus(.init(kind: .info, message: "当前还没有已保存的快照"))
             return
         }
-
-        do {
-            _ = flushBrushEditingBoundary(reason: "requestOpenSnapshotCompare")
-            suspendTimelapseForSnapshotCompareIfNeeded()
-            let composite = try composites.submitComposite(document: bootstrap.workspaceStore.state.document, includesLiveBrushContent: false)
-            let serializerBox = WorkspaceUncheckedBox(bootstrap.textureSerializer)
-            let documentID = workspace.document.metadata.drawingStatsID
-
-            snapshotComparePreparationRequestID &+= 1
-            let requestID = snapshotComparePreparationRequestID
-            isPreparingSnapshotCompare = true
-            showStatus(.init(kind: .info, message: "正在准备快照对比…"))
-
-            snapshotComparePreparationTask = Task { [weak self] in
-                let result = await Task.detached(priority: .userInitiated) {
-                    Result {
-                        try serializerBox.value.snapshot(texture: composite.completedTexture())
-                    }
-                }.value
-
-                guard let self, self.snapshotComparePreparationRequestID == requestID else { return }
-                self.snapshotComparePreparationTask = nil
-                self.isPreparingSnapshotCompare = false
-                guard !Task.isCancelled else {
-                    self.resumeTimelapseAfterSnapshotCompareIfNeeded()
-                    return
-                }
-                guard self.workspace.document.metadata.drawingStatsID == documentID else {
-                    self.resumeTimelapseAfterSnapshotCompareIfNeeded()
-                    return
-                }
-
-                do {
-                    let frozenSnapshot = self.makeSavedCanvasSnapshot(
-                        from: try result.get(),
-                        includesPreviewImage: false
-                    )
-                    self.snapshotCompareSession = SnapshotCompareSessionState(
-                        frozenCurrentSnapshot: frozenSnapshot
-                    )
-                    self.prepareFrozenSnapshotPreviewIfNeeded(for: frozenSnapshot)
-                    self.showStatus(.init(kind: .success, message: "已进入快照对比"))
-                } catch {
-                    self.resumeTimelapseAfterSnapshotCompareIfNeeded()
-                    self.showStatus(.init(kind: .error, message: error.localizedDescription))
-                }
-            }
-        } catch {
-            resumeTimelapseAfterSnapshotCompareIfNeeded()
-            showStatus(.init(kind: .error, message: error.localizedDescription))
-        }
+        captureSnapshot(.compare, inBackground: inBackground, frozen: frozen)
     }
 
-    func openSnapshotCompare(frozenSnapshotOverride: CanvasSavedSnapshot? = nil) {
-        guard snapshotCompareSession == nil else {
-            showStatus(.init(kind: .info, message: "快照对比已开启"))
-            return
-        }
-        guard ideationSession == nil else {
-            showStatus(.init(kind: .info, message: "方案试探期间不可进入快照对比"))
-            return
-        }
-        guard !savedSnapshots.isEmpty else {
-            showStatus(.init(kind: .info, message: "当前还没有已保存的快照"))
-            return
-        }
-
-        do {
-            _ = flushBrushEditingBoundary(reason: "openSnapshotCompare")
-            suspendTimelapseForSnapshotCompareIfNeeded()
-            let frozenSnapshot: CanvasSavedSnapshot
-            if let frozenSnapshotOverride {
-                frozenSnapshot = frozenSnapshotOverride
-            } else {
-                frozenSnapshot = makeSavedCanvasSnapshot(
-                    from: try makeVisibleCompositeSnapshot(),
-                    includesPreviewImage: false
-                )
+    private func captureSnapshot(_ purpose: WorkspaceSnapshots.Capture, inBackground: Bool,
+                                 frozen: CanvasSavedSnapshot? = nil) {
+        _ = flushBrushEditingBoundary(reason: purpose == .save ? "saveSnapshot" : "compareSnapshots")
+        if purpose == .compare { suspendTimelapseForSnapshotCompareIfNeeded() }
+        let generation = documentRenderGeneration
+        let publish: (Result<LayerTextureSnapshot, Error>) -> Void = { [weak self] result in
+            guard let self, self.documentRenderGeneration == generation else { return }
+            do {
+                let pixels = try result.get()
+                switch purpose {
+                case .save:
+                    guard self.snapshots.append(pixels) else { return }
+                    self.hasUnsavedChanges = true
+                    self.showStatus(.init(kind: .success,
+                        message: "已保存快照（\(self.savedSnapshots.count)/\(WorkspaceSnapshots.limit)）"))
+                case .compare:
+                    self.snapshots.compare(with: frozen ?? self.snapshots.makeSnapshot(pixels))
+                    self.showStatus(.init(kind: .success, message: "已进入快照对比"))
+                }
+            } catch {
+                if purpose == .compare { self.resumeTimelapseAfterSnapshotCompareIfNeeded() }
+                self.showStatus(.init(kind: .error, message: error.localizedDescription))
             }
-            snapshotCompareSession = SnapshotCompareSessionState(frozenCurrentSnapshot: frozenSnapshot)
-            prepareFrozenSnapshotPreviewIfNeeded(for: frozenSnapshot)
-            showStatus(.init(kind: .success, message: "已进入快照对比"))
-        } catch {
-            resumeTimelapseAfterSnapshotCompareIfNeeded()
-            showStatus(.init(kind: .error, message: error.localizedDescription))
         }
+        if let frozen { publish(.success(frozen.snapshot)); return }
+        guard inBackground else { publish(Result { try makeVisibleCompositeSnapshot() }); return }
+        do {
+            let composite = try composites.submitComposite(document: bootstrap.workspaceStore.state.document,
+                                                            includesLiveBrushContent: false)
+            let serializer = WorkspaceUncheckedBox(bootstrap.textureSerializer)
+            showStatus(.init(kind: .info, message: purpose == .save ? "正在保存快照…" : "正在准备快照对比…"))
+            snapshots.capture(purpose, read: {
+                try serializer.value.snapshot(texture: composite.completedTexture())
+            }, completion: publish)
+        } catch { publish(.failure(error)) }
     }
 
     func cancelSnapshotCompare() {
         guard snapshotCompareSession != nil else { return }
-        cancelSnapshotPreviewPreparationTasks()
-        snapshotCompareSession = nil
+        snapshots.closeComparison()
         resumeTimelapseAfterSnapshotCompareIfNeeded()
         showStatus(.init(kind: .info, message: "已退出快照对比"))
     }
 
     func clearSavedSnapshots() {
         let wasSaving = isSavingSnapshot
-        cancelPendingSnapshotSave()
+        if isSavingSnapshot { snapshots.cancelCapture() }
         cancelPendingSnapshotComparePreparation(resumeTimelapseIfNeeded: true)
         guard !savedSnapshots.isEmpty else {
             showStatus(
@@ -236,27 +120,18 @@ extension WorkspaceViewModel {
             return
         }
 
-        savedSnapshots.removeAll()
+        snapshots.restore([])
         hasUnsavedChanges = true
-        cancelSnapshotPreviewPreparationTasks()
-        if snapshotCompareSession != nil {
-            snapshotCompareSession = nil
-            resumeTimelapseAfterSnapshotCompareIfNeeded()
-        }
+        resumeTimelapseAfterSnapshotCompareIfNeeded()
         showStatus(.init(kind: .info, message: "已清空全部快照"))
     }
 
     func deleteSavedSnapshot(_ id: UUID) {
-        guard let index = savedSnapshots.firstIndex(where: { $0.id == id }) else {
-            return
-        }
-        savedSnapshots.remove(at: index)
+        guard savedSnapshot(with: id) != nil else { return }
+        let comparing = snapshotCompareSession != nil || isPreparingSnapshotCompare
+        snapshots.remove(id)
         hasUnsavedChanges = true
-        cancelSavedSnapshotPreviewPreparationTask(for: id)
-        snapshotCompareSession?.removeSnapshot(id)
-
-        if savedSnapshots.isEmpty, snapshotCompareSession != nil {
-            snapshotCompareSession = nil
+        if savedSnapshots.isEmpty, comparing {
             resumeTimelapseAfterSnapshotCompareIfNeeded()
             showStatus(.init(kind: .info, message: "已删除最后一张快照，并退出快照对比"))
         } else {
@@ -269,9 +144,7 @@ extension WorkspaceViewModel {
     }
 
     func assignSavedSnapshot(_ id: UUID, to slot: SnapshotCompareSlot) {
-        guard savedSnapshot(with: id) != nil else { return }
-        snapshotCompareSession?.assignSnapshot(id, to: slot)
-        prepareSavedSnapshotPreviewIfNeeded(for: id)
+        snapshots.assign(id, to: slot)
     }
 
     func clearSavedSnapshotCompareSlot(_ slot: SnapshotCompareSlot) {
@@ -296,8 +169,7 @@ extension WorkspaceViewModel {
                 named: "快照 \(labelIndex)",
                 fitWithinCanvas: true
             )
-            cancelSnapshotPreviewPreparationTasks()
-            snapshotCompareSession = nil
+            snapshots.closeComparison()
             resumeTimelapseAfterSnapshotCompareIfNeeded(recordCurrentCanvas: true)
             showStatus(.init(kind: .success, message: "已将快照 \(labelIndex) 应用于主画布"))
         } catch {
@@ -378,138 +250,21 @@ extension WorkspaceViewModel {
     }
 
     func resetSnapshotToolState(resumeTimelapseIfNeeded: Bool) {
-        cancelPendingSnapshotSave()
-        cancelPendingSnapshotComparePreparation(resumeTimelapseIfNeeded: false)
-        savedSnapshots.removeAll()
-        cancelSnapshotPreviewPreparationTasks()
-        snapshotCompareSession = nil
+        snapshots.restore([])
         if resumeTimelapseIfNeeded {
             resumeTimelapseAfterSnapshotCompareIfNeeded()
         } else {
             shouldResumeTimelapseAfterSnapshotCompare = false
         }
-    }
-
-    func cancelPendingSnapshotSave() {
-        snapshotSaveRequestID &+= 1
-        snapshotSaveTask?.cancel()
-        snapshotSaveTask = nil
-        isSavingSnapshot = false
     }
 
     func cancelPendingSnapshotComparePreparation(resumeTimelapseIfNeeded: Bool) {
-        let wasPreparing = isPreparingSnapshotCompare
-        snapshotComparePreparationRequestID &+= 1
-        snapshotComparePreparationTask?.cancel()
-        snapshotComparePreparationTask = nil
-        isPreparingSnapshotCompare = false
-
-        guard wasPreparing else { return }
+        guard isPreparingSnapshotCompare else { return }
+        snapshots.cancelCapture()
         if resumeTimelapseIfNeeded {
             resumeTimelapseAfterSnapshotCompareIfNeeded()
         } else {
             shouldResumeTimelapseAfterSnapshotCompare = false
         }
-    }
-
-    private func makeSavedCanvasSnapshot(
-        from snapshot: LayerTextureSnapshot,
-        includesPreviewImage: Bool
-    ) -> CanvasSavedSnapshot {
-        CanvasSavedSnapshot(
-            displayName: "快照 \(savedSnapshots.count + 1)",
-            snapshot: snapshot,
-            thumbnailImage: SnapshotPreview.snapshotImage(from: snapshot, maxDimension: Self.savedSnapshotThumbnailDimension),
-            previewImage: includesPreviewImage
-                ? SnapshotPreview.snapshotImage(from: snapshot, maxDimension: Self.snapshotComparePreviewDimension)
-                : nil
-        )
-    }
-
-    private func prepareSavedSnapshotPreviewIfNeeded(for id: UUID) {
-        guard snapshotPreviewPreparationTasks[id] == nil else { return }
-        guard let snapshot = savedSnapshot(with: id), snapshot.previewImage == nil else { return }
-
-        let sourceSnapshot = snapshot.snapshot
-        let previewDimension = Self.snapshotComparePreviewDimension
-        snapshotPreviewPreparationTasks[id] = Task.detached(priority: .utility) { [sourceSnapshot] in
-            let image = SnapshotPreview.snapshotImage(
-                from: sourceSnapshot,
-                maxDimension: previewDimension
-            )
-
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                guard !Task.isCancelled else {
-                    self.snapshotPreviewPreparationTasks[id] = nil
-                    return
-                }
-                guard let updatedIndex = self.savedSnapshots.firstIndex(where: { $0.id == id }) else {
-                    self.snapshotPreviewPreparationTasks[id] = nil
-                    return
-                }
-
-                var updatedSnapshots = self.savedSnapshots
-                if updatedSnapshots[updatedIndex].previewImage == nil {
-                    updatedSnapshots[updatedIndex].previewImage = image
-                    self.savedSnapshots = updatedSnapshots
-                }
-                self.snapshotPreviewPreparationTasks[id] = nil
-            }
-        }
-    }
-
-    private func prepareFrozenSnapshotPreviewIfNeeded(for snapshot: CanvasSavedSnapshot) {
-        guard snapshot.previewImage == nil else { return }
-
-        frozenSnapshotPreviewPreparationTask?.cancel()
-        let snapshotID = snapshot.id
-        let sourceSnapshot = snapshot.snapshot
-        let previewDimension = Self.snapshotComparePreviewDimension
-
-        frozenSnapshotPreviewPreparationTask = Task.detached(priority: .utility) { [sourceSnapshot] in
-            let image = SnapshotPreview.snapshotImage(
-                from: sourceSnapshot,
-                maxDimension: previewDimension
-            )
-
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                guard !Task.isCancelled else {
-                    self.frozenSnapshotPreviewPreparationTask = nil
-                    return
-                }
-                guard let session = self.snapshotCompareSession else {
-                    self.frozenSnapshotPreviewPreparationTask = nil
-                    return
-                }
-                guard session.frozenCurrentSnapshot.id == snapshotID else {
-                    self.frozenSnapshotPreviewPreparationTask = nil
-                    return
-                }
-
-                var updatedSnapshot = session.frozenCurrentSnapshot
-                if updatedSnapshot.previewImage == nil {
-                    updatedSnapshot.previewImage = image
-                    session.updateFrozenCurrentSnapshot(updatedSnapshot)
-                }
-                self.frozenSnapshotPreviewPreparationTask = nil
-            }
-        }
-    }
-
-    private func cancelSavedSnapshotPreviewPreparationTask(for id: UUID) {
-        snapshotPreviewPreparationTasks[id]?.cancel()
-        snapshotPreviewPreparationTasks[id] = nil
-    }
-
-    func cancelSnapshotPreviewPreparationTasks() {
-        for task in snapshotPreviewPreparationTasks.values {
-            task.cancel()
-        }
-        snapshotPreviewPreparationTasks.removeAll()
-
-        frozenSnapshotPreviewPreparationTask?.cancel()
-        frozenSnapshotPreviewPreparationTask = nil
     }
 }

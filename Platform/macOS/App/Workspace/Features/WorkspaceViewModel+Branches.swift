@@ -17,7 +17,7 @@ extension WorkspaceViewModel {
     func copyBranchAuxiliaryAssets(from source: WorkspaceViewModel) {
         referenceImageSlots = source.referenceImageSlots
         selectedReferenceImageSlotID = source.selectedReferenceImageSlotID
-        savedSnapshots = source.savedSnapshots
+        snapshots.restore(source.savedSnapshots)
     }
 
     func captureForBranch() throws -> QueuedProjectCapture {
