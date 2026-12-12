@@ -3414,6 +3414,9 @@ final class MetalCanvasCoordinator: NSObject, MTKViewDelegate, StrokeCaptureDele
         let inputAt = (view as? StrokeCaptureMTKView)?.consumePresentationInputTime()
         if PerformanceAuditStore.shared.isRecordingEnabled {
             let submittedAt = CACurrentMediaTime()
+            if let inputAt {
+                PerformanceAuditStore.shared.recordDuration("Canvas.inputToSubmit", ms: (submittedAt - inputAt) * 1_000)
+            }
             PerformanceAuditStore.shared.recordInt("Metal.allocatedBytes", value: metalContext.device.currentAllocatedSize)
             PerformanceAuditStore.shared.recordDuration("Canvas.frameCPU", ms: (submittedAt - frameHostStart) * 1_000)
             commandBuffer.addCompletedHandler { completed in

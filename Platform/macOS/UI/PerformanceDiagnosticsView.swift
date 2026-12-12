@@ -22,10 +22,14 @@ enum PerformanceDiagnosticsWindow {
     /// The app-wide document shortcut is also active in auxiliary windows.
     /// Closing diagnostics must leave the drawing tab and recording intact.
     static func returnToCanvasIfKey() -> Bool {
-        guard let window, window.isKeyWindow else { return false }
-        window.close()
-        if let drawingWindow, drawingWindow.isVisible { drawingWindow.makeKeyAndOrderFront(nil) }
+        guard window?.isKeyWindow == true else { return false }
+        returnToCanvas()
         return true
+    }
+
+    static func returnToCanvas() {
+        window?.close()
+        if let drawingWindow, drawingWindow.isVisible { drawingWindow.makeKeyAndOrderFront(nil) }
     }
 }
 
@@ -46,7 +50,7 @@ private struct PerformanceDiagnosticsView: View {
                 Button("导出记录…") { export() }
                 Spacer()
                 Text(recording ? "正在记录，请返回画布绘画" : "已停止").foregroundStyle(.secondary)
-                Button("返回画布") { _ = PerformanceDiagnosticsWindow.returnToCanvasIfKey() }
+                Button("返回画布") { PerformanceDiagnosticsWindow.returnToCanvas() }
                     .help("关闭诊断窗口，保留当前记录状态")
             }
             TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -72,6 +76,7 @@ private struct PerformanceDiagnosticsView: View {
     }
     private var metrics: [(String, String)] { [
         ("Canvas.inputToPresented", "输入至呈现"), ("Canvas.inputQueueWait", "输入排队"),
+        ("Canvas.inputToSubmit", "输入至提交"),
         ("Canvas.frameCPU", "画面 CPU 编码"), ("Canvas.frameGPU", "画面 GPU 执行"),
         ("Canvas.submitToPresented", "提交至呈现")
     ] }
