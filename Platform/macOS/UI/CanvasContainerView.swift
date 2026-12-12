@@ -13,8 +13,6 @@ struct CanvasContainerView: View {
     var onCanvasInteraction: (() -> Void)? = nil
     var onReady: (() -> Void)? = nil
     @State private var panStartOffset: CanvasPoint?
-    @State private var selectionRefinementDialogKind: SelectionRefinementKind?
-    @State private var selectionRefinementRadiusPixels = 16
     @State private var isCanvasImageDropTarget = false
     @StateObject private var outsideCanvasBrushInputRelay = OutsideCanvasBrushInputRelay()
     private static let showsSelectionDebugOverlay = false
@@ -2856,42 +2854,6 @@ private struct PolygonSelectionToolOverlay: View {
             x: presentation.documentOrigin.x + (point.x * scaleX),
             y: presentation.documentOrigin.y + (point.y * scaleY)
         )
-    }
-}
-
-private struct LassoShape: Shape {
-    let selectionShape: SelectionShape
-    let displayWidth: Double
-    let displayHeight: Double
-
-    func path(in rect: CGRect) -> Path {
-        let points = selectionShape.pathPoints
-        guard points.count >= 2 else { return Path() }
-
-        let bounds = selectionShape.bounds
-        let canvasWidth = max(bounds.size.x, 0.0001)
-        let canvasHeight = max(bounds.size.y, 0.0001)
-
-        return Path { path in
-            let first = points[0]
-            path.move(
-                to: CGPoint(
-                    x: ((first.x - bounds.origin.x) / canvasWidth) * displayWidth,
-                    y: ((first.y - bounds.origin.y) / canvasHeight) * displayHeight
-                )
-            )
-
-            for point in points.dropFirst() {
-                path.addLine(
-                    to: CGPoint(
-                        x: ((point.x - bounds.origin.x) / canvasWidth) * displayWidth,
-                        y: ((point.y - bounds.origin.y) / canvasHeight) * displayHeight
-                    )
-                )
-            }
-
-            path.closeSubpath()
-        }
     }
 }
 

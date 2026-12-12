@@ -2826,7 +2826,6 @@ final class MetalCanvasCoordinator: NSObject, MTKViewDelegate, StrokeCaptureDele
     fileprivate var isPrepBuildingSession = false
     // freeTransform 전체 레이어 이동용 offset (makeSession 없이 GPU encodePreview에 직접 전달)
     fileprivate var freeTransformDragOffset = CanvasPoint(x: 0, y: 0)
-    fileprivate var freeTransformDragStart: CanvasPoint? = nil
     fileprivate var freeTransformDragBase = CanvasPoint(x: 0, y: 0)
     fileprivate var liveTransformPreview: FreeTransformPreview?
     fileprivate var liveTransformMode: FreeTransformInteractionMode?

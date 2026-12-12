@@ -29,7 +29,7 @@ final class EyedropperSampler {
     /// Immutable description of a bounded canvas readback. Texture references are
     /// resolved on the caller's actor; the expensive blit and CPU composition can
     /// then run off the main actor without reading mutable layer-store dictionaries.
-    struct VisibleRegionRequest: @unchecked Sendable {
+    private struct VisibleRegionRequest: @unchecked Sendable {
         fileprivate var originX: Int
         fileprivate var originY: Int
         fileprivate var width: Int
@@ -178,7 +178,7 @@ final class EyedropperSampler {
         )
     }
 
-    func makeVisibleRegionRequest(
+    private func makeVisibleRegionRequest(
         document: ArtDocument,
         originX: Int,
         originY: Int,
@@ -205,24 +205,6 @@ final class EyedropperSampler {
                 contentTextureForLayer: contentTextureForLayer,
                 displayTextureForLayer: displayTextureForLayer
             )
-        )
-    }
-
-    func snapshotVisibleRegion(_ request: VisibleRegionRequest) throws -> LayerTextureSnapshot {
-        let pixels = try compositedPixels(for: request)
-        let encoding: CanvasPixelEncoding = request.samplingLayers.contains { $0.texture.pixelFormat == .rgba16Float }
-            ? .premultipliedRGBA16FloatLinear : .premultipliedBGRA8SRGB
-        var bytes = Data(count: request.width * request.height * encoding.bytesPerPixel)
-        bytes.withUnsafeMutableBytes { output in
-            for (index, pixel) in pixels.enumerated() {
-                CanvasPixelCodec.write(pixel, into: output, offset: index * encoding.bytesPerPixel, encoding: encoding)
-            }
-        }
-        return LayerTextureSnapshot(
-            width: request.width,
-            height: request.height,
-            bytesPerRow: request.width * encoding.bytesPerPixel,
-            pixelData: bytes, encoding: encoding
         )
     }
 

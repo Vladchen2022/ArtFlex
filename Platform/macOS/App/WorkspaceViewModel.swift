@@ -6254,31 +6254,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         workspace.document.layers.first(where: { $0.id == layerID })?.locksTransparentPixels == true
     }
 
-    private func makeAlphaLockTextureCopyIfNeeded(
-        for layerID: LayerID,
-        sourceTexture: MTLTexture,
-        force: Bool = false
-    ) -> MTLTexture? {
-        guard force || layerTransparentPixelLockEnabled(layerID) else {
-            return nil
-        }
-
-        guard let alphaLockTexture = bootstrap.layerSurfaceStore.makeTexture(
-            width: sourceTexture.width,
-            height: sourceTexture.height,
-            pixelFormat: sourceTexture.pixelFormat,
-            usage: [.shaderRead],
-            storageMode: .private,
-            metal: bootstrap.metalContext
-        ) else {
-            return nil
-        }
-
-        guard bootstrap.layerSurfaceStore.copyTexture(from: sourceTexture, to: alphaLockTexture,
-            metal: bootstrap.metalContext) else { return nil }
-        return alphaLockTexture
-    }
-
     func setActiveLayerOpacity(_ opacity: Float) {
         setLayerOpacity(opacity, for: workspace.document.activeLayerID)
     }
@@ -6375,39 +6350,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
     func renameLayer(_ layerID: LayerID, to name: String) {
         guard commitLayerMetadataChange({ $0.renameLayer(layerID, to: name) }) else { return }
         showStatus(.init(kind: .success, message: "已重命名图层"))
-    }
-
-    func layerThumbnail(for layerID: LayerID, maxDimension: Int = 40) -> CGImage? {
-        if let cached = layerThumbnailCache[layerID] {
-            return cached
-        }
-
-        guard
-            let layer = workspace.document.layers.first(where: { $0.id == layerID }),
-            let surfaceID = bootstrap.layerSurfaceStore.surfaceID(for: layer.id),
-            let contentTexture = bootstrap.layerSurfaceStore.readTexture(for: surfaceID),
-            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
-        else {
-            return nil
-        }
-
-        do {
-            let texture = layer.mask?.isEnabled == true
-                ? try makeCompositeTexture(layers: [layer], document: workspace.document, waitUntilCompleted: true)
-                : contentTexture
-            let snapshot = try bootstrap.textureSerializer.snapshot(texture: texture)
-            let image = Self.snapshotImage(
-                from: snapshot,
-                maxDimension: maxDimension,
-                colorSpace: colorSpace
-            )
-            if let image {
-                layerThumbnailCache[layerID] = image
-            }
-            return image
-        } catch {
-            return nil
-        }
     }
 
     func canvasLayerPickCandidates(at point: CanvasPoint, requestID: UUID) async throws -> [CanvasLayerPickCandidate] {
@@ -8449,73 +8391,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         guard !debugRejectsPixelEditCompletion else { return false }
 #endif
         return true
-    }
-
-    private func applyTextureFillSmoothFinalMask(
-        replayTexture: MTLTexture,
-        baseTexture: MTLTexture,
-        liveTexture: MTLTexture,
-        state: TextureFillGestureState
-    ) -> Bool {
-        let canvasSize = CanvasSize(width: replayTexture.width, height: replayTexture.height)
-        guard let smoothShape = SelectionMaskRasterizer.textureFillSmoothFinalSelectionShape(
-            from: state.rawEdgePoints,
-            anchorPoint: state.anchorPoint,
-            canvasSize: canvasSize
-        ) else {
-            return false
-        }
-
-        let minX = max(Int(smoothShape.bounds.minX.rounded(.down)), 0)
-        let minY = max(Int(smoothShape.bounds.minY.rounded(.down)), 0)
-        let maxX = min(Int(smoothShape.bounds.maxX.rounded(.up)), replayTexture.width)
-        let maxY = min(Int(smoothShape.bounds.maxY.rounded(.up)), replayTexture.height)
-        guard minX < maxX, minY < maxY else {
-            return false
-        }
-
-        let boundedMask = SelectionMaskRasterizer.selectionMaskRegion(
-            for: smoothShape,
-            canvasSize: canvasSize,
-            originX: minX,
-            originY: minY,
-            width: maxX - minX,
-            height: maxY - minY
-        )
-        guard boundedMask.width > 0, boundedMask.height > 0, !boundedMask.alphaBytes.isEmpty else {
-            return false
-        }
-
-        do {
-            let replaySnapshot = try bootstrap.textureSerializer.snapshot(
-                texture: replayTexture,
-                originX: minX,
-                originY: minY,
-                width: maxX - minX,
-                height: maxY - minY
-            )
-            let baseSnapshot = try bootstrap.textureSerializer.snapshot(
-                texture: baseTexture,
-                originX: minX,
-                originY: minY,
-                width: maxX - minX,
-                height: maxY - minY
-            )
-            let finalSnapshot = try SelectionSnapshotCompositor.composite(
-                base: baseSnapshot,
-                overlay: replaySnapshot,
-                using: boundedMask
-            )
-            try bootstrap.textureSerializer.restore(
-                snapshot: finalSnapshot,
-                into: liveTexture,
-                destinationX: minX,
-                destinationY: minY
-            )
-            return true
-        } catch {
-            return false
-        }
     }
 
     private func textureFillLiveSelectionShape(
@@ -13956,32 +13831,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         surfaces.markContentUnknown(for: background.id)
     }
 
-    private static func solidColorSnapshot(
-        width: Int,
-        height: Int,
-        blue: UInt8,
-        green: UInt8,
-        red: UInt8,
-        alpha: UInt8
-    ) -> LayerTextureSnapshot {
-        let bytesPerRow = width * 4
-        var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
-
-        for offset in stride(from: 0, to: pixels.count, by: 4) {
-            pixels[offset] = blue
-            pixels[offset + 1] = green
-            pixels[offset + 2] = red
-            pixels[offset + 3] = alpha
-        }
-
-        return LayerTextureSnapshot(
-            width: width,
-            height: height,
-            bytesPerRow: bytesPerRow,
-            pixelData: Data(pixels)
-        )
-    }
-
     private static func makeSceneSnapshot(
         workspace: WorkspaceState,
         bootstrap: AppBootstrap,
@@ -15490,123 +15339,6 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         case .fill(let fillPixel):
             return (.fill, fillPixel)
         }
-    }
-
-    @discardableResult
-    private func applyTextureFillSolid(
-        to selectionShape: SelectionShape,
-        historyOperationKind: String,
-        successMessage: String
-    ) -> Bool {
-        guard finishBrushWorkBeforePixelEdit(reason: historyOperationKind) else { return false }
-        guard let layerID = bootstrap.interactionController.activeEditableLayerID() else {
-            showStatus(.init(kind: .info, message: "当前图层已锁定"))
-            return false
-        }
-
-        guard
-            let surfaceID = bootstrap.layerSurfaceStore.surfaceID(for: layerID),
-            let texture = bootstrap.layerSurfaceStore.readTexture(for: surfaceID)
-        else {
-            showStatus(.init(kind: .error, message: "无法访问当前图层"))
-            return false
-        }
-
-        let clampedSelection = selectionShape.clamped(
-            to: CanvasSize(width: texture.width, height: texture.height)
-        )
-        guard !clampedSelection.isEmpty else {
-            showStatus(.init(kind: .info, message: "选区为空"))
-            return false
-        }
-
-        let minX = max(Int(clampedSelection.bounds.minX.rounded(.down)), 0)
-        let minY = max(Int(clampedSelection.bounds.minY.rounded(.down)), 0)
-        let maxX = min(Int(clampedSelection.bounds.maxX.rounded(.up)), texture.width)
-        let maxY = min(Int(clampedSelection.bounds.maxY.rounded(.up)), texture.height)
-        guard minX < maxX, minY < maxY else {
-            showStatus(.init(kind: .info, message: "选区为空"))
-            return false
-        }
-
-        let selectionMaskRegion = SelectionMaskRasterizer.selectionMaskRegion(
-            for: clampedSelection,
-            canvasSize: CanvasSize(width: texture.width, height: texture.height),
-            originX: minX,
-            originY: minY,
-            width: maxX - minX,
-            height: maxY - minY
-        )
-        let fillCenter = clampedSelection.pathPoints.first ?? CanvasPoint(
-            x: clampedSelection.bounds.origin.x + (clampedSelection.bounds.size.x * 0.5),
-            y: clampedSelection.bounds.origin.y + (clampedSelection.bounds.size.y * 0.5)
-        )
-
-        let region = PixelRegion(originX: minX, originY: minY, width: maxX - minX, height: maxY - minY)
-#if DEBUG
-        guard !debugPreventsPixelEditPreparation else { return false }
-#endif
-        let stagedEdit: StageOneLayerSurfaceStore.StagedPixelEdit
-        do {
-            stagedEdit = try bootstrap.layerSurfaceStore.preparePixelEdit(for: surfaceID, region: region)
-        } catch {
-            showStatus(.init(kind: .error, message: error.localizedDescription))
-            return false
-        }
-        let alphaLockTexture = layerTransparentPixelLockEnabled(layerID) ? texture : nil
-
-        guard let commandBuffer = bootstrap.metalContext.commandQueue.makeCommandBuffer() else {
-            showStatus(.init(kind: .error, message: "无法创建纹理填充命令缓冲"))
-            return false
-        }
-
-        let renderPassDescriptor = MTLRenderPassDescriptor()
-        renderPassDescriptor.colorAttachments[0].texture = stagedEdit.texture
-        renderPassDescriptor.colorAttachments[0].loadAction = .load
-        renderPassDescriptor.colorAttachments[0].storeAction = .store
-
-        guard bootstrap.selectionFillRenderer.encode(
-            into: renderPassDescriptor,
-            commandBuffer: commandBuffer,
-            canvasSize: CanvasSize(width: texture.width, height: texture.height),
-            selectionMaskOriginX: selectionMaskRegion.originX,
-            selectionMaskOriginY: selectionMaskRegion.originY,
-            selectionMaskWidth: selectionMaskRegion.width,
-            selectionMaskHeight: selectionMaskRegion.height,
-            selectionMaskAlphaBytes: selectionMaskRegion.alphaBytes,
-            fillCenter: fillCenter,
-            color: resolvedFillToolColor(from: workspace.toolSession.selectedColor),
-            paintJitterAmount: 0,
-            paintContrastAmount: 0,
-            distortionAmount: 0,
-            alphaLockTexture: alphaLockTexture
-        ) else {
-            showStatus(.init(kind: .error, message: "无法生成填充，画布未改变"))
-            return false
-        }
-
-        commandBuffer.commit()
-        commandBuffer.waitUntilCompleted()
-        guard commandBuffer.status == .completed else { return false }
-#if DEBUG
-        guard !debugRejectsPixelEditCompletion else { return false }
-#endif
-        guard bootstrap.layerSurfaceStore.canPublish(stagedEdit),
-              checkpointHistoryIfPossible(operationKind: historyOperationKind,
-                  candidateChangedLayerIDs: [layerID], additionalOperationKinds: ["textureFillSolidRenderer"],
-                  captureMode: .inPlaceChangedLayers([layerID]), pixelRegion: region),
-              bootstrap.layerSurfaceStore.publish(stagedEdit) else { return false }
-        bootstrap.layerSurfaceStore.compactTexture(for: surfaceID)
-
-
-        layerThumbnailCache.removeValue(forKey: layerID)
-        bootstrap.strokeEngine.resetBrushPipelineState()
-        clearRecentBrushAdjustmentState()
-        noteCanvasContentChanged(changedLayerIDs: [layerID])
-        refresh(invalidatedLayerIDs: [layerID])
-        recordDrawingActivityIfNeeded()
-        showStatus(.init(kind: .success, message: successMessage))
-        return true
     }
 
     @discardableResult

@@ -202,67 +202,6 @@ struct OptimizedCompactSlider: View {
     }
 }
 
-/// 🚀 优化的标签型滑块（用于弹出窗口）
-struct OptimizedLabeledSlider: View {
-    let title: String
-    let valueText: String
-    @Binding var value: Double
-    let range: ClosedRange<Double>
-    let onCommit: (Double) -> Void
-    
-    @State private var localValue: Double
-    @State private var isEditing = false
-    
-    init(
-        title: String,
-        valueText: String,
-        value: Binding<Double>,
-        range: ClosedRange<Double>,
-        onCommit: @escaping (Double) -> Void = { _ in }
-    ) {
-        self.title = title
-        self.valueText = valueText
-        self._value = value
-        self.range = range
-        self.onCommit = onCommit
-        self._localValue = State(initialValue: value.wrappedValue)
-    }
-    
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(title)
-                    .foregroundStyle(Color.white.opacity(0.84))
-                Spacer()
-                Text(valueText)
-                    .foregroundStyle(Color.white.opacity(0.96))
-            }
-            .font(.system(size: 11, weight: .semibold))
-            
-            Slider(
-                value: $localValue,
-                in: range,
-                onEditingChanged: handleEditingChanged
-            )
-        }
-        .onChange(of: value) { _, newValue in
-            if !isEditing {
-                localValue = newValue
-            }
-        }
-    }
-    
-    private func handleEditingChanged(_ editing: Bool) {
-        isEditing = editing
-
-        if editing {
-            localValue = value
-        } else {
-            onCommit(localValue)
-        }
-    }
-}
-
 // MARK: - 图层透明度专用优化滑块
 
 /// 图层透明度滑块：需要实时预览

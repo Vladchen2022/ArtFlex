@@ -25,7 +25,6 @@ final class AppSharedMetalServices {
     let layerContentBoundsDetector: LayerContentBoundsDetector
     let textureSerializer: LayerTextureSerializer
     let pngExporter: PNGExporter
-    let smudgeEngine: SmudgeEngine
     let eyedropperSampler: EyedropperSampler
     let bucketFillEngine: BucketFillEngine
     let magicWandSelectionEngine: MagicWandSelectionEngine
@@ -50,7 +49,6 @@ final class AppSharedMetalServices {
         let textureSerializer = LayerTextureSerializer(metalContext: metalContext, auditStore: textureAuditStore)
         self.textureSerializer = textureSerializer
         self.pngExporter = PNGExporter(serializer: textureSerializer)
-        self.smudgeEngine = SmudgeEngine(serializer: textureSerializer)
         self.eyedropperSampler = EyedropperSampler(serializer: textureSerializer)
         self.bucketFillEngine = BucketFillEngine(serializer: textureSerializer)
         self.magicWandSelectionEngine = MagicWandSelectionEngine(serializer: textureSerializer)
@@ -110,7 +108,6 @@ struct AppBootstrap {
     let curveAdjustmentRenderer: CurveAdjustmentRenderer
     let visibleDeltaRenderer: VisibleDeltaRenderer
     let layerContentBoundsDetector: LayerContentBoundsDetector
-    let smudgeEngine: SmudgeEngine
     let eyedropperSampler: EyedropperSampler
     let bucketFillEngine: BucketFillEngine
     let magicWandSelectionEngine: MagicWandSelectionEngine
@@ -196,7 +193,6 @@ struct AppBootstrap {
         let pngExporter = resolvedSharedMetalServices.pngExporter
         self.pngExporter = pngExporter
         self.rasterExporter = RasterExporter()
-        self.smudgeEngine = resolvedSharedMetalServices.smudgeEngine
         self.eyedropperSampler = resolvedSharedMetalServices.eyedropperSampler
         self.bucketFillEngine = resolvedSharedMetalServices.bucketFillEngine
         self.magicWandSelectionEngine = resolvedSharedMetalServices.magicWandSelectionEngine
