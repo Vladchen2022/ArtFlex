@@ -13031,6 +13031,10 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
            !commitPendingStraightLine() {
             return nil
         }
+        guard !bootstrap.strokeEngine.hasOpenStroke else {
+            showStatus(.init(kind: .info, message: "请先抬笔，再保存工程"))
+            return nil
+        }
         _ = flushBrushEditingBoundary(reason: "saveProject")
         guard
             straightLineState.phase != .pending,
@@ -13541,6 +13545,9 @@ final class WorkspaceViewModel: ObservableObject, BrushParameterEditing {
         if branches.importDraft != nil || layerExchange.isBusy { activity.insert(.gesture) }
         if historyPreviewOrigin != nil { activity.insert(.historyPreview) }
         if isSavingSnapshot || isPreparingSnapshotCompare || isRasterExporting { activity.insert(.snapshotOrExport) }
+        // A rendered frame can leave an empty packet queue while the pen is still down.
+        // Automatic and manual saves may drain completed work only after the gesture ends.
+        if bootstrap.strokeEngine.hasOpenStroke { activity.insert(.gesture) }
         if bootstrap.strokeEngine.hasPendingBrushWork { activity.insert(.brushInput) }
         return activity
     }

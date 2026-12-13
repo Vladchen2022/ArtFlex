@@ -3,6 +3,26 @@ import SwiftUI
 import os
 @preconcurrency import Metal
 
+/// AppKit raises an Objective-C exception for unsupported pressure/subtype reads.
+/// A native tablet or pressure event has pressure, but no mouse subtype.
+struct CanvasPressureReading {
+    let raw: Float
+    let mouseSubtype: NSEvent.EventSubtype?
+    var isTabletLike: Bool { mouseSubtype == nil || mouseSubtype == .tabletPoint }
+
+    init?(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown, .leftMouseDragged, .leftMouseUp:
+            mouseSubtype = event.subtype
+        case .tabletPoint, .pressure:
+            mouseSubtype = nil
+        default:
+            return nil
+        }
+        raw = event.pressure
+    }
+}
+
 func resolveBrushInputPressure(
     rawPressure: Float,
     isTabletLikeEvent: Bool,
@@ -892,7 +912,7 @@ final class StrokeCaptureMTKView: MTKView {
     private struct BrushInputDebugRecord {
         var index: Int
         var eventType: NSEvent.EventType
-        var eventSubtype: NSEvent.EventSubtype
+        var eventSubtype: NSEvent.EventSubtype?
         var timestamp: TimeInterval
         var location: CanvasPoint
         var rawPressure: Float
@@ -1001,6 +1021,8 @@ final class StrokeCaptureMTKView: MTKView {
     private var hoverLocation: CGPoint?
     private var activeModifierFlags: NSEvent.ModifierFlags = []
     private var pendingBrushInputQueue = PendingBrushInputQueue()
+    // Queue contents can be empty between frames while the pointer is still down.
+    private var hasCapturedStroke = false
     private var continuousStrokeRenderGraceWorkItem: DispatchWorkItem?
     private var brushOutlineRevealWorkItem: DispatchWorkItem?
     private var brushSizePreviewSettleWorkItem: DispatchWorkItem?
@@ -1032,7 +1054,7 @@ final class StrokeCaptureMTKView: MTKView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         guard !isPanModeActive else { return nil }
-        let point = sample(from: event).location
+        let point = canvasPoint(from: event)
         let menu = NSMenu(title: "画布")
         if !blocksEditingInput, makeLayerPicker != nil {
             layerPickMenuPoint = (convert(event.locationInWindow, from: nil), point)
@@ -1127,10 +1149,10 @@ final class StrokeCaptureMTKView: MTKView {
         NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         if window == nil {
             layerPickerPopover?.close(); layerPickerPopover = nil
-            finishMomentaryInteraction()
+            finishCanvasInputOnFocusLoss()
         }
         if let window {
-            NotificationCenter.default.addObserver(self, selector: #selector(momentaryToolWindowResigned(_:)),
+            NotificationCenter.default.addObserver(self, selector: #selector(canvasWindowResigned(_:)),
                 name: NSWindow.didResignKeyNotification, object: window)
         }
         if cursorIndicatorContrastLayer.superlayer == nil {
@@ -1235,7 +1257,7 @@ final class StrokeCaptureMTKView: MTKView {
         strokeDelegate?.strokeCaptureView(
             self,
             didMagnifyBy: multiplier,
-            anchoredAt: sample(from: event).location
+            anchoredAt: canvasPoint(from: event)
         )
     }
 
@@ -1279,13 +1301,15 @@ final class StrokeCaptureMTKView: MTKView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        // A popover or another application may have consumed mouseUp.
+        if hasCapturedStroke { finishCapturedStroke(); pointerGestureChangedHandler?(false) }
         isLayerPickGesture = false // A transient popover may consume the preceding mouse-up.
         guard !blocksEditingInput else { return }
         if event.modifierFlags.intersection([.command, .control, .option, .shift]) == [.command, .option],
            let makeLayerPicker {
             isLayerPickGesture = true
             layerPickerPopover?.close()
-            let popover = CanvasLayerPickerPopover(model: makeLayerPicker(sample(from: event).location))
+            let popover = CanvasLayerPickerPopover(model: makeLayerPicker(canvasPoint(from: event)))
             layerPickerPopover = popover
             popover.show(at: convert(event.locationInWindow, from: nil), in: self)
             return
@@ -1320,7 +1344,7 @@ final class StrokeCaptureMTKView: MTKView {
         if patternPlacementPhase != .idle {
             strokeDelegate?.strokeCaptureView(
                 self,
-                didBeginPatternPlacementAt: sample(from: event).location,
+                didBeginPatternPlacementAt: canvasPoint(from: event),
                 placeIntoNewLayer: activeModifierFlags.contains(.shift)
             )
             setNeedsDisplay(bounds)
@@ -1340,13 +1364,13 @@ final class StrokeCaptureMTKView: MTKView {
         }
 
         if activeTool == .bucket {
-            strokeDelegate?.strokeCaptureView(self, didRequestBucketFillAt: sample(from: event).location)
+            strokeDelegate?.strokeCaptureView(self, didRequestBucketFillAt: canvasPoint(from: event))
             setNeedsDisplay(bounds)
             return
         }
 
         if activeTool == .polygonSelection {
-            let point = sample(from: event).location
+            let point = canvasPoint(from: event)
             let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             let action = strokeDelegate?.strokeCaptureView(
                 self,
@@ -1373,7 +1397,7 @@ final class StrokeCaptureMTKView: MTKView {
             isGradientDragActive = true
             strokeDelegate?.strokeCaptureView(
                 self,
-                didBeginGradientDragAt: sample(from: event).location,
+                didBeginGradientDragAt: canvasPoint(from: event),
                 modifiers: event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             )
             beginContinuousTransformRendering()
@@ -1384,14 +1408,14 @@ final class StrokeCaptureMTKView: MTKView {
         if activeTool == .straightLine {
             strokeDelegate?.strokeCaptureView(
                 self,
-                didBeginStraightLineDragAt: sample(from: event).location
+                didBeginStraightLineDragAt: canvasPoint(from: event)
             )
             setNeedsDisplay(bounds)
             return
         }
 
         if activeTool == .freeTransform {
-            let point = sample(from: event).location
+            let point = canvasPoint(from: event)
             let mode = transformPreviewDelegate?.freeTransformInteractionMode(for: point, in: self) ?? .move
             let sessionStarted = transformPreviewDelegate?.strokeCaptureView(self, shouldBeginTransformAt: point) ?? false
             transformStrokeLogger.debug(
@@ -1417,7 +1441,7 @@ final class StrokeCaptureMTKView: MTKView {
         if activeTool == .smartSelection {
             strokeDelegate?.strokeCaptureView(
                 self,
-                didClickCanvasAt: sample(from: event).location,
+                didClickCanvasAt: canvasPoint(from: event),
                 modifiers: event.modifierFlags.intersection(.deviceIndependentFlagsMask),
                 clickCount: event.clickCount
             )
@@ -1426,7 +1450,7 @@ final class StrokeCaptureMTKView: MTKView {
         }
 
         if activeTool == .rectangleSelection || activeTool == .ellipseSelection || activeTool == .lassoSelection || activeTool == .lassoFill || activeTool == .textureFill {
-            let point = sample(from: event).location
+            let point = canvasPoint(from: event)
             let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             // 同步询问 ViewModel 应该进入哪种模式
             // ViewModel 在 handleSelectionMouseDown 内部已经调用了 beginSelection，这里只需记录模式
@@ -1471,7 +1495,7 @@ final class StrokeCaptureMTKView: MTKView {
         updateCursorAppearance()
 
         if patternPlacementPhase != .idle {
-            strokeDelegate?.strokeCaptureView(self, didChangePatternPlacementAt: sample(from: event).location)
+            strokeDelegate?.strokeCaptureView(self, didChangePatternPlacementAt: canvasPoint(from: event))
             setNeedsDisplay(bounds)
             return
         }
@@ -1487,7 +1511,7 @@ final class StrokeCaptureMTKView: MTKView {
         if activeTool == .polygonSelection {
             switch selectionInteractionMode {
             case .beginMoving:
-                let point = sample(from: event).location
+                let point = canvasPoint(from: event)
                 if let last = selectionMoveLastPoint {
                     strokeDelegate?.strokeCaptureView(
                         self,
@@ -1499,7 +1523,7 @@ final class StrokeCaptureMTKView: MTKView {
                 setNeedsDisplay(bounds)
                 return
             case .beginDrawing, .idle:
-                strokeDelegate?.strokeCaptureView(self, didHoverCanvasAt: sample(from: event).location)
+                strokeDelegate?.strokeCaptureView(self, didHoverCanvasAt: canvasPoint(from: event))
                 setNeedsDisplay(bounds)
                 return
             }
@@ -1529,7 +1553,7 @@ final class StrokeCaptureMTKView: MTKView {
         if activeTool == .linearGradient || activeTool == .sectorGradient {
             strokeDelegate?.strokeCaptureView(
                 self,
-                didChangeGradientDragAt: sample(from: event).location,
+                didChangeGradientDragAt: canvasPoint(from: event),
                 modifiers: event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             )
             setNeedsDisplay(bounds)
@@ -1539,7 +1563,7 @@ final class StrokeCaptureMTKView: MTKView {
         if activeTool == .straightLine {
             strokeDelegate?.strokeCaptureView(
                 self,
-                didChangeStraightLineDragAlong: [sample(from: event).location]
+                didChangeStraightLineDragAlong: [canvasPoint(from: event)]
             )
             setNeedsDisplay(bounds)
             return
@@ -1552,7 +1576,7 @@ final class StrokeCaptureMTKView: MTKView {
         if activeTool == .rectangleSelection || activeTool == .ellipseSelection || activeTool == .lassoSelection || activeTool == .lassoFill || activeTool == .textureFill {
             switch selectionInteractionMode {
             case .beginMoving:
-                let point = sample(from: event).location
+                let point = canvasPoint(from: event)
                 if let last = selectionMoveLastPoint {
                     strokeDelegate?.strokeCaptureView(
                         self,
@@ -1564,27 +1588,27 @@ final class StrokeCaptureMTKView: MTKView {
                 setNeedsDisplay(bounds)
                 return
             case .beginDrawing:
-                let samples = selectionSamples(from: event)
+                let points = selectionPoints(from: event)
                 let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                 if RuntimeDiagnostics.selectionTraceLoggingEnabled,
                    activeTool == .lassoSelection || activeTool == .lassoFill || activeTool == .textureFill {
-                    let message = "[sampleBatch] draggedEvents=\(samples.count) finalCanvas=(\(samples.last?.location.x ?? 0),\(samples.last?.location.y ?? 0))"
+                    let message = "[sampleBatch] draggedEvents=\(points.count) finalCanvas=(\(points.last?.x ?? 0),\(points.last?.y ?? 0))"
                     selectionTraceLogger.debug("\(message, privacy: .public)")
                     emitSelectionTraceHost(message)
                 }
-                if samples.count > 1 {
+                if points.count > 1 {
                     strokeDelegate?.strokeCaptureView(
                         self,
-                        didChangeSelectionAlong: samples.map(\.location),
+                        didChangeSelectionAlong: points,
                         modifiers: modifiers
                     )
                     setNeedsDisplay(bounds)
                     return
                 }
-                for sample in samples {
+                for point in points {
                     strokeDelegate?.strokeCaptureView(
                         self,
-                        didChangeSelectionAt: sample.location,
+                        didChangeSelectionAt: point,
                         modifiers: modifiers
                     )
                 }
@@ -1597,7 +1621,7 @@ final class StrokeCaptureMTKView: MTKView {
         }
 
         if activeTool == .freeTransform {
-            let point = sample(from: event).location
+            let point = canvasPoint(from: event)
             if let pendingStart = pendingTransformBeginPoint {
                 pendingTransformLatestPoint = point
                 let sessionStarted = transformPreviewDelegate?.strokeCaptureView(
@@ -1661,6 +1685,7 @@ final class StrokeCaptureMTKView: MTKView {
         if diagnosticsEnabled {
             brushStrokeLogger.debug("[brush-feel] eventTimestampToCursorUpdateMs=\((ProcessInfo.processInfo.systemUptime - event.timestamp) * 1_000, privacy: .public)")
         }
+        guard hasCapturedStroke else { return }
         let current = smoothed(sample(from: event))
         emitCoalescedStrokeSamples([current])
         lastSample = current
@@ -1678,6 +1703,17 @@ final class StrokeCaptureMTKView: MTKView {
     override func mouseUp(with event: NSEvent) {
         if isLayerPickGesture { isLayerPickGesture = false; return }
         defer { pointerGestureChangedHandler?(false) }
+        if hasCapturedStroke {
+            if !blocksEditingInput && !isPanModeActive {
+                activeModifierFlags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                hoverLocation = convert(event.locationInWindow, from: nil)
+                updateCursorIndicator()
+                updateCursorAppearance()
+                emitCoalescedStrokeSamples([smoothed(sample(from: event))])
+            }
+            finishCapturedStroke()
+            return
+        }
         guard !blocksEditingInput else { return }
         activeModifierFlags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         hoverLocation = convert(event.locationInWindow, from: nil)
@@ -1696,7 +1732,7 @@ final class StrokeCaptureMTKView: MTKView {
         }
 
         if patternPlacementPhase != .idle {
-            strokeDelegate?.strokeCaptureView(self, didEndPatternPlacementAt: sample(from: event).location)
+            strokeDelegate?.strokeCaptureView(self, didEndPatternPlacementAt: canvasPoint(from: event))
             lastSample = nil
             lastPressure = nil
             setNeedsDisplay(bounds)
@@ -1713,7 +1749,7 @@ final class StrokeCaptureMTKView: MTKView {
                 selectionInteractionMode = .idle
                 strokeDelegate?.strokeCaptureView(
                     self,
-                    didClickCanvasAt: sample(from: event).location,
+                    didClickCanvasAt: canvasPoint(from: event),
                     modifiers: event.modifierFlags.intersection(.deviceIndependentFlagsMask),
                     clickCount: event.clickCount
                 )
@@ -1739,7 +1775,7 @@ final class StrokeCaptureMTKView: MTKView {
             isGradientDragActive = false
             strokeDelegate?.strokeCaptureView(
                 self,
-                didEndGradientDragAt: sample(from: event).location,
+                didEndGradientDragAt: canvasPoint(from: event),
                 modifiers: event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             )
             endContinuousTransformRendering()
@@ -1752,7 +1788,7 @@ final class StrokeCaptureMTKView: MTKView {
         if activeTool == .straightLine {
             strokeDelegate?.strokeCaptureView(
                 self,
-                didEndStraightLineDragAt: sample(from: event).location
+                didEndStraightLineDragAt: canvasPoint(from: event)
             )
             if !bounds.contains(convert(event.locationInWindow, from: nil)) {
                 strokeDelegate?.strokeCaptureViewDidExitCanvas(self)
@@ -1779,7 +1815,7 @@ final class StrokeCaptureMTKView: MTKView {
                 selectionInteractionMode = .idle
                 strokeDelegate?.strokeCaptureView(
                     self,
-                    didEndSelectionAt: sample(from: event).location,
+                    didEndSelectionAt: canvasPoint(from: event),
                     modifiers: event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                 )
             case .idle:
@@ -1792,7 +1828,7 @@ final class StrokeCaptureMTKView: MTKView {
         }
 
         if activeTool == .freeTransform {
-            let point = sample(from: event).location
+            let point = canvasPoint(from: event)
             if pendingTransformBeginPoint != nil {
                 pendingTransformBeginPoint = nil
                 pendingTransformLatestPoint = nil
@@ -1828,23 +1864,7 @@ final class StrokeCaptureMTKView: MTKView {
             return
         }
 
-        if activeTool == .canvasCrop {
-            return
-        }
-
-        let current = smoothed(sample(from: event))
-        emitCoalescedStrokeSamples([current])
-        enqueuePendingBrushEnd()
-        let _ = flushPendingBrushInputQueue()
-        endContinuousStrokeRendering()
-        endBrushStrokeDiagnostics()
-        scheduleBrushOutlineRevealAfterIdle()
-        strokePacketIndex = 0
-        strokeInputSampleCount = 0
-        lastSample = nil
-        smoothedPosition = nil
-        lastPressure = nil
-        setNeedsDisplay(bounds)
+        // A delayed mouseUp after focus loss has no matching stroke.
     }
 
     override func keyDown(with event: NSEvent) {
@@ -1936,17 +1956,12 @@ final class StrokeCaptureMTKView: MTKView {
         super.keyDown(with: event)
     }
 
-    @objc private func momentaryToolWindowResigned(_ notification: Notification) { finishMomentaryInteraction() }
+    @objc private func canvasWindowResigned(_ notification: Notification) { finishCanvasInputOnFocusLoss() }
 
-    private func finishMomentaryInteraction() {
-        guard hasMomentaryTool?() == true else { pointerGestureChangedHandler?(false); return }
-        if isBrushStrokeActive {
-            enqueuePendingBrushEnd()
-            _ = flushPendingBrushInputQueue()
-            endContinuousStrokeRendering()
-            endBrushStrokeDiagnostics()
-        }
-        lastSample = nil; lastPressure = nil; smoothedPosition = nil
+    private func finishCanvasInputOnFocusLoss() {
+        let momentary = hasMomentaryTool?() == true
+        finishCapturedStroke()
+        guard momentary else { pointerGestureChangedHandler?(false); return }
         canvasRotationBaseDegrees = nil; canvasRotationPreviousAngleDegrees = nil
         canvasRotationStartDistanceFromCenter = nil; canvasRotationAccumulatedDeltaDegrees = 0
         pointerGestureChangedHandler?(false)
@@ -1958,7 +1973,7 @@ final class StrokeCaptureMTKView: MTKView {
         hoverLocation = convert(event.locationInWindow, from: nil)
         updateCursorIndicator()
         updateCursorAppearance()
-        let point = sample(from: event).location
+        let point = canvasPoint(from: event)
         strokeDelegate?.strokeCaptureView(self, didHoverCanvasAt: point)
         if activeTool == .straightLine || activeTool == .polygonSelection {
             setNeedsDisplay(bounds)
@@ -1973,7 +1988,7 @@ final class StrokeCaptureMTKView: MTKView {
         if handleAuxiliaryBrushInputEvent(event, source: "tabletPoint") {
             return
         }
-        strokeDelegate?.strokeCaptureView(self, didHoverCanvasAt: sample(from: event).location)
+        strokeDelegate?.strokeCaptureView(self, didHoverCanvasAt: canvasPoint(from: event))
         super.tabletPoint(with: event)
     }
 
@@ -1985,7 +2000,7 @@ final class StrokeCaptureMTKView: MTKView {
         if handleAuxiliaryBrushInputEvent(event, source: "pressureChange") {
             return
         }
-        strokeDelegate?.strokeCaptureView(self, didHoverCanvasAt: sample(from: event).location)
+        strokeDelegate?.strokeCaptureView(self, didHoverCanvasAt: canvasPoint(from: event))
         super.pressureChange(with: event)
     }
 
@@ -1998,7 +2013,7 @@ final class StrokeCaptureMTKView: MTKView {
         }
         updateCursorIndicator()
         updateCursorAppearance()
-        strokeDelegate?.strokeCaptureView(self, didHoverCanvasAt: sample(from: event).location)
+        strokeDelegate?.strokeCaptureView(self, didHoverCanvasAt: canvasPoint(from: event))
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -2056,7 +2071,7 @@ final class StrokeCaptureMTKView: MTKView {
         super.flagsChanged(with: event)
     }
 
-    private func sample(from event: NSEvent) -> CanvasStrokeSample {
+    private func canvasPoint(from event: NSEvent) -> CanvasPoint {
         let location = convert(event.locationInWindow, from: nil)
         let sampleMapping = mapViewLocationToCanvasSample(
             viewLocation: location,
@@ -2064,11 +2079,30 @@ final class StrokeCaptureMTKView: MTKView {
             canvasSize: canvasSize,
             clampsToDocumentBounds: !isBrushLikeToolActive()
         )
-        let rawPressure = Float(event.pressure)
+        if RuntimeDiagnostics.selectionTraceLoggingEnabled,
+           activeTool == .lassoSelection || activeTool == .lassoFill || activeTool == .textureFill {
+            let message =
+                """
+                [sample] event=\(event.type.rawValue) \
+                rawView=(\(location.x),\(location.y)) \
+                normalized=(\(sampleMapping.normalizedX),\(sampleMapping.normalizedY)) \
+                canvas=(\(sampleMapping.canvasPoint.x),\(sampleMapping.canvasPoint.y))
+                """
+            selectionTraceLogger.debug("\(message, privacy: .public)")
+            emitSelectionTraceHost(message)
+        }
+        return sampleMapping.canvasPoint
+    }
+
+    private func sample(from event: NSEvent) -> CanvasStrokeSample {
+        let point = canvasPoint(from: event)
+        guard let reading = CanvasPressureReading(event) else {
+            return CanvasStrokeSample(location: point, pressure: lastPressure ?? 1)
+        }
         let effectivePressure = resolveBrushInputPressure(
-            rawPressure: rawPressure,
-            isTabletLikeEvent: isTabletLikeEvent(event),
-            eventSubtypeIsTabletPoint: event.subtype == .tabletPoint,
+            rawPressure: reading.raw,
+            isTabletLikeEvent: reading.isTabletLike,
+            eventSubtypeIsTabletPoint: reading.mouseSubtype == .tabletPoint,
             sawTabletAuxiliaryEvent: sawTabletAuxiliaryEvent,
             lastPressure: lastPressure,
             strokeInputSampleCount: strokeInputSampleCount,
@@ -2078,29 +2112,15 @@ final class StrokeCaptureMTKView: MTKView {
         lastPressure = effectivePressure
 
         let sample = CanvasStrokeSample(
-            location: sampleMapping.canvasPoint,
+            location: point,
             pressure: effectivePressure
         )
         recordBrushInputDebugSample(
             event: event,
-            rawPressure: rawPressure,
+            reading: reading,
             filteredPressure: effectivePressure,
             sample: sample
         )
-
-        if RuntimeDiagnostics.selectionTraceLoggingEnabled,
-           activeTool == .lassoSelection || activeTool == .lassoFill || activeTool == .textureFill {
-            let message =
-                """
-                [sample] event=\(event.type.rawValue) \
-                rawView=(\(location.x),\(location.y)) \
-                normalized=(\(sampleMapping.normalizedX),\(sampleMapping.normalizedY)) \
-                canvas=(\(sample.location.x),\(sample.location.y))
-                """
-            selectionTraceLogger.debug("\(message, privacy: .public)")
-            emitSelectionTraceHost(message)
-        }
-
         return sample
     }
 
@@ -2119,10 +2139,6 @@ final class StrokeCaptureMTKView: MTKView {
     private func isBrushLikeToolActive() -> Bool {
         activeTool == .brush || activeTool == .eraser || activeTool == .smudge
             || activeTool == .brightnessAdjust || activeTool == .colorVitalization
-    }
-
-    private func isTabletLikeEvent(_ event: NSEvent) -> Bool {
-        event.type == .tabletPoint || event.type == .pressure || event.subtype == .tabletPoint
     }
 
     private func beginBrushStrokeDiagnostics() {
@@ -2182,7 +2198,7 @@ final class StrokeCaptureMTKView: MTKView {
 
     private func recordBrushInputDebugSample(
         event: NSEvent,
-        rawPressure: Float,
+        reading: CanvasPressureReading,
         filteredPressure: Float,
         sample: CanvasStrokeSample
     ) {
@@ -2199,10 +2215,10 @@ final class StrokeCaptureMTKView: MTKView {
         let record = BrushInputDebugRecord(
             index: strokeInputSampleCount,
             eventType: event.type,
-            eventSubtype: event.subtype,
+            eventSubtype: reading.mouseSubtype,
             timestamp: event.timestamp,
             location: sample.location,
-            rawPressure: rawPressure,
+            rawPressure: reading.raw,
             filteredPressure: filteredPressure,
             dx: dx,
             dy: dy,
@@ -2219,13 +2235,14 @@ final class StrokeCaptureMTKView: MTKView {
     }
 
     private func handleAuxiliaryBrushInputEvent(_ event: NSEvent, source: StaticString) -> Bool {
-        guard isBrushStrokeActive, isBrushLikeToolActive(), !isPanModeActive else {
+        guard isBrushStrokeActive, isBrushLikeToolActive(), !isPanModeActive,
+              let reading = CanvasPressureReading(event) else {
             return false
         }
 
         sawTabletAuxiliaryEvent = true
         lastPressure = resolveAuxiliaryBrushPressureUpdate(
-            rawPressure: Float(event.pressure),
+            rawPressure: reading.raw,
             lastPressure: lastPressure,
             strokeInputSampleCount: strokeInputSampleCount,
             minimumTabletPressure: minimumTabletPressure,
@@ -2233,7 +2250,7 @@ final class StrokeCaptureMTKView: MTKView {
         )
         if RuntimeDiagnostics.brushHotPathLoggingEnabled {
             brushStrokeLogger.debug(
-                "[auxEvent] source=\(source, privacy: .public) type=\(String(describing: event.type), privacy: .public) subtype=\(String(describing: event.subtype), privacy: .public) timestamp=\(event.timestamp, privacy: .public) rawPressure=\(Float(event.pressure), privacy: .public) deviceID=n/a"
+                "[auxEvent] source=\(source, privacy: .public) type=\(String(describing: event.type), privacy: .public) subtype=\(String(describing: reading.mouseSubtype), privacy: .public) timestamp=\(event.timestamp, privacy: .public) rawPressure=\(reading.raw, privacy: .public) deviceID=n/a"
             )
         }
         return true
@@ -2248,9 +2265,9 @@ final class StrokeCaptureMTKView: MTKView {
         return hypot(location.x - center.x, location.y - center.y)
     }
 
-    private func selectionSamples(from event: NSEvent) -> [CanvasStrokeSample] {
+    private func selectionPoints(from event: NSEvent) -> [CanvasPoint] {
         guard activeTool == .lassoSelection || activeTool == .lassoFill || activeTool == .textureFill else {
-            return [sample(from: event)]
+            return [canvasPoint(from: event)]
         }
 
         var events: [NSEvent] = [event]
@@ -2276,7 +2293,7 @@ final class StrokeCaptureMTKView: MTKView {
             }
         }
 
-        return events.map(sample(from:))
+        return events.map(canvasPoint(from:))
     }
 
     private func brushInputEvents(from event: NSEvent) -> [NSEvent] {
@@ -2329,11 +2346,8 @@ final class StrokeCaptureMTKView: MTKView {
     }
 
     private func enqueuePendingBrushBegin() {
+        hasCapturedStroke = true
         pendingBrushInputQueue.enqueue(.begin)
-    }
-
-    private func enqueuePendingBrushEnd() {
-        pendingBrushInputQueue.enqueue(.end)
     }
 
     // Converted once at flush so DispatchTime and presentation host clocks are not mixed.
@@ -2465,7 +2479,7 @@ final class StrokeCaptureMTKView: MTKView {
     }
 
     func beginOutsideCanvasBrushStroke(with event: NSEvent) {
-        guard activeTool == .brush, !isPanModeActive, !isOutsideCanvasBrushStrokeActive else { return }
+        guard activeTool == .brush, !isPanModeActive, !hasCapturedStroke else { return }
         activeModifierFlags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard !activeModifierFlags.contains(.option) else { return }
         pointerGestureChangedHandler?(true)
@@ -2520,8 +2534,14 @@ final class StrokeCaptureMTKView: MTKView {
     }
 
     private func finishOutsideCanvasBrushStroke() {
-        defer { pointerGestureChangedHandler?(false) }
-        enqueuePendingBrushEnd()
+        finishCapturedStroke()
+        pointerGestureChangedHandler?(false)
+    }
+
+    private func finishCapturedStroke() {
+        guard hasCapturedStroke else { return }
+        hasCapturedStroke = false
+        pendingBrushInputQueue.enqueue(.end)
         _ = flushPendingBrushInputQueue()
         endContinuousStrokeRendering()
         endBrushStrokeDiagnostics()

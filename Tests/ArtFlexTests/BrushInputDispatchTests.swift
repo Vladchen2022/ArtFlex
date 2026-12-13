@@ -3,6 +3,44 @@ import Testing
 @testable import ArtFlex
 
 struct BrushInputDispatchTests {
+    @Test @MainActor
+    func hoverAndNativeTabletEventsDoNotBecomeStrokePositions() throws {
+        let view = StrokeCaptureMTKView(frame: .init(x: 0, y: 0, width: 64, height: 64), device: nil)
+        let entered = try #require(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero,
+            modifierFlags: [], timestamp: 1, windowNumber: 0, context: nil,
+            eventNumber: 1, trackingNumber: 1, userData: nil))
+        let moved = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: .init(x: 5, y: 5),
+            modifierFlags: [], timestamp: 2, windowNumber: 0, context: nil, eventNumber: 2,
+            clickCount: 0, pressure: 0))
+        #expect(CanvasPressureReading(entered) == nil)
+        #expect(CanvasPressureReading(moved) == nil)
+        view.mouseEntered(with: entered)
+        view.mouseMoved(with: moved)
+
+        let pointer = try #require(CGEvent(source: nil))
+        pointer.type = .tabletPointer
+        pointer.setDoubleValueField(.tabletEventPointPressure, value: 0.06)
+        let tablet = try #require(NSEvent(cgEvent: pointer))
+        try #require(tablet.type == .tabletPoint)
+        let reading = try #require(CanvasPressureReading(tablet))
+        #expect(reading.isTabletLike && reading.mouseSubtype == nil)
+        #expect(abs(reading.raw - 0.06) < 0.001)
+        view.tabletPoint(with: tablet)
+        #expect(view.flushPendingBrushInputQueue() == 0)
+    }
+
+    @Test @MainActor
+    func mouseStrokeEventsRetainPressureAndMouseSubtype() throws {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [],
+                timestamp: 1, windowNumber: 0, context: nil, eventNumber: 1,
+                clickCount: 1, pressure: type == .leftMouseUp ? 0 : 0.1))
+            let reading = try #require(CanvasPressureReading(event))
+            #expect(reading.raw == event.pressure)
+            #expect(reading.mouseSubtype == event.subtype)
+        }
+    }
+
     @Test
     func cursorIndicatorActionsDisableImplicitUpdates() {
         let actions = makeCursorIndicatorDisabledActions()

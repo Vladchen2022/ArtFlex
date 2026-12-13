@@ -169,6 +169,12 @@ final class MetalStrokeEngine: StrokeEngine {
         invalidateRecentBrushPreviewCache()
     }
 
+    /// Between display frames liveEvents can be empty even with the pen down.
+    var hasOpenStroke: Bool {
+        if case .activeStroke = liveSession?.interactiveState { return true }
+        return false
+    }
+
     var hasPendingBrushWork: Bool {
         !(liveSession?.liveEvents.isEmpty ?? true)
     }
