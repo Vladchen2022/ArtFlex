@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct PreciseTransformPanel: View {
+    @Environment(\.interfacePalette) private var palette
     let input: PreciseAffineInput
     let onUpdate: (PreciseAffineInput) -> Void
 
@@ -55,6 +56,7 @@ struct PreciseTransformPanel: View {
         }
         .padding(12)
         .frame(width: 330)
+        .background(palette.dialog)
         .onChange(of: input) { _, newValue in
             guard !fieldsAreFocused else { return }
             draft = newValue

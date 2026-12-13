@@ -23,10 +23,16 @@ struct LongPressDraggableCell<Content: View>: NSViewRepresentable {
         self.content = content()
     }
 
+    private func themedContent(_ context: Context) -> AnyView {
+        AnyView(content
+            .environment(\.interfacePalette, context.environment.interfacePalette)
+            .environment(\.colorScheme, context.environment.colorScheme))
+    }
+
     func makeNSView(context: Context) -> LongPressDraggableCellNSView {
         let view = LongPressDraggableCellNSView()
         view.update(
-            rootView: AnyView(content),
+            rootView: themedContent(context),
             dragPayload: dragPayload,
             onActivate: onActivate,
             onDragBegan: onDragBegan,
@@ -37,7 +43,7 @@ struct LongPressDraggableCell<Content: View>: NSViewRepresentable {
 
     func updateNSView(_ nsView: LongPressDraggableCellNSView, context: Context) {
         nsView.update(
-            rootView: AnyView(content),
+            rootView: themedContent(context),
             dragPayload: dragPayload,
             onActivate: onActivate,
             onDragBegan: onDragBegan,

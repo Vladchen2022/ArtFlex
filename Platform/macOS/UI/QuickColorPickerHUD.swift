@@ -31,6 +31,7 @@ func quickColorPickerCanUseSteppedSlider(
 }
 
 struct QuickColorPickerHUD: View {
+    @Environment(\.interfacePalette) private var palette
     let state: QuickColorPickerState
     let presentation: CanvasPresentation
     let canvasSize: CanvasSize
@@ -169,11 +170,11 @@ struct QuickColorPickerHUD: View {
                 .padding(.vertical, sliderBackdropVerticalPadding)
                 .background(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(Color.black.opacity(0.72))
+                        .fill(palette.dialog.opacity(0.96))
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                         .allowsHitTesting(false)
                 )
                 .shadow(color: Color.black.opacity(0.28), radius: 2, x: 0, y: 1)
@@ -253,6 +254,7 @@ struct QuickColorPickerHUD: View {
 }
 
 private struct QuickColorPickerMiniSliderRow: View {
+    @Environment(\.interfacePalette) private var palette
     let title: String
     let valueLabel: String
     let value: Double
@@ -289,7 +291,7 @@ private struct QuickColorPickerMiniSliderRow: View {
         HStack(spacing: 8) {
             Text(title)
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.78))
+                .foregroundStyle(palette.muted)
                 .frame(width: 32, alignment: .leading)
             if quickColorPickerCanUseSteppedSlider(range: range, step: step) {
                 Slider(
@@ -301,16 +303,16 @@ private struct QuickColorPickerMiniSliderRow: View {
                     step: step,
                     onEditingChanged: onEditingChanged
                 )
-                .tint(Color.accentColor)
+                .tint(palette.accent)
                 .controlSize(.mini)
                 .disabled(!isEnabled)
             } else {
                 Capsule()
-                    .fill(Color.white.opacity(0.16))
+                    .fill(palette.button)
                     .frame(height: 4)
                     .overlay {
                         Capsule()
-                            .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                            .stroke(palette.border, lineWidth: 1)
                     }
                     .padding(.horizontal, 2)
                     .accessibilityHidden(true)
@@ -318,7 +320,7 @@ private struct QuickColorPickerMiniSliderRow: View {
 
             Text(valueLabel)
                 .font(.system(size: 10, weight: .bold).monospacedDigit())
-                .foregroundStyle(Color.white.opacity(0.92))
+                .foregroundStyle(palette.text)
                 .frame(width: 34, alignment: .trailing)
         }
     }
@@ -339,6 +341,7 @@ private struct QuickColorPickerMiniSliderRow: View {
 }
 
 private struct QuickColorPickerBrushSlotDot: View {
+    @Environment(\.interfacePalette) private var palette
     let slotIndex: Int
     let preset: BrushPreset?
     let isSelected: Bool
@@ -364,16 +367,16 @@ private struct QuickColorPickerBrushSlotDot: View {
 
     private var dotFillColor: Color {
         guard preset != nil else {
-            return Color.white.opacity(0.08)
+            return palette.button
         }
-        return isSelected ? Color.accentColor.opacity(0.92) : Color.white.opacity(0.88)
+        return isSelected ? palette.accent : palette.muted
     }
 
     private var dotStrokeColor: Color {
         guard preset != nil else {
-            return Color.black.opacity(0.18)
+            return palette.border
         }
-        return Color.black.opacity(isSelected ? 0.84 : 0.72)
+        return isSelected ? palette.text : palette.border
     }
 }
 

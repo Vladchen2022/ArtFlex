@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct RasterExportSheet: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var viewModel: WorkspaceViewModel
 
     @AppStorage("ArtFlex.export.lastOptions.v1") private var lastOptions = Data()
@@ -71,7 +72,7 @@ struct RasterExportSheet: View {
                 if scope == .visibleContent {
                     Text("按非透明像素裁切；可见的背景图层也会计入边界。")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.muted)
                 }
 
                 Picker("背景", selection: $backgroundChoice) {
@@ -95,7 +96,7 @@ struct RasterExportSheet: View {
                 if resizeChoice == .exact {
                     Text("指定宽高可能改变画面比例；保持比例请使用指定宽度或高度。")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.muted)
                 }
 
                 HStack {
@@ -106,7 +107,7 @@ struct RasterExportSheet: View {
                 }
                 Text("DPI 只影响打印尺寸，不增加图像像素。")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.muted)
 
                 if format == .jpeg {
                     HStack {
@@ -166,7 +167,7 @@ struct RasterExportSheet: View {
         .padding(22)
         .frame(width: 775)
         .interactiveDismissDisabled(viewModel.isRasterExporting)
-        .preferredColorScheme(.dark)
+        .background(palette.dialog)
         .onDisappear { viewModel.finishRasterExportPresentation() }
         .onAppear {
             width = viewModel.workspace.document.canvasSize.width
@@ -246,7 +247,7 @@ struct RasterExportSheet: View {
             TextField(title, value: value, format: .number)
                 .frame(width: 100)
             Text("px")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.muted)
         }
     }
 

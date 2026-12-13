@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct EditableLayerSheet: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var draft: EditableLayerDraft
     let close: () -> Void
 
@@ -63,7 +64,8 @@ struct EditableLayerSheet: View {
                 Button("取消") { draft.cancel(); close() }.keyboardShortcut(.cancelAction)
                 Button("应用") { if draft.apply() { close() } }.disabled(!draft.canApply).keyboardShortcut(.defaultAction)
             }
-        }.padding(24).onDisappear { draft.cancel() }
+        }.padding(24)
+            .background(palette.dialog).onDisappear { draft.cancel() }
     }
 
     private func number(_ title: String, _ binding: Binding<Double>, range: ClosedRange<Double>) -> some View {

@@ -15,6 +15,7 @@ final class LayerSubsetImportDraft: ObservableObject, Identifiable {
 }
 
 struct LayerSubsetImportSheet: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var draft: LayerSubsetImportDraft
     let close: () -> Void
     var body: some View {
@@ -41,6 +42,7 @@ struct LayerSubsetImportSheet: View {
                     .disabled(included.isEmpty).keyboardShortcut(.defaultAction)
             }
         }.padding(22).frame(width: 480, height: 440)
+            .background(palette.dialog)
     }
 
     private func selectionMembers(for layer: LayerRecord) -> Set<LayerID> {

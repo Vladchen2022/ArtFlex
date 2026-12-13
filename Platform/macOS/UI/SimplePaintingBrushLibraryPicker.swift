@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SimplePaintingBrushLibraryPicker: View {
+    @Environment(\.interfacePalette) private var palette
     let library: BrushLibraryState
     @State var selectedIDs: [String]
     let onFinish: ([String]?) -> Void
@@ -63,13 +64,13 @@ struct SimplePaintingBrushLibraryPicker: View {
                 }
                 .padding(2)
                 if visibleBrushes.isEmpty && !showsOriginalSlots {
-                    Text("没有符合条件的画笔").foregroundStyle(.secondary).padding(12)
+                    Text("没有符合条件的画笔").foregroundStyle(palette.muted).padding(12)
                 }
             }
             .accessibilityLabel("画笔库网格")
 
             HStack {
-                Text("按点击顺序分配数字键").font(.caption).foregroundStyle(.secondary)
+                Text("按点击顺序分配数字键").font(.caption).foregroundStyle(palette.muted)
                 Spacer()
                 Button("取消") { onFinish(nil) }.keyboardShortcut(.cancelAction)
                 Button("使用所选画笔") { onFinish(selectedIDs) }
@@ -80,8 +81,7 @@ struct SimplePaintingBrushLibraryPicker: View {
         }
         .padding(20)
         .frame(width: 576, height: 526)
-        .background(Color(red: 0.14, green: 0.14, blue: 0.15))
-        .preferredColorScheme(.dark)
+        .background(palette.dialog)
     }
 
     private func brushCard(_ brush: BrushPreset, slot: Int?) -> some View {
@@ -100,9 +100,10 @@ struct SimplePaintingBrushLibraryPicker: View {
                         if let selectedIndex {
                             Label("\(selectedIndex + 1)", systemImage: "checkmark")
                                 .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(palette.onAccent)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 3)
-                                .background(Color.accentColor, in: Capsule())
+                                .background(palette.accent, in: Capsule())
                                 .padding(5)
                         }
                     }
@@ -125,17 +126,17 @@ struct SimplePaintingBrushLibraryPicker: View {
             artworkBackground(isSelected: false)
                 .overlay(alignment: .topTrailing) { slotLabel(slot) }
                 .frame(height: 88)
-            Text("空槽").font(.caption).foregroundStyle(.secondary)
+            Text("空槽").font(.caption).foregroundStyle(palette.muted)
         }
         .accessibilityHidden(true)
     }
 
     private func artworkBackground(isSelected: Bool) -> some View {
         RoundedRectangle(cornerRadius: 8)
-            .fill(isSelected ? Color.accentColor.opacity(0.18) : .white.opacity(0.05))
+            .fill(isSelected ? palette.selection : palette.raised)
             .overlay {
                 RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(isSelected ? Color.accentColor : .white.opacity(0.09))
+                    .strokeBorder(isSelected ? palette.accent : palette.border)
             }
     }
 
@@ -144,7 +145,7 @@ struct SimplePaintingBrushLibraryPicker: View {
         if let slot, slot < 4 {
             Text("\(slot + 1)")
                 .font(.caption2.weight(.semibold).monospacedDigit())
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(palette.link)
                 .padding(.top, 5)
                 .padding(.trailing, 7)
         }

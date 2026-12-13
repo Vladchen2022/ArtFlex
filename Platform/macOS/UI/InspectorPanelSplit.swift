@@ -36,6 +36,7 @@ struct InspectorSplitLayout {
 }
 
 struct InspectorPanelSplit<Parameters: View, Layers: View>: View {
+    @Environment(\.interfacePalette) private var palette
     @AppStorage private var preferredHeight: Double
     @GestureState private var dragOffset: CGFloat = 0
     let contentHeight: CGFloat
@@ -59,7 +60,7 @@ struct InspectorPanelSplit<Parameters: View, Layers: View>: View {
             VStack(spacing: 0) {
                 parameters.frame(height: displayedHeight)
                 Capsule()
-                    .fill(Color.white.opacity(dragOffset == 0 ? 0.28 : 0.65))
+                    .fill(dragOffset == 0 ? palette.disabled : palette.text)
                     .frame(width: 36, height: 3)
                     .frame(maxWidth: .infinity)
                     .frame(height: InspectorSplitLayout.dividerHeight)

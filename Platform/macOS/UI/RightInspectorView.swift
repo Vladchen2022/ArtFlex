@@ -21,6 +21,7 @@ private enum BrushParameterSliderScale {
 }
 
 private struct BrushParameterSliderRow: View {
+    @Environment(\.interfacePalette) private var palette
     let title: String
     let value: Double
     let range: ClosedRange<Double>
@@ -61,7 +62,7 @@ private struct BrushParameterSliderRow: View {
         HStack(spacing: 7) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.84))
+                .foregroundStyle(palette.text)
                 .frame(width: 58, alignment: .leading)
 
             Slider(
@@ -84,7 +85,7 @@ private struct BrushParameterSliderRow: View {
                 .textFieldStyle(.plain)
                 .accessibilityLabel("\(title)数值")
                 .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color.white.opacity(0.96))
+                .foregroundStyle(palette.text)
                 .multilineTextAlignment(.trailing)
                 .focused($isValueFieldFocused)
                 .onSubmit(commitTextValue)
@@ -92,12 +93,12 @@ private struct BrushParameterSliderRow: View {
                 .padding(.horizontal, 4)
                 .background(
                     RoundedRectangle(cornerRadius: 5)
-                        .fill(Color.black.opacity(isValueFieldFocused ? 0.28 : 0.12))
+                        .fill(palette.field)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 5)
                         .stroke(
-                            isValueFieldFocused ? Color.accentColor.opacity(0.7) : Color.white.opacity(0.06),
+                            isValueFieldFocused ? palette.accent.opacity(0.7) : palette.border,
                             lineWidth: 1
                         )
                 )
@@ -224,6 +225,7 @@ private enum BrushTipCanvasDisplayMode {
 }
 
 private struct PressAndHoldActionButton: View {
+    @Environment(\.interfacePalette) private var palette
     let title: String
     let isEnabled: Bool
     let isPressed: Bool
@@ -236,16 +238,16 @@ private struct PressAndHoldActionButton: View {
 
         Text(title)
             .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(Color.white.opacity(isEnabled ? 0.92 : 0.42))
+            .foregroundStyle(isEnabled ? palette.text : palette.muted)
             .frame(maxWidth: .infinity, minHeight: 30)
             .background(
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(active ? Color.accentColor.opacity(0.22) : Color.white.opacity(0.05))
+                    .fill(active ? palette.selection : palette.raised)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(
-                        active ? Color.accentColor.opacity(0.88) : Color.white.opacity(0.08),
+                        active ? palette.accent.opacity(0.88) : palette.border,
                         lineWidth: 1
                     )
             )
@@ -278,6 +280,7 @@ private struct PressAndHoldActionButton: View {
 }
 
 private struct PatternThumbnailTile: View {
+    @Environment(\.interfacePalette) private var palette
     let url: URL?
     let usesCheckerboard: Bool
 
@@ -286,7 +289,7 @@ private struct PatternThumbnailTile: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 8)
-                .fill(Color.white.opacity(usesCheckerboard ? 0.08 : 0.04))
+                .fill(palette.raised)
 
             if usesCheckerboard {
                 PatternTransparencyBackdrop(squareSize: 8)
@@ -304,12 +307,12 @@ private struct PatternThumbnailTile: View {
             } else {
                 Image(systemName: usesCheckerboard ? "circle.lefthalf.filled" : "photo")
                     .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.72))
+                    .foregroundStyle(palette.muted)
             }
         }
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.white.opacity(0.05), lineWidth: 1)
+                .stroke(palette.border, lineWidth: 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 8))
         .task(id: url) {
@@ -327,6 +330,7 @@ private struct PatternThumbnailTile: View {
 }
 
 private struct LayerThumbnailTile: View {
+    @Environment(\.interfacePalette) private var palette
     let layerID: LayerID
     let revision: UInt64
     let load: () async -> CGImage?
@@ -336,7 +340,7 @@ private struct LayerThumbnailTile: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 6)
-                .fill(Color.white.opacity(0.06))
+                .fill(palette.raised)
                 .frame(width: 24, height: 24)
 
             if let image {
@@ -348,7 +352,7 @@ private struct LayerThumbnailTile: View {
                     .clipShape(RoundedRectangle(cornerRadius: 4))
             } else {
                 RoundedRectangle(cornerRadius: 4)
-                    .fill(Color.white.opacity(0.18))
+                    .fill(palette.disabled)
                     .frame(width: 14, height: 14)
             }
         }
@@ -562,6 +566,7 @@ private func squareFilledPatternThumbnailImage(
 }
 
 struct BrushPaintControls: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var viewModel: WorkspaceViewModel
     @State private var activeOilPaintBoundaryIndex: Int?
 
@@ -599,7 +604,7 @@ struct BrushPaintControls: View {
                 .toggleStyle(.switch)
                 .controlSize(.mini)
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(isAvailable ? 0.86 : 0.42))
+                .foregroundStyle(isAvailable ? palette.text : palette.muted)
                 .disabled(!isAvailable)
                 .buttonTooltip("仿真油画笔", help: "保留笔头中的旧颜色，让后来选择的颜色逐步混入")
             }
@@ -607,7 +612,7 @@ struct BrushPaintControls: View {
             if !isAvailable {
                 Text("需先提高“杂色”")
                     .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.42))
+                    .foregroundStyle(palette.muted)
             } else if isEnabled {
                 BrushParameterSliderRow(
                     title: "新色装载",
@@ -662,14 +667,14 @@ struct BrushPaintControls: View {
                 HStack(spacing: 7) {
                     Text("笔头含色")
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.58))
+                        .foregroundStyle(palette.muted)
                         .frame(width: 58, alignment: .leading)
                     oilPaintPigmentPreview
                 }
 
                 Text("模拟笔头残留；不读取画布上的湿色")
                     .font(.system(size: 8.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.42))
+                    .foregroundStyle(palette.muted)
             }
         }
         .padding(.top, 2)
@@ -739,13 +744,14 @@ struct BrushPaintControls: View {
         .frame(height: 16)
         .overlay(
             Capsule()
-                .stroke(Color.white.opacity(0.2), lineWidth: 1)
+                .stroke(palette.border, lineWidth: 1)
         )
         .accessibilityLabel("笔头残留颜色")
     }
 }
 
 struct RightInspectorView: View {
+    @Environment(\.interfacePalette) private var palette
     static let standardWidth: CGFloat = 560
     private enum LibraryInspectorTab: String {
         case brush = "画笔库"
@@ -889,12 +895,12 @@ struct RightInspectorView: View {
                             .overlay {
                                 RoundedRectangle(cornerRadius: 12)
                                     .stroke(
-                                        highlightsPrimaryTipEditor ? Color.accentColor.opacity(0.92) : Color.clear,
+                                        highlightsPrimaryTipEditor ? palette.accent.opacity(0.92) : Color.clear,
                                         lineWidth: 2
                                     )
                             }
                             .shadow(
-                                color: highlightsPrimaryTipEditor ? Color.accentColor.opacity(0.22) : .clear,
+                                color: highlightsPrimaryTipEditor ? palette.accent.opacity(0.22) : .clear,
                                 radius: 12
                             )
 
@@ -911,7 +917,7 @@ struct RightInspectorView: View {
         }
         .frame(width: Self.standardWidth)
         .frame(maxHeight: .infinity)
-        .background(Color(red: 0.12, green: 0.12, blue: 0.13))
+        .background(palette.sidebar)
         .onAppear {
             syncNavigatorZoomPercentText()
             syncBrightnessAdjustmentEditorModeToTab()
@@ -1160,15 +1166,15 @@ struct RightInspectorView: View {
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: topInspectorControlIconSize, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(viewModel.selectedReferenceImageSlot?.asset == nil ? 0.42 : 0.92))
+                        .foregroundStyle(viewModel.selectedReferenceImageSlot?.asset == nil ? palette.muted : palette.text)
                         .frame(width: topInspectorControlButtonWidth, height: topInspectorControlButtonHeight)
                         .background(
                             RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
-                                .fill(Color.white.opacity(0.10))
+                                .fill(palette.button)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
-                                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                                .stroke(palette.border, lineWidth: 1)
                         )
                 }
                 .buttonStyle(.plain)
@@ -1180,16 +1186,16 @@ struct RightInspectorView: View {
                 } label: {
                     Image(systemName: "circle.lefthalf.filled")
                         .font(.system(size: topInspectorControlIconSize, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(viewModel.isCanvasLuminosityReferenceActive ? 0.98 : 0.86))
+                        .foregroundStyle(viewModel.isCanvasLuminosityReferenceActive ? palette.onAccent : palette.text)
                         .frame(width: topInspectorControlButtonWidth, height: topInspectorControlButtonHeight)
                         .background(
                             RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
-                                .fill(viewModel.isCanvasLuminosityReferenceActive ? Color.accentColor.opacity(0.92) : Color.white.opacity(0.10))
+                                .fill(viewModel.isCanvasLuminosityReferenceActive ? palette.accent : palette.button)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
                                 .stroke(
-                                    viewModel.isCanvasLuminosityReferenceActive ? Color.accentColor.opacity(0.90) : Color.white.opacity(0.08),
+                                    viewModel.isCanvasLuminosityReferenceActive ? palette.accent.opacity(0.90) : palette.border,
                                     lineWidth: 1
                                 )
                         )
@@ -1204,15 +1210,15 @@ struct RightInspectorView: View {
                 } label: {
                     Image(systemName: "trash")
                         .font(.system(size: topInspectorControlIconSize, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(viewModel.selectedReferenceImageSlot?.asset == nil ? 0.42 : 0.92))
+                        .foregroundStyle(viewModel.selectedReferenceImageSlot?.asset == nil ? palette.muted : palette.text)
                         .frame(width: topInspectorControlButtonWidth, height: topInspectorControlButtonHeight)
                         .background(
                             RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
-                                .fill(Color.white.opacity(0.10))
+                                .fill(palette.button)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
-                                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                                .stroke(palette.border, lineWidth: 1)
                         )
                 }
                 .buttonStyle(.plain)
@@ -1225,7 +1231,7 @@ struct RightInspectorView: View {
         .overlay {
             ZStack {
                 RoundedRectangle(cornerRadius: 12)
-                    .fill(isReferenceImageDropTarget ? Color.accentColor.opacity(0.08) : Color.clear)
+                    .fill(isReferenceImageDropTarget ? palette.accent.opacity(0.08) : Color.clear)
 
                 RoundedRectangle(cornerRadius: 12)
                     .stroke(
@@ -1271,14 +1277,14 @@ struct RightInspectorView: View {
             }
 
             Rectangle()
-                .fill(Color.white.opacity(0.10))
+                .fill(palette.button)
                 .frame(width: 1)
         }
         .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26)
         .clipShape(RoundedRectangle(cornerRadius: 9))
         .overlay(
             RoundedRectangle(cornerRadius: 9)
-                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                .stroke(palette.border, lineWidth: 1)
         )
         .help("左侧为上一次确认颜色，右侧为当前预览/选择颜色")
     }
@@ -1287,11 +1293,11 @@ struct RightInspectorView: View {
     private func referenceImagePreviewArea(selectedAsset: ReferenceImageAsset?) -> some View {
         let previewShell = ZStack {
             RoundedRectangle(cornerRadius: 12)
-                .fill(Color.black.opacity(0.20))
+                .fill(palette.field)
 
             ReferenceImageViewer(
                 asset: selectedAsset,
-                backgroundColor: NSColor(calibratedWhite: 0.08, alpha: 1),
+                backgroundColor: NSColor(palette.field),
                 onHoverColorChanged: { color in
                     viewModel.updateReferenceImagePreviewColor(color)
                 },
@@ -1304,13 +1310,13 @@ struct RightInspectorView: View {
             if selectedAsset == nil {
                 Text(viewModel.referenceImageLoadingSlotIDs.isEmpty ? "点击 1 - 5 或拖入图片" : "载入中…")
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.52))
+                    .foregroundStyle(palette.muted)
             }
         }
         .frame(maxWidth: .infinity)
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                .stroke(palette.border, lineWidth: 1)
         )
 
         if let selectedAsset {
@@ -1335,12 +1341,12 @@ struct RightInspectorView: View {
                 if isLoading {
                     ProgressView()
                         .controlSize(.mini)
-                        .tint(.white.opacity(0.82))
+                        .tint(palette.text)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     Text(slot.labelText)
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(isLoaded ? 0.96 : 0.62))
+                        .foregroundStyle(isLoaded ? palette.text : palette.muted)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
@@ -1348,22 +1354,22 @@ struct RightInspectorView: View {
             .background(
                 RoundedRectangle(cornerRadius: 8)
                     .fill(
-                        isSelected ? Color.accentColor.opacity(0.20) :
-                            (isLoaded ? Color.white.opacity(0.10) : Color.white.opacity(0.05))
+                        isSelected ? palette.selection :
+                            (isLoaded ? palette.button : palette.raised)
                     )
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(
-                        isSelected ? Color.accentColor.opacity(0.90) :
-                            (isLoaded ? Color.white.opacity(0.14) : Color.white.opacity(0.08)),
+                        isSelected ? palette.accent.opacity(0.90) :
+                            palette.border,
                         lineWidth: 1
                     )
             )
             .overlay(alignment: .topTrailing) {
                 if isLoaded {
                     Circle()
-                        .fill(Color.accentColor)
+                        .fill(palette.accent)
                         .frame(width: 7, height: 7)
                         .overlay {
                             Circle()
@@ -1459,10 +1465,10 @@ struct RightInspectorView: View {
         .clipped()
         .background(
             RoundedRectangle(cornerRadius: 12)
-                .fill(Color.white.opacity(0.06))
+                .fill(palette.panel)
                 .overlay(
                     RoundedRectangle(cornerRadius: 12)
-                        .stroke(Color.white.opacity(0.06), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 )
         )
     }
@@ -1558,7 +1564,7 @@ struct RightInspectorView: View {
                     TextField("", text: $navigatorZoomPercentText)
                         .textFieldStyle(.plain)
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.92))
+                        .foregroundStyle(palette.text)
                         .multilineTextAlignment(.trailing)
                         .frame(width: 34)
                         .onSubmit {
@@ -1567,17 +1573,17 @@ struct RightInspectorView: View {
 
                     Text("%")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.66))
+                        .foregroundStyle(palette.muted)
                 }
                 .padding(.horizontal, 4)
                 .frame(height: topInspectorControlButtonHeight)
                 .background(
                     RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
-                        .fill(Color.black.opacity(0.18))
+                        .fill(palette.field)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 )
                 .disabled(viewModel.isCanvasViewportLocked)
 
@@ -1612,15 +1618,15 @@ struct RightInspectorView: View {
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: topInspectorControlIconSize, weight: .bold))
-                .foregroundStyle(Color.white.opacity(0.9))
+                .foregroundStyle(palette.text)
                 .frame(width: topInspectorControlButtonWidth, height: topInspectorControlButtonHeight)
                 .background(
                     RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
-                        .fill(Color.white.opacity(0.10))
+                        .fill(palette.button)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 )
         }
         .menuStyle(.borderlessButton)
@@ -1669,12 +1675,12 @@ struct RightInspectorView: View {
         return VStack(alignment: .leading, spacing: 9) {
             Text("吸管")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.92))
+                .foregroundStyle(palette.text)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("范围")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.68))
+                    .foregroundStyle(palette.muted)
                 Picker(
                     "范围",
                     selection: Binding(
@@ -1694,7 +1700,7 @@ struct RightInspectorView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("算法")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(settings.sampleSize == .point ? 0.36 : 0.68))
+                    .foregroundStyle(settings.sampleSize == .point ? palette.muted : palette.text)
                 Picker(
                     "算法",
                     selection: Binding(
@@ -1715,7 +1721,7 @@ struct RightInspectorView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("来源")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.68))
+                    .foregroundStyle(palette.muted)
                 Picker(
                     "来源",
                     selection: Binding(
@@ -1733,7 +1739,7 @@ struct RightInspectorView: View {
             }
 
             Divider()
-                .overlay(Color.white.opacity(0.08))
+                .overlay(palette.divider)
                 .padding(.vertical, 1)
 
             Toggle(
@@ -1746,7 +1752,7 @@ struct RightInspectorView: View {
             .toggleStyle(.switch)
             .controlSize(.mini)
             .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Color.white.opacity(0.84))
+            .foregroundStyle(palette.text)
 
             Toggle(
                 "取色后返回上一个工具",
@@ -1758,7 +1764,7 @@ struct RightInspectorView: View {
             .toggleStyle(.switch)
             .controlSize(.mini)
             .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Color.white.opacity(0.84))
+            .foregroundStyle(palette.text)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -1770,11 +1776,11 @@ struct RightInspectorView: View {
                 HStack {
                     Text("透视辅助")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.92))
+                        .foregroundStyle(palette.text)
                     Spacer()
                     Text("\(guide.anchors.count) 条锚点")
                         .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        .foregroundStyle(Color.white.opacity(0.5))
+                        .foregroundStyle(palette.muted)
                 }
 
                 perspectiveGuideMatchControls
@@ -1829,7 +1835,7 @@ struct RightInspectorView: View {
                 .toggleStyle(.switch)
                 .controlSize(.mini)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.82))
+                .foregroundStyle(palette.text)
 
                 compactParameterSlider(
                     title: "透明度",
@@ -1856,7 +1862,7 @@ struct RightInspectorView: View {
                 HStack(spacing: 8) {
                     Text("颜色")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.58))
+                        .foregroundStyle(palette.muted)
                         .frame(width: 44, alignment: .leading)
 
                     ForEach(Array(perspectiveGuideColorPresets.enumerated()), id: \.offset) { _, color in
@@ -1869,7 +1875,7 @@ struct RightInspectorView: View {
                                 .frame(width: 18, height: 18)
                                 .overlay(
                                     Circle().stroke(
-                                        isSelected ? Color.accentColor : Color.white.opacity(0.3),
+                                        isSelected ? palette.accent : palette.border,
                                         lineWidth: isSelected ? 2 : 1
                                     )
                                 )
@@ -1881,11 +1887,11 @@ struct RightInspectorView: View {
                 if let selectedAnchor = guide.anchors.first(where: {
                     $0.id == viewModel.selectedPerspectiveAnchorID
                 }) {
-                    Divider().overlay(Color.white.opacity(0.08))
+                    Divider().overlay(palette.divider)
 
                     Text("所选锚点连接")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.62))
+                        .foregroundStyle(palette.muted)
 
                     HStack(spacing: 10) {
                         perspectiveConnectionToggle(
@@ -1916,7 +1922,7 @@ struct RightInspectorView: View {
                     .controlSize(.small)
                 }
 
-                Divider().overlay(Color.white.opacity(0.08))
+                Divider().overlay(palette.divider)
 
                 HStack(spacing: 8) {
                     Button("重置") {
@@ -1933,7 +1939,7 @@ struct RightInspectorView: View {
                     ? "辅助线已锁定；切换到画笔后可穿透绘画。"
                     : "拖动消失点或地平线；点击画布添加辅助锚点。")
                     .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.48))
+                    .foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1941,13 +1947,13 @@ struct RightInspectorView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("透视辅助已清除")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.9))
+                    .foregroundStyle(palette.text)
 
                 perspectiveGuideMatchControls
 
                 Text("视平线、消失点和辅助锚点均已从当前文档移除。")
                     .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.48))
+                    .foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
 
                 Button("重新创建透视辅助") {
@@ -1968,12 +1974,12 @@ struct RightInspectorView: View {
                 HStack {
                     Text("匹配现有画面")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.9))
+                        .foregroundStyle(palette.text)
                     Spacer()
                     Text(viewModel.perspectiveGuideMatchCandidate == nil ? "描边中" : "已求解")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(viewModel.perspectiveGuideMatchCandidate == nil
-                            ? Color.white.opacity(0.48)
+                            ? palette.muted
                             : Color.cyan)
                 }
 
@@ -2020,13 +2026,13 @@ struct RightInspectorView: View {
 
                 Text(viewModel.perspectiveGuideMatchInstruction)
                     .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.58))
+                    .foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(8)
             .background(
                 RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.black.opacity(0.12))
+                    .fill(palette.field)
                     .overlay(
                         RoundedRectangle(cornerRadius: 8)
                             .stroke(Color.cyan.opacity(0.25), lineWidth: 1)
@@ -2041,7 +2047,7 @@ struct RightInspectorView: View {
 
             Text("依次描两组左右方向边和一组上/下方向边；只生成二维消失点与视平线，不创建体块或相机。")
                 .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.48))
+                .foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -2176,7 +2182,7 @@ struct RightInspectorView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("填充内容")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.68))
+                    .foregroundStyle(palette.muted)
 
                 Picker(
                     "填充内容",
@@ -2219,7 +2225,7 @@ struct RightInspectorView: View {
             HStack(spacing: 8) {
                 Text("纹理填充")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.92))
+                    .foregroundStyle(palette.text)
 
                 Spacer(minLength: 0)
 
@@ -2234,7 +2240,7 @@ struct RightInspectorView: View {
 
             Text(textureFillTipSourceSummary)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.62))
+                .foregroundStyle(palette.muted)
 
             HStack(spacing: 8) {
                 compactTextActionButton(
@@ -2261,7 +2267,7 @@ struct RightInspectorView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("排列")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.68))
+                    .foregroundStyle(palette.muted)
 
                 Picker(
                     "排列",
@@ -2284,7 +2290,7 @@ struct RightInspectorView: View {
 
             Text("结果示意 · 每次填充的随机分布和方向会变化")
                 .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.48))
+                .foregroundStyle(palette.muted)
                 .lineLimit(1)
 
             OptimizedCompactSlider(
@@ -2375,7 +2381,7 @@ struct RightInspectorView: View {
             HStack {
                 Text("油漆桶")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.92))
+                    .foregroundStyle(palette.text)
                 Spacer()
                 Button("重置") { viewModel.resetFillSettings() }
                     .buttonStyle(.borderless)
@@ -2406,12 +2412,12 @@ struct RightInspectorView: View {
             .toggleStyle(.switch)
             .controlSize(.mini)
             .font(.system(size: 10.5, weight: .semibold))
-            .foregroundStyle(Color.white.opacity(0.8))
+            .foregroundStyle(palette.text)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("采样范围")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.68))
+                    .foregroundStyle(palette.muted)
                 Picker(
                     "采样范围",
                     selection: Binding(
@@ -2431,7 +2437,7 @@ struct RightInspectorView: View {
 
             Text(settings.isContiguous ? "从落点向相邻像素扩散" : "替换采样范围内所有相近颜色")
                 .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.48))
+                .foregroundStyle(palette.muted)
 
             BrushParameterSliderRow(
                 title: "闭合缺口",
@@ -2450,7 +2456,7 @@ struct RightInspectorView: View {
             )
             Text("闭合线稿的小缺口；边缘扩展可填进线条下方，减少白边。单位为画布像素，0 表示关闭。")
                 .font(.system(size: 9.5))
-                .foregroundStyle(Color.white.opacity(0.62))
+                .foregroundStyle(palette.muted)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -2461,7 +2467,7 @@ struct RightInspectorView: View {
             HStack {
                 Text("魔棒选区")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.92))
+                    .foregroundStyle(palette.text)
                 Spacer()
                 Button("重置") { viewModel.resetSmartSelectionSettings() }
                     .buttonStyle(.borderless)
@@ -2487,7 +2493,7 @@ struct RightInspectorView: View {
             HStack(spacing: 8) {
                 Text("采样")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.68))
+                    .foregroundStyle(palette.muted)
                 Picker(
                     "采样尺寸",
                     selection: Binding(
@@ -2524,7 +2530,7 @@ struct RightInspectorView: View {
             }
             .toggleStyle(.checkbox)
             .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(Color.white.opacity(0.75))
+            .foregroundStyle(palette.text)
 
             Toggle(
                 "所有可见层取样",
@@ -2535,11 +2541,11 @@ struct RightInspectorView: View {
             )
             .toggleStyle(.checkbox)
             .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(Color.white.opacity(0.75))
+            .foregroundStyle(palette.text)
 
             Text("单击颜色建立选区。Shift 增选，Option 减选，Shift+Option 取交集；1–9 设置 10%–90% 容差，0 设置 100%；Enter 切换覆盖/蚂蚁线。")
                 .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.52))
+                .foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2559,7 +2565,7 @@ struct RightInspectorView: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
-        .tint(settings.selectionMode == mode ? Color.accentColor : Color.white.opacity(0.16))
+        .tint(settings.selectionMode == mode ? palette.link : palette.button)
         .help(help)
     }
 
@@ -2570,7 +2576,7 @@ struct RightInspectorView: View {
         return VStack(alignment: .leading, spacing: 7) {
             Text("常用")
                 .font(.system(size: 10.5, weight: .bold))
-                .foregroundStyle(Color.white.opacity(0.72))
+                .foregroundStyle(palette.muted)
 
             BrushParameterSliderRow(
                 title: "间距",
@@ -2614,11 +2620,11 @@ struct RightInspectorView: View {
         .padding(8)
         .background(
             RoundedRectangle(cornerRadius: 8)
-                .fill(Color.black.opacity(0.12))
+                .fill(palette.field)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.white.opacity(0.07), lineWidth: 1)
+                .stroke(palette.border, lineWidth: 1)
         )
     }
 
@@ -2630,7 +2636,7 @@ struct RightInspectorView: View {
             HStack(spacing: 8) {
                 Text("组合笔刷")
                     .font(.system(size: 10.5, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(0.9))
+                    .foregroundStyle(palette.text)
 
                 Spacer(minLength: 0)
 
@@ -2650,12 +2656,12 @@ struct RightInspectorView: View {
             .frame(maxWidth: .infinity, minHeight: 40)
             .background(
                 RoundedRectangle(cornerRadius: 8)
-                    .fill(compoundEnabled ? Color.accentColor.opacity(0.09) : Color.white.opacity(0.035))
+                    .fill(compoundEnabled ? palette.accent.opacity(0.09) : palette.raised)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(
-                        compoundEnabled ? Color.accentColor.opacity(0.28) : Color.white.opacity(0.07),
+                        compoundEnabled ? palette.accent.opacity(0.28) : palette.border,
                         lineWidth: 1
                     )
             )
@@ -2675,11 +2681,11 @@ struct RightInspectorView: View {
                 .frame(maxWidth: .infinity, minHeight: 40, alignment: .center)
                 .background(
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.white.opacity(0.035))
+                        .fill(palette.raised)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
-                        .stroke(Color.white.opacity(0.07), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 )
             }
             .buttonStyle(.plain)
@@ -2746,21 +2752,21 @@ struct RightInspectorView: View {
                 HStack(spacing: 8) {
                     Text("色相")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.84))
+                        .foregroundStyle(palette.text)
 
                     Circle()
                         .fill(colorAdjustmentHuePreviewColor(for: wrappedHue))
                         .frame(width: 12, height: 12)
                         .overlay(
                             Circle()
-                                .stroke(Color.white.opacity(0.35), lineWidth: 1)
+                                .stroke(palette.border, lineWidth: 1)
                         )
 
                     Spacer(minLength: 8)
 
                     Text("\(Int(wrappedHue.rounded()))°")
                         .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(Color.white.opacity(0.96))
+                        .foregroundStyle(palette.text)
                 }
 
                 ColorLightingHueBarView(
@@ -2818,7 +2824,7 @@ struct RightInspectorView: View {
             }
 
             Divider()
-                .overlay(Color.white.opacity(0.08))
+                .overlay(palette.divider)
                 .padding(.vertical, 2)
 
             adjustmentActionStrip(
@@ -2845,14 +2851,14 @@ struct RightInspectorView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "wand.and.rays")
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(palette.link)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("颜色活化")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.92))
+                        .foregroundStyle(palette.text)
                     Text(selectedTextureName ?? textureFillTipSourceSummary)
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.58))
+                        .foregroundStyle(palette.muted)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -2860,7 +2866,7 @@ struct RightInspectorView: View {
 
             Text("在目标色块上涂抹；每次抬笔自动写入，Cmd-Z 可直接撤销。下方纹理库决定混色纹理。")
                 .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.64))
+                .foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
 
             colorAdjustmentSlider(
@@ -2942,12 +2948,12 @@ struct RightInspectorView: View {
             if !canAdjust {
                 Text(viewModel.curveAdjustmentStatusMessage)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.66))
+                    .foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             Divider()
-                .overlay(Color.white.opacity(0.08))
+                .overlay(palette.divider)
                 .padding(.vertical, 2)
 
             adjustmentActionStrip(
@@ -2974,17 +2980,17 @@ struct RightInspectorView: View {
         Button(action: action) {
             Text(channel.displayName)
                 .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(Color.white.opacity(isSelected ? 0.96 : 0.72))
+                .foregroundStyle(isSelected ? palette.selectionText : palette.muted)
                 .frame(maxWidth: .infinity, minHeight: 24)
                 .padding(.horizontal, 4)
                 .background(
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(isSelected ? Color.accentColor.opacity(0.24) : Color.white.opacity(0.04))
+                        .fill(isSelected ? palette.selection : palette.raised)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
                         .stroke(
-                            isSelected ? Color.accentColor.opacity(0.86) : Color.white.opacity(0.08),
+                            isSelected ? palette.accent.opacity(0.86) : palette.border,
                             lineWidth: 1
                         )
                 )
@@ -3111,7 +3117,7 @@ struct RightInspectorView: View {
                         if !libraryFilterIsActive {
                             Text("1–4 为固定快捷画笔")
                                 .font(.system(size: 8.5, weight: .medium))
-                                .foregroundStyle(Color.white.opacity(0.4))
+                                .foregroundStyle(palette.muted)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
@@ -3135,7 +3141,6 @@ struct RightInspectorView: View {
                     .padding(.vertical, 2)
                     .frame(maxWidth: .infinity, alignment: .top)
                 }
-                .environment(\.colorScheme, .dark)
                 .frame(maxWidth: .infinity, alignment: .top)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -3183,7 +3188,7 @@ struct RightInspectorView: View {
             HStack(spacing: 5) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.46))
+                    .foregroundStyle(palette.muted)
                 TextField("搜索当前库", text: $librarySearchText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 10.5, weight: .medium))
@@ -3200,8 +3205,8 @@ struct RightInspectorView: View {
             }
             .padding(.horizontal, 8)
             .frame(height: 26)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.18)))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.07), lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: 8).fill(palette.field))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 1))
 
             Menu {
                 Button("全部资源") { libraryFilter = .all }
@@ -3239,7 +3244,6 @@ struct RightInspectorView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.mini)
-            .environment(\.colorScheme, .dark)
             .help(addCurrentLibraryResourceTitle)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -3256,7 +3260,7 @@ struct RightInspectorView: View {
         return HStack(spacing: 4) {
             Text("显示 \(counts.shown) / \(counts.total)\(libraryFilterIsActive ? " · 已筛选" : "")")
                 .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.7))
+                .foregroundStyle(palette.muted)
                 .accessibilityLabel("资源库显示 \(counts.shown) 项，共 \(counts.total) 项\(libraryFilterIsActive ? "，筛选已开启" : "")")
             Spacer(minLength: 0)
             if libraryFilterIsActive {
@@ -3352,16 +3356,16 @@ struct RightInspectorView: View {
     ) -> some View {
         HStack(spacing: 7) {
             Circle()
-                .fill(isModified ? Color.orange : Color.accentColor)
+                .fill(isModified ? Color.orange : palette.accent)
                 .frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(.system(size: 10.5, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(0.9))
+                    .foregroundStyle(palette.text)
                     .lineLimit(1)
                 Text(detail)
                     .font(.system(size: 8.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.5))
+                    .foregroundStyle(palette.muted)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
@@ -3369,8 +3373,8 @@ struct RightInspectorView: View {
         }
         .padding(.horizontal, 8)
         .frame(height: 34)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.035)))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.06), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 8).fill(palette.raised))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 1))
     }
 
     private func summaryActionButton(_ title: String, action: @escaping () -> Void) -> some View {
@@ -3530,7 +3534,7 @@ struct RightInspectorView: View {
             .buttonStyle(.bordered)
             .controlSize(.mini)
         }
-        .foregroundStyle(Color.white.opacity(0.46))
+        .foregroundStyle(palette.muted)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 24)
     }
@@ -3551,17 +3555,17 @@ struct RightInspectorView: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(Color.white.opacity(isSelected ? 0.96 : 0.72))
+                .foregroundStyle(isSelected ? palette.selectionText : palette.muted)
                 .frame(maxWidth: .infinity, minHeight: 28)
                 .padding(.horizontal, 10)
                 .background(
                     RoundedRectangle(cornerRadius: 10)
-                        .fill(isSelected ? Color.accentColor.opacity(0.24) : Color.white.opacity(0.04))
+                        .fill(isSelected ? palette.selection : palette.raised)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 10)
                         .stroke(
-                            isSelected ? Color.accentColor.opacity(0.86) : Color.white.opacity(0.08),
+                            isSelected ? palette.accent.opacity(0.86) : palette.border,
                             lineWidth: 1
                         )
                 )
@@ -3604,7 +3608,6 @@ struct RightInspectorView: View {
                     .padding(.vertical, 2)
                     .frame(maxWidth: .infinity, alignment: .top)
                 }
-                .environment(\.colorScheme, .dark)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -3653,8 +3656,8 @@ struct RightInspectorView: View {
         let isSelected = viewModel.workspace.patternLibrary.selectedItemID == item.id
         let isActive = viewModel.patternPlacementPhase.itemID == item.id
         let strokeColor: Color = isActive
-            ? Color.accentColor.opacity(0.9)
-            : (isSelected ? Color.white.opacity(0.30) : Color.white.opacity(0.06))
+            ? palette.accent.opacity(0.9)
+            : (isSelected ? palette.disabled : palette.border)
         let strokeWidth: CGFloat = isActive || isSelected ? 1.5 : 1.0
         let thumbnailURL = viewModel.patternLibraryThumbnailURL(for: item)
         let usesCheckerboard = item.importRecipe.mode == .transparentMonochrome
@@ -3673,7 +3676,7 @@ struct RightInspectorView: View {
         ) {
             ZStack {
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(isActive ? Color.accentColor.opacity(0.18) : (isSelected ? Color.white.opacity(0.07) : Color.white.opacity(0.03)))
+                    .fill(isActive ? palette.selection : (isSelected ? palette.button : palette.raised))
                     .overlay {
                         RoundedRectangle(cornerRadius: 10)
                             .stroke(strokeColor, lineWidth: strokeWidth)
@@ -3765,10 +3768,10 @@ struct RightInspectorView: View {
 
     private func patternLibraryEmptyCell() -> some View {
         RoundedRectangle(cornerRadius: 10)
-            .fill(Color.white.opacity(0.03))
+            .fill(palette.raised)
             .overlay {
                 RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color.white.opacity(0.05), lineWidth: 1)
+                    .stroke(palette.border, lineWidth: 1)
             }
             .aspectRatio(1, contentMode: .fit)
     }
@@ -3811,7 +3814,6 @@ struct RightInspectorView: View {
                 .padding(.vertical, 2)
                 .frame(maxWidth: .infinity, alignment: .top)
             }
-            .environment(\.colorScheme, .dark)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -3843,8 +3845,8 @@ struct RightInspectorView: View {
             && item.sourceBrush == currentSourceBrush
         let isModified = isSelected && !isApplied
         let strokeColor: Color = isApplied
-            ? Color.accentColor.opacity(0.9)
-            : (isModified ? Color.orange.opacity(0.9) : Color.white.opacity(0.06))
+            ? palette.accent.opacity(0.9)
+            : (isModified ? Color.orange.opacity(0.9) : palette.border)
         let strokeWidth: CGFloat = isSelected ? 1.5 : 1.0
         let previewRequest = TextureFillPreviewRequest(
             brush: item.sourceBrush ?? .stageOneDefault,
@@ -3866,7 +3868,7 @@ struct RightInspectorView: View {
         ) {
             ZStack {
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(isApplied ? Color.accentColor.opacity(0.18) : (isModified ? Color.orange.opacity(0.10) : Color.white.opacity(0.03)))
+                    .fill(isApplied ? palette.selection : (isModified ? Color.orange.opacity(0.10) : palette.raised))
                     .overlay {
                         RoundedRectangle(cornerRadius: 10)
                             .stroke(strokeColor, lineWidth: strokeWidth)
@@ -3951,10 +3953,10 @@ struct RightInspectorView: View {
 
     private func textureFillLibraryEmptyCell() -> some View {
         RoundedRectangle(cornerRadius: 10)
-            .fill(Color.white.opacity(0.03))
+            .fill(palette.raised)
             .overlay {
                 RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color.white.opacity(0.05), lineWidth: 1)
+                    .stroke(palette.border, lineWidth: 1)
             }
             .aspectRatio(1, contentMode: .fit)
     }
@@ -3970,10 +3972,10 @@ struct RightInspectorView: View {
                 }
         } else {
             let emptyCell = RoundedRectangle(cornerRadius: 10)
-                .fill(Color.white.opacity(0.03))
+                .fill(palette.raised)
                 .overlay {
                     RoundedRectangle(cornerRadius: 10)
-                        .stroke(Color.white.opacity(0.05), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 }
                 .aspectRatio(1, contentMode: .fit)
                 .overlay(alignment: .topLeading) {
@@ -3992,7 +3994,7 @@ struct RightInspectorView: View {
             if let group = selectedLayerGroup {
                 Text("图层组不透明度")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.62))
+                    .foregroundStyle(palette.muted)
                 layerOpacityEditor(for: group)
                 let document = viewModel.workspace.document
                 if document.hasBakedGroupOpacity {
@@ -4002,7 +4004,7 @@ struct RightInspectorView: View {
                     }) {
                         Text("合并图层保留合并时的组透明效果。调低仍会变淡，调高无法还原合并前的图层。")
                             .font(.system(size: 10))
-                            .foregroundStyle(Color.white.opacity(0.62))
+                            .foregroundStyle(palette.muted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -4011,7 +4013,7 @@ struct RightInspectorView: View {
                     HStack(spacing: 8) {
                         Text("混合")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Color.white.opacity(0.62))
+                            .foregroundStyle(palette.muted)
 
                         Picker(
                             "",
@@ -4027,7 +4029,6 @@ struct RightInspectorView: View {
                         .labelsHidden()
                         .pickerStyle(.menu)
                         .controlSize(.small)
-                        .environment(\.colorScheme, .dark)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                         Button {
@@ -4035,7 +4036,7 @@ struct RightInspectorView: View {
                         } label: {
                             Image(systemName: activeLayer.clipTargetLayerID == nil ? "arrow.down.right.and.arrow.up.left" : "arrow.down.right.and.arrow.up.left.circle.fill")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(activeLayer.clipTargetLayerID == nil ? Color.white.opacity(0.66) : Color.accentColor)
+                                .foregroundStyle(activeLayer.clipTargetLayerID == nil ? palette.muted : palette.link)
                         }
                         .buttonStyle(.plain)
                         .buttonTooltip(activeLayer.clipTargetLayerID == nil ? "创建剪贴图层" : "解除剪贴图层")
@@ -4085,7 +4086,6 @@ struct RightInspectorView: View {
                             Button("隐藏全部") { viewModel.addMaskToActiveLayer(revealsAll: false) }
                         }
                         .controlSize(.small)
-                        .environment(\.colorScheme, .dark)
                     }
                     Spacer(minLength: 0)
                 }
@@ -4196,7 +4196,7 @@ struct RightInspectorView: View {
                 HStack {
                     Label("曲线调整层", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(0.88))
+                        .foregroundStyle(palette.text)
                     Spacer()
                     Button("重置") {
                         viewModel.resetActiveCurveAdjustmentLayer()
@@ -4223,11 +4223,11 @@ struct RightInspectorView: View {
                         }
                         .buttonStyle(.plain)
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(candidate == channel ? 0.96 : 0.62))
+                        .foregroundStyle(candidate == channel ? palette.selectionText : palette.muted)
                         .frame(maxWidth: .infinity, minHeight: 23)
                         .background(
                             RoundedRectangle(cornerRadius: 6)
-                                .fill(candidate == channel ? Color.accentColor.opacity(0.3) : Color.white.opacity(0.05))
+                                .fill(candidate == channel ? palette.selection : palette.raised)
                         )
                     }
                 }
@@ -4367,15 +4367,15 @@ struct RightInspectorView: View {
         } label: {
             Image(systemName: tipPaintMode.systemImage)
                 .font(.system(size: topInspectorControlIconSize, weight: .bold))
-                .foregroundStyle(Color.white.opacity(0.9))
+                .foregroundStyle(palette.text)
                 .frame(width: topInspectorControlButtonWidth, height: topInspectorControlButtonHeight)
                 .background(
                     RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
-                        .fill(Color.white.opacity(0.10))
+                        .fill(palette.button)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 )
         }
         .menuStyle(.borderlessButton)
@@ -4409,16 +4409,16 @@ struct RightInspectorView: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: iconSize, weight: .bold))
-                .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.95))
+                .foregroundStyle(isSelected ? palette.onAccent : palette.text)
                 .frame(width: width, height: height)
                 .background(
                     RoundedRectangle(cornerRadius: cornerRadius)
-                        .fill(isSelected ? Color.accentColor : Color.white.opacity(0.18))
+                        .fill(isSelected ? palette.accent : palette.button)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: cornerRadius)
                         .stroke(
-                            isSelected ? Color.accentColor.opacity(0.95) : Color.white.opacity(0.16),
+                            isSelected ? palette.accent.opacity(0.95) : palette.border,
                             lineWidth: 1
                         )
                 )
@@ -4443,7 +4443,7 @@ struct RightInspectorView: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: fontSize, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.96))
+                .foregroundStyle(isProminent ? palette.onAccent : palette.text)
                 .lineLimit(1)
                 .minimumScaleFactor(0.95)
                 .frame(maxWidth: fillsAvailableWidth ? .infinity : nil, minHeight: height)
@@ -4451,12 +4451,12 @@ struct RightInspectorView: View {
                 .padding(.horizontal, horizontalPadding)
                 .background(
                     RoundedRectangle(cornerRadius: cornerRadius)
-                        .fill(isProminent ? Color.accentColor : Color.white.opacity(0.18))
+                        .fill(isProminent ? palette.accent : palette.button)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: cornerRadius)
                         .stroke(
-                            isProminent ? Color.accentColor.opacity(0.95) : Color.white.opacity(0.16),
+                            isProminent ? palette.accent.opacity(0.95) : palette.border,
                             lineWidth: 1
                         )
                 )
@@ -4475,16 +4475,16 @@ struct RightInspectorView: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: topInspectorControlIconSize, weight: .bold))
-                .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.98))
+                .foregroundStyle(isSelected ? palette.onAccent : palette.text)
                 .frame(width: topInspectorControlButtonWidth, height: topInspectorControlButtonHeight)
                 .background(
                     RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
-                        .fill(isSelected ? Color.accentColor : Color.white.opacity(0.18))
+                        .fill(isSelected ? palette.accent : palette.button)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
                         .stroke(
-                            isSelected ? Color.accentColor.opacity(0.95) : Color.white.opacity(0.16),
+                            isSelected ? palette.accent.opacity(0.95) : palette.border,
                             lineWidth: 1
                         )
                 )
@@ -4504,7 +4504,7 @@ struct RightInspectorView: View {
         HStack(spacing: 8) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.58))
+                .foregroundStyle(palette.muted)
                 .frame(width: 44, alignment: .leading)
 
             Slider(
@@ -4515,7 +4515,7 @@ struct RightInspectorView: View {
 
             Text(valueText)
                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color.white.opacity(0.88))
+                .foregroundStyle(palette.text)
                 .frame(width: 48, alignment: .trailing)
         }
     }
@@ -4552,7 +4552,7 @@ struct RightInspectorView: View {
                     .overlay {
                         Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
                             .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(Color.white.opacity(0.9))
+                            .foregroundStyle(palette.text)
                     }
                     .frame(width: 28, height: 28)
             } else {
@@ -4562,13 +4562,13 @@ struct RightInspectorView: View {
                 } label: {
                     layerThumbnailView(for: layer)
                         .overlay(RoundedRectangle(cornerRadius: 5).stroke(
-                            isActive && viewModel.activeMaskEditingLayerID != layer.id ? Color.accentColor : .clear, lineWidth: 2))
+                            isActive && viewModel.activeMaskEditingLayerID != layer.id ? palette.accent : .clear, lineWidth: 2))
                 }.buttonStyle(.plain).accessibilityLabel("编辑\(layer.name)内容")
                 if layer.mask != nil { MaskThumbnailButton(viewModel: viewModel, layer: layer) }
             }
 
             Circle()
-                .fill((isActive || isSelectedGroup) ? Color.accentColor : Color.white.opacity(0.25))
+                .fill((isActive || isSelectedGroup) ? palette.accent : palette.disabled)
                 .frame(width: 6, height: 6)
 
             if isEditing {
@@ -4578,7 +4578,7 @@ struct RightInspectorView: View {
                 ))
                 .textFieldStyle(.plain)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.92))
+                .foregroundStyle(palette.text)
                 .focused($focusedLayerNameFieldID, equals: layer.id)
                 .onSubmit {
                     commitLayerRename(for: layer.id)
@@ -4592,12 +4592,12 @@ struct RightInspectorView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(layer.name)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.92))
+                        .foregroundStyle(palette.text)
                         .lineLimit(1)
                     if layer.isGroup {
                         Text("\(childCount) 个项目")
                             .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(Color.white.opacity(0.42))
+                            .foregroundStyle(palette.muted)
                     }
                 }
                 .onTapGesture(count: 2) {
@@ -4617,14 +4617,14 @@ struct RightInspectorView: View {
             if layer.isPaintLayer, !layer.isAdjustmentLayer, layer.clipTargetLayerID != nil {
                 Image(systemName: "arrow.down.right.and.arrow.up.left")
                     .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(palette.link)
                     .help("剪贴图层")
             }
 
             if layer.isPaintLayer, let mask = layer.mask {
                 Image(systemName: mask.isEnabled ? "circle.lefthalf.filled" : "circle.dashed")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(viewModel.activeMaskEditingLayerID == layer.id ? Color.accentColor : Color.white.opacity(0.68))
+                    .foregroundStyle(viewModel.activeMaskEditingLayerID == layer.id ? palette.link : palette.muted)
                     .help(mask.isEnabled ? "图层蒙版" : "图层蒙版已停用")
             }
 
@@ -4640,7 +4640,7 @@ struct RightInspectorView: View {
             } label: {
                 Image(systemName: layer.isVisible ? "eye" : "eye.slash")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(layer.isVisible ? Color.white.opacity(0.72) : Color.accentColor)
+                    .foregroundStyle(layer.isVisible ? palette.muted : palette.link)
                     .frame(width: 16, height: 16)
             }
             .buttonStyle(.plain)
@@ -4652,10 +4652,10 @@ struct RightInspectorView: View {
                 } label: {
                     ZStack {
                         RoundedRectangle(cornerRadius: 4)
-                            .fill(layer.locksTransparentPixels ? Color.cyan.opacity(0.95) : Color.white.opacity(0.08))
+                            .fill(layer.locksTransparentPixels ? Color.cyan.opacity(0.95) : palette.button)
                         Text("α")
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(layer.locksTransparentPixels ? Color.black.opacity(0.88) : Color.white.opacity(0.72))
+                            .foregroundStyle(layer.locksTransparentPixels ? Color.black.opacity(0.88) : palette.muted)
                     }
                     .frame(width: 16, height: 16)
                 }
@@ -4668,7 +4668,7 @@ struct RightInspectorView: View {
             } label: {
                 Image(systemName: layer.isLocked ? "lock.fill" : "lock.open")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(layer.isLocked ? Color.orange : Color.white.opacity(0.72))
+                    .foregroundStyle(layer.isLocked ? Color.orange : palette.muted)
                     .frame(width: 16, height: 16)
             }
             .buttonStyle(.plain)
@@ -4678,7 +4678,7 @@ struct RightInspectorView: View {
         .padding(.vertical, 6)
         .padding(.leading, CGFloat(depth) * 12)
         .background(
-            ((isActive || isSelectedGroup) ? Color.accentColor.opacity(0.18) : Color.clear),
+            ((isActive || isSelectedGroup) ? palette.selection : Color.clear),
             in: RoundedRectangle(cornerRadius: 7)
         )
         .contentShape(RoundedRectangle(cornerRadius: 7))
@@ -4803,7 +4803,7 @@ struct RightInspectorView: View {
             .frame(height: 8)
             .overlay(alignment: .center) {
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(Color.accentColor.opacity(layerDropInsertionIndex == insertionIndex ? 0.95 : 0))
+                    .fill(palette.accent.opacity(layerDropInsertionIndex == insertionIndex ? 0.95 : 0))
                     .frame(height: 3)
                     .padding(.horizontal, 6)
             }
@@ -4828,21 +4828,21 @@ struct RightInspectorView: View {
     private func layerActionButton(
         systemImage: String,
         tooltip: String,
-        tint: Color = Color.white.opacity(0.92),
+        tint: Color? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: topInspectorControlIconSize, weight: .semibold))
-                .foregroundStyle(tint)
+                .foregroundStyle(tint ?? palette.text)
                 .frame(width: topInspectorControlButtonWidth, height: topInspectorControlButtonHeight)
                 .background(
                     RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
-                        .fill(Color.white.opacity(0.12))
+                        .fill(palette.button)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
-                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 )
         }
         .buttonStyle(.plain)
@@ -4958,7 +4958,7 @@ struct RightInspectorView: View {
 
             ZStack(alignment: .topLeading) {
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(Color.black.opacity(0.14))
+                    .fill(palette.field)
 
                 Group {
                     if brushTipCanvasDisplayMode == .strokePreview {
@@ -5016,7 +5016,7 @@ struct RightInspectorView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .stroke(
-                    isTipImageDropTarget ? Color.accentColor.opacity(0.9) : Color.white.opacity(0.08),
+                    isTipImageDropTarget ? palette.accent.opacity(0.9) : palette.border,
                     lineWidth: isTipImageDropTarget ? 2 : 1
                 )
         )
@@ -5027,15 +5027,15 @@ struct RightInspectorView: View {
                 } label: {
                     Image(systemName: "trash")
                         .font(.system(size: topInspectorControlIconSize, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(0.72))
+                        .foregroundStyle(palette.muted)
                         .frame(width: topInspectorControlButtonWidth, height: topInspectorControlButtonHeight)
                         .background(
                             RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
-                                .fill(Color.white.opacity(0.10))
+                                .fill(palette.button)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
-                                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                                .stroke(palette.border, lineWidth: 1)
                         )
                 }
                 .buttonStyle(.plain)
@@ -5187,7 +5187,7 @@ struct RightInspectorView: View {
         }
         .padding(16)
         .frame(width: 620, height: 520, alignment: .topLeading)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(palette.dialog)
         .onExitCommand {
             dismissTipImageLibrarySheet(for: target, dismiss: dismiss)
         }
@@ -5286,7 +5286,7 @@ struct RightInspectorView: View {
             if summary.currentBrushUsesPrimary {
                 tipImageLibraryReferenceChip(
                     title: "当前主笔尖",
-                    tint: Color.accentColor,
+                    tint: palette.link,
                     tooltip: "当前主笔尖正在使用这张图片"
                 )
             }
@@ -5555,15 +5555,15 @@ struct RightInspectorView: View {
                 Text(title)
                     .font(.system(size: 11, weight: .semibold))
             }
-            .foregroundStyle(Color.accentColor)
+            .foregroundStyle(palette.link)
             .frame(maxWidth: .infinity, minHeight: 30)
             .background(
                 RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.accentColor.opacity(0.10))
+                    .fill(palette.accent.opacity(0.10))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
-                    .stroke(Color.accentColor.opacity(0.22), lineWidth: 1)
+                    .stroke(palette.accent.opacity(0.22), lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
@@ -5793,8 +5793,8 @@ struct RightInspectorView: View {
         let isApplied = isSelected && preset.brush == viewModel.workspace.toolSession.brush
         let isModified = isSelected && !isApplied
         let strokeColor: Color = isApplied
-            ? Color.accentColor.opacity(0.9)
-            : (isModified ? Color.orange.opacity(0.9) : Color.white.opacity(0.06))
+            ? palette.accent.opacity(0.9)
+            : (isModified ? Color.orange.opacity(0.9) : palette.border)
         let strokeWidth: CGFloat = isSelected ? 1.5 : 1.0
 
         return LongPressDraggableCell(
@@ -5811,7 +5811,7 @@ struct RightInspectorView: View {
         ) {
             ZStack {
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(isApplied ? Color.accentColor.opacity(0.18) : (isModified ? Color.orange.opacity(0.10) : Color.white.opacity(0.03)))
+                    .fill(isApplied ? palette.selection : (isModified ? Color.orange.opacity(0.10) : palette.raised))
                     .overlay {
                         RoundedRectangle(cornerRadius: 10)
                             .stroke(
@@ -5905,7 +5905,7 @@ struct RightInspectorView: View {
         if slotIndex < 4 {
             Text("\(slotIndex + 1)")
                 .font(.system(size: 9, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color.accentColor.opacity(0.95))
+                .foregroundStyle(palette.link.opacity(0.95))
                 .padding(.trailing, 5)
                 .padding(.top, 4)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -6048,6 +6048,7 @@ struct RightInspectorView: View {
 }
 
 struct InspectorPanel<Content: View>: View {
+    @Environment(\.interfacePalette) private var palette
     let title: String
     let fillsAvailableHeight: Bool
     let content: Content
@@ -6067,7 +6068,7 @@ struct InspectorPanel<Content: View>: View {
             if !title.isEmpty {
                 Text(title)
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(0.74))
+                    .foregroundStyle(palette.text)
             }
             content
         }
@@ -6079,10 +6080,10 @@ struct InspectorPanel<Content: View>: View {
         )
         .background(
             RoundedRectangle(cornerRadius: 12)
-                .fill(Color.white.opacity(0.06))
+                .fill(palette.panel)
                 .overlay(
                     RoundedRectangle(cornerRadius: 12)
-                        .stroke(Color.white.opacity(0.06), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 )
         )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))

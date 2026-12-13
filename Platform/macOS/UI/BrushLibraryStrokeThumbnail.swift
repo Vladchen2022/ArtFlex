@@ -26,6 +26,7 @@ private enum BrushLibraryThumbnailLoader {
 }
 
 struct BrushLibraryStrokeThumbnail: View {
+    @Environment(\.interfacePalette) private var palette
     let brush: BrushSettings
     @State private var image: CGImage?
     @State private var didFinish = false
@@ -34,9 +35,11 @@ struct BrushLibraryStrokeThumbnail: View {
         ZStack {
             if let image {
                 Image(decorative: image, scale: 1)
+                    .renderingMode(.template)
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()
+                    .foregroundStyle(palette.text)
             } else if didFinish {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 10))
@@ -57,6 +60,7 @@ struct BrushLibraryStrokeThumbnail: View {
 /// Shared by the drawing library and the profile picker so saved brushes look
 /// the same in both places.
 struct BrushLibraryPresetArtwork: View {
+    @Environment(\.interfacePalette) private var palette
     let preset: BrushPreset
 
     var body: some View {
@@ -72,7 +76,7 @@ struct BrushLibraryPresetArtwork: View {
                     .padding(.leading, cellSide * 0.02)
                     .padding(.top, cellSide * 0.02)
 
-                brushPreviewGlyph(for: preset.brush, maxExtent: glyphSide)
+                brushPreviewGlyph(for: preset.brush, ink: palette.text, maxExtent: glyphSide)
                     .frame(width: glyphSide, height: glyphSide)
                     .padding(.trailing, cellSide * 0.09)
                     .padding(.bottom, cellSide * 0.07)
@@ -121,6 +125,7 @@ func colorForBrushTag(_ tag: BrushColorTag) -> Color {
 
 private func brushPreviewGlyph(
     for brush: BrushSettings,
+    ink: Color,
     maxExtent: Double = 52
 ) -> some View {
     let normalizedSize = min(max(Double(brush.size) / 64.0, 0.22), 1.0)
@@ -139,13 +144,15 @@ private func brushPreviewGlyph(
     return ZStack {
         if let previewImage {
             Image(decorative: previewImage, scale: 1)
+                .renderingMode(.template)
                 .resizable()
                 .interpolation(.high)
                 .scaledToFit()
+                .foregroundStyle(ink)
                 .frame(width: baseExtent, height: baseExtent)
         } else {
             RoundedRectangle(cornerRadius: max(8, baseExtent * 0.22))
-                .fill(Color.white.opacity(0.10))
+                .fill(ink.opacity(0.10))
                 .frame(width: baseExtent, height: baseExtent)
         }
     }

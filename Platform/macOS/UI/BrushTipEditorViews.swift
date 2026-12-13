@@ -9,6 +9,7 @@ struct BrushTipImportCandidate: Identifiable {
 }
 
 struct BrushTipStrokePreview: View {
+    @Environment(\.interfacePalette) private var palette
     let brush: BrushSettings
     let maskData: Data?
 
@@ -24,7 +25,7 @@ struct BrushTipStrokePreview: View {
                 HStack(spacing: 6) {
                     Text(sample.0)
                         .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(0.58))
+                        .foregroundStyle(palette.muted)
                         .frame(width: 14)
 
                     if let image = StageOneBrushPreviewRasterizer.compoundStrokePreviewImage(
@@ -35,23 +36,25 @@ struct BrushTipStrokePreview: View {
                         paintVariationSeed: UInt32(index)
                     ) {
                         Image(decorative: image, scale: 1)
+                            .renderingMode(.template)
                             .resizable()
                             .interpolation(.high)
                             .scaledToFit()
+                            .foregroundStyle(palette.text)
                     } else {
                         Text(maskData == nil ? "当前为程序化圆形笔尖" : "无法生成预览")
                             .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(Color.white.opacity(0.45))
+                            .foregroundStyle(palette.muted)
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 43, maxHeight: 43)
                 .padding(.horizontal, 6)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Color.black.opacity(0.35)))
+                .background(RoundedRectangle(cornerRadius: 7).fill(palette.field))
             }
         }
         .padding(7)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.opacity(0.14))
+        .background(palette.field)
     }
 }
 

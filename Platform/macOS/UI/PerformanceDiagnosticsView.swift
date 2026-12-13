@@ -11,7 +11,7 @@ enum PerformanceDiagnosticsWindow {
             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         created.title = "绘画性能诊断"
         created.isReleasedWhenClosed = false
-        created.contentView = NSHostingView(rootView: PerformanceDiagnosticsView())
+        created.contentView = NSHostingView(rootView: PerformanceDiagnosticsView().artFlexAppearance())
         window = created
         created.center()
         created.makeKeyAndOrderFront(nil)
@@ -19,6 +19,7 @@ enum PerformanceDiagnosticsWindow {
 }
 
 private struct PerformanceDiagnosticsView: View {
+    @Environment(\.interfacePalette) private var palette
     @State private var recording = PerformanceAuditStore.shared.isRecordingEnabled
     @State private var exportError: String?
     var body: some View {
@@ -56,6 +57,7 @@ private struct PerformanceDiagnosticsView: View {
             Text("P95 / P99 用于观察较慢的帧；样本少时不作性能结论。导出文件包含完整采样和构建版本。")
                 .font(.caption).foregroundStyle(.secondary)
         }.padding(24).frame(minWidth: 680, minHeight: 370)
+            .background(palette.dialog)
     }
     private var metrics: [(String, String)] { [
         ("Canvas.inputToPresented", "输入至呈现"), ("Canvas.inputQueueWait", "输入排队"),

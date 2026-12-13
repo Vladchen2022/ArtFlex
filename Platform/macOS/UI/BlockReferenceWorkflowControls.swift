@@ -83,6 +83,7 @@ extension BlockReferenceParameterPanel {
 }
 
 struct BlockReferencePaintingBar: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var viewModel: WorkspaceViewModel
     var body: some View {
         if let scene = viewModel.blockReferenceScene {
@@ -104,10 +105,10 @@ struct BlockReferencePaintingBar: View {
                 Button("返回体块编辑") { viewModel.selectTool(.blockReference) }
             }
             .font(.system(size: 12)).buttonStyle(.borderless)
-            .padding(10).foregroundStyle(.white)
-            .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 10))
+            .padding(10).foregroundStyle(palette.text)
+            .background(palette.dialog.opacity(0.96), in: RoundedRectangle(cornerRadius: 10))
             .frame(maxWidth: 660)
-            .environment(\.colorScheme, .dark)
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(palette.border))
         }
     }
 }

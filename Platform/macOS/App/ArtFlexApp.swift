@@ -19,6 +19,7 @@ struct ArtFlexApp: App {
             if let documents = launchState.documents {
                 DocumentSessionWorkspace(documents: documents, presentationState: presentationState,
                     onCanvasReady: { appDelegate.canvasDidBecomeReady(viewModel: $0) })
+                    .artFlexAppearance()
                     .frame(minWidth: 960, minHeight: 700)
                     .onAppear {
                         appDelegate.documents = documents

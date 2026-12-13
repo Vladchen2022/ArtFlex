@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 
 struct DrawingStatsPanelView: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var controller: DrawingStatsController
 
     var body: some View {
@@ -12,10 +13,10 @@ struct DrawingStatsPanelView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("绘画数据")
                         .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(Color.white)
+                        .foregroundStyle(palette.text)
                     Text(snapshot.currentDocumentName)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.6))
+                        .foregroundStyle(palette.muted)
                         .lineLimit(1)
                 }
 
@@ -42,7 +43,7 @@ struct DrawingStatsPanelView: View {
         }
         .scrollIndicators(.hidden)
         .frame(width: 416, height: 618)
-        .background(Color(red: 0.16, green: 0.16, blue: 0.17))
+        .background(palette.dialog)
     }
 
     private func statsCard(title: String, value: String) -> some View {
@@ -50,10 +51,10 @@ struct DrawingStatsPanelView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.62))
+                    .foregroundStyle(palette.muted)
                 Text(value)
                     .font(.system(size: 16, weight: .bold, design: .rounded))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(palette.text)
                     .monospacedDigit()
             }
             Spacer(minLength: 0)
@@ -62,7 +63,7 @@ struct DrawingStatsPanelView: View {
         .padding(.vertical, 10)
         .background(
             RoundedRectangle(cornerRadius: 10)
-                .fill(Color.white.opacity(0.07))
+                .fill(palette.button)
         )
     }
 
@@ -73,10 +74,10 @@ struct DrawingStatsPanelView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("连续创作 \(snapshot.currentStreak) 天")
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(snapshot.hasActivityToday ? Color.orange : Color.white)
+                    .foregroundStyle(snapshot.hasActivityToday ? Color.orange : palette.text)
                 Text(snapshot.hasActivityToday ? "今日已有有效绘画记录" : "今日尚未记录到有效绘画活动")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.6))
+                    .foregroundStyle(palette.muted)
             }
             Spacer(minLength: 0)
         }
@@ -84,7 +85,7 @@ struct DrawingStatsPanelView: View {
         .padding(.vertical, 10)
         .background(
             RoundedRectangle(cornerRadius: 10)
-                .fill(snapshot.hasActivityToday ? Color.orange.opacity(0.16) : Color.white.opacity(0.07))
+                .fill(snapshot.hasActivityToday ? Color.orange.opacity(0.16) : palette.button)
         )
     }
 
@@ -92,25 +93,25 @@ struct DrawingStatsPanelView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("最近里程碑")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.62))
+                .foregroundStyle(palette.muted)
             if let milestone = snapshot.latestMilestone {
                 Text(milestone.title)
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(palette.text)
                 Text(milestone.detail)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.68))
+                    .foregroundStyle(palette.muted)
             } else {
                 Text("继续创作，第一条里程碑会在这里显示。")
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.68))
+                    .foregroundStyle(palette.muted)
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(
             RoundedRectangle(cornerRadius: 10)
-                .fill(Color.white.opacity(0.07))
+                .fill(palette.button)
         )
     }
 
@@ -121,11 +122,11 @@ struct DrawingStatsPanelView: View {
             HStack {
                 Text("过去 12 周")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.62))
+                    .foregroundStyle(palette.muted)
                 Spacer(minLength: 0)
                 Text("热力图")
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.45))
+                    .foregroundStyle(palette.muted)
             }
 
             HStack(alignment: .top, spacing: 4) {
@@ -133,11 +134,11 @@ struct DrawingStatsPanelView: View {
                     VStack(spacing: 4) {
                         ForEach(week) { entry in
                             RoundedRectangle(cornerRadius: 3)
-                                .fill(Self.heatmapColor(for: entry.duration))
+                                .fill(heatmapColor(for: entry.duration))
                                 .frame(width: 14, height: 14)
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 3)
-                                        .stroke(Color.white.opacity(0.06), lineWidth: 0.5)
+                                        .stroke(palette.border, lineWidth: 0.5)
                                 )
                                 .help("\(Self.formattedDate(entry.date))：\(Self.formattedHeatmapDuration(entry.duration))")
                         }
@@ -149,7 +150,7 @@ struct DrawingStatsPanelView: View {
         .padding(.vertical, 10)
         .background(
             RoundedRectangle(cornerRadius: 10)
-                .fill(Color.white.opacity(0.07))
+                .fill(palette.button)
         )
     }
 
@@ -196,18 +197,18 @@ struct DrawingStatsPanelView: View {
         return "\(year)-\(String(format: "%02d", month))-\(String(format: "%02d", day))"
     }
 
-    private static func heatmapColor(for duration: TimeInterval) -> Color {
+    private func heatmapColor(for duration: TimeInterval) -> Color {
         switch duration {
         case ..<1:
-            return Color.white.opacity(0.05)
+            return palette.raised
         case ..<1800:
-            return Color.accentColor.opacity(0.22)
+            return palette.accent.opacity(0.22)
         case ..<3600:
-            return Color.accentColor.opacity(0.38)
+            return palette.accent.opacity(0.38)
         case ..<7200:
-            return Color.accentColor.opacity(0.58)
+            return palette.accent.opacity(0.58)
         default:
-            return Color.accentColor.opacity(0.82)
+            return palette.accent.opacity(0.82)
         }
     }
 

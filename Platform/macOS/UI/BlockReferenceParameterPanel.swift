@@ -85,6 +85,7 @@ private enum BlockReferenceTransformDetail: String {
 }
 
 struct BlockReferenceParameterPanel: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var viewModel: WorkspaceViewModel
     let presentation: BlockReferencePanelPresentation
     @Binding var selectedTab: BlockReferencePanelTab
@@ -107,8 +108,7 @@ struct BlockReferenceParameterPanel: View {
 
     var body: some View {
         panelContent
-            .foregroundStyle(Color.white.opacity(0.88))
-            .environment(\.colorScheme, .dark)
+            .foregroundStyle(palette.text)
             .alert("替换这张场景快照？", isPresented: Binding(
                 get: { pendingSnapshotReplacement != nil },
                 set: { if !$0 { pendingSnapshotReplacement = nil } }
@@ -156,11 +156,11 @@ struct BlockReferenceParameterPanel: View {
             HStack {
                 Text("工具与参数")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.92))
+                    .foregroundStyle(palette.text)
                 Spacer()
                 Text(selectedTab.displayName)
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(Color.white.opacity(0.5))
+                    .foregroundStyle(palette.muted)
             }
 
             Picker("3D 面板", selection: $selectedTab) {
@@ -174,7 +174,7 @@ struct BlockReferenceParameterPanel: View {
 
             Text(contextInstruction(scene))
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.72))
+                .foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
 
             if scene.display.isFrozen {
@@ -239,8 +239,7 @@ struct BlockReferenceParameterPanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(Color.white.opacity(0.88))
-        .environment(\.colorScheme, .dark)
+        .foregroundStyle(palette.text)
     }
 
     private var buildOperationControls: some View {
@@ -257,12 +256,12 @@ struct BlockReferenceParameterPanel: View {
             .toggleStyle(.switch)
             .controlSize(.small)
             .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Color.white.opacity(0.82))
+            .foregroundStyle(palette.text)
             .help("开启后，选择基础体块并在现有体块表面拖动，即以该表面作为本次工作面")
 
             Text("从体块库选择素材；在画布工作面拖出基面，再拖拉高度。")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.46))
+                .foregroundStyle(palette.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -272,11 +271,11 @@ struct BlockReferenceParameterPanel: View {
             HStack {
                 Text("体块库")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.92))
+                    .foregroundStyle(palette.text)
                 Spacer()
                 Text("选择后在画布创建")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.42))
+                    .foregroundStyle(palette.muted)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -350,7 +349,7 @@ struct BlockReferenceParameterPanel: View {
                 if modules.isEmpty {
                     Text("此类目为空。选中场景体块后，在“场景对象”中右键存入这里。")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.42))
+                        .foregroundStyle(palette.muted)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, minHeight: 58, alignment: .topLeading)
                 } else {
@@ -365,8 +364,7 @@ struct BlockReferenceParameterPanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(Color.white.opacity(0.88))
-        .environment(\.colorScheme, .dark)
+        .foregroundStyle(palette.text)
         .alert("新建体块类目", isPresented: $isNewModuleCategoryAlertPresented) {
             TextField("例如：交通工具", text: $newModuleCategoryName)
             Button("取消", role: .cancel) {}
@@ -411,10 +409,10 @@ struct BlockReferenceParameterPanel: View {
                 .lineLimit(1)
                 .padding(.horizontal, 9)
                 .frame(minHeight: 24)
-                .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.7))
+                .foregroundStyle(isSelected ? palette.onAccent : palette.muted)
                 .background(
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(isSelected ? Color.accentColor : Color.white.opacity(0.07))
+                        .fill(isSelected ? palette.accent : palette.button)
                 )
         }
         .buttonStyle(.plain)
@@ -435,7 +433,7 @@ struct BlockReferenceParameterPanel: View {
         VStack(alignment: .leading, spacing: 9) {
             objectList(scene, showsTitle: false, maximumHeight: 330)
             Spacer(minLength: 0)
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(palette.divider)
             objectManagerActions(scene)
             moduleBasePointControls(scene)
         }
@@ -446,8 +444,7 @@ struct BlockReferenceParameterPanel: View {
             alignment: .topLeading
         )
         .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(Color.white.opacity(0.88))
-        .environment(\.colorScheme, .dark)
+        .foregroundStyle(palette.text)
         .alert("保存到体块库", isPresented: $isModuleNameAlertPresented) {
             TextField("模块名称", text: $pendingModuleName)
             Button("取消", role: .cancel) {
@@ -513,7 +510,7 @@ struct BlockReferenceParameterPanel: View {
 
     private func moduleBasePointControls(_ scene: BlockReferenceScene) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(palette.divider)
             HStack(spacing: 6) {
                 Button {
                     viewModel.beginPickingBlockReferenceModuleBasePoint()
@@ -532,7 +529,7 @@ struct BlockReferenceParameterPanel: View {
                  ? "已设置：载入模块时此点落在活动工作面原点"
                  : "默认使用所选体块中心作为模块基准点")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.43))
+                .foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -552,7 +549,7 @@ struct BlockReferenceParameterPanel: View {
                     if !selection.isEmpty {
                         Text("已选 \(selection.count)")
                             .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(palette.link)
                     }
                 }
             }
@@ -560,7 +557,7 @@ struct BlockReferenceParameterPanel: View {
             if scene.objects.isEmpty {
                 Text("暂无体块；从体块库选择素材后在画布拖建。")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.38))
+                    .foregroundStyle(palette.muted)
                     .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
             } else {
                 ScrollView {
@@ -620,25 +617,25 @@ struct BlockReferenceParameterPanel: View {
                             .lineLimit(1)
                         Text(object.geometryDisplayName)
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(Color.white.opacity(0.38))
+                            .foregroundStyle(palette.muted)
                     }
                     Spacer(minLength: 4)
                     if isActive {
                         Circle()
-                            .fill(Color.accentColor)
+                            .fill(palette.accent)
                             .frame(width: 6, height: 6)
                     }
                 }
-                .foregroundStyle(Color.white.opacity(object.isVisible ? 0.88 : 0.38))
+                .foregroundStyle(object.isVisible ? palette.text : palette.muted)
                 .padding(.horizontal, 7)
                 .frame(maxWidth: .infinity, minHeight: 34)
                 .background(
                     RoundedRectangle(cornerRadius: 7)
-                        .fill(isSelected ? Color.accentColor.opacity(isActive ? 0.28 : 0.14) : Color.white.opacity(0.045))
+                        .fill(isSelected ? palette.accent.opacity(isActive ? 0.28 : 0.14) : palette.raised)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 7)
-                        .stroke(isActive ? Color.accentColor.opacity(0.9) : Color.clear, lineWidth: 1)
+                        .stroke(isActive ? palette.accent.opacity(0.9) : Color.clear, lineWidth: 1)
                 )
                 .contentShape(Rectangle())
             }
@@ -770,12 +767,12 @@ struct BlockReferenceParameterPanel: View {
             .toggleStyle(.switch)
             .controlSize(.small)
             .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Color.white.opacity(0.82))
+            .foregroundStyle(palette.text)
 
             HStack(spacing: 8) {
                 Text("模式")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.72))
+                    .foregroundStyle(palette.muted)
                 Picker("模式", selection: Binding(
                     get: { scene.display.mode },
                     set: { viewModel.setBlockReferenceDisplayMode($0) }
@@ -847,7 +844,7 @@ struct BlockReferenceParameterPanel: View {
                 HStack(spacing: 7) {
                     Text("移动工作面")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.68))
+                        .foregroundStyle(palette.muted)
                     Picker("世界轴", selection: $workingPlaneMoveAxis) {
                         ForEach(BlockReferenceAxis.allCases, id: \.self) { axis in
                             Text(axis.displayName).tag(axis)
@@ -883,14 +880,14 @@ struct BlockReferenceParameterPanel: View {
                 .disabled(abs(workingPlaneMoveDistance) <= 0.000_001)
                 Text("按世界 X/Y/Z 轴平移工作面；斜面沿自身法线移动仍使用下方“网格偏移”。")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.42))
+                    .foregroundStyle(palette.muted)
             }
         }
     }
 
     private func selectedObjectControls(_ object: BlockReferenceObject) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(palette.divider)
             HStack {
                 sectionTitle("所选 \(object.name)")
                 Spacer()
@@ -930,7 +927,7 @@ struct BlockReferenceParameterPanel: View {
             } else {
                 Text(fixedModuleEditingDescription(object.moduleKind))
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.46))
+                    .foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -972,7 +969,7 @@ struct BlockReferenceParameterPanel: View {
 
     private func multipleSelectionControls(activeObject: BlockReferenceObject) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(palette.divider)
             HStack {
                 sectionTitle("已选 \(viewModel.selectedBlockReferenceObjectIDs.count) 个 · 活动：\(activeObject.name)")
                 Spacer()
@@ -998,14 +995,14 @@ struct BlockReferenceParameterPanel: View {
             }
             Text("组合变换以所选体块中心为枢轴；尺寸仍需单独选择体块调整。")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.42))
+                .foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private func booleanControls(activeObject: BlockReferenceObject) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(palette.divider)
             HStack {
                 sectionTitle("布尔 · 主体：\(activeObject.name)")
                 Spacer()
@@ -1028,7 +1025,7 @@ struct BlockReferenceParameterPanel: View {
 
             Text("减去方向：活动对象 − 另一个对象；结果替换两个源体块，可撤销。")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.42))
+                .foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -1041,15 +1038,15 @@ struct BlockReferenceParameterPanel: View {
                 Button("移动 G") {
                     viewModel.beginBlockReferenceNumericTransform(.move)
                 }
-                .tint(transform?.kind == .move ? Color.accentColor : Color.gray)
+                .tint(transform?.kind == .move ? palette.link : Color.gray)
                 Button("旋转 R") {
                     viewModel.beginBlockReferenceNumericTransform(.rotate)
                 }
-                .tint(transform?.kind == .rotate ? Color.accentColor : Color.gray)
+                .tint(transform?.kind == .rotate ? palette.link : Color.gray)
                 Button("缩放 S") {
                     viewModel.beginBlockReferenceNumericTransform(.scale)
                 }
-                .tint(transform?.kind == .scale ? Color.accentColor : Color.gray)
+                .tint(transform?.kind == .scale ? palette.link : Color.gray)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -1057,7 +1054,7 @@ struct BlockReferenceParameterPanel: View {
             HStack(spacing: 7) {
                 Text("坐标")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.55))
+                    .foregroundStyle(palette.muted)
                 Picker("", selection: Binding(
                     get: { viewModel.blockReferenceEditorState.gizmoCoordinateSpace },
                     set: { viewModel.setBlockReferenceGizmoCoordinateSpace($0) }
@@ -1080,7 +1077,7 @@ struct BlockReferenceParameterPanel: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .tint(transform.axis == nil ? Color.accentColor : Color.gray)
+                        .tint(transform.axis == nil ? palette.link : Color.gray)
                     }
                     ForEach(BlockReferenceAxis.allCases, id: \.self) { axis in
                         Button(axis.displayName) {
@@ -1108,7 +1105,7 @@ struct BlockReferenceParameterPanel: View {
                 .controlSize(.small)
                 Text("Blender 轴规则：G/R/S → X 为世界轴；再按一次 X（XX）切到局部轴。Y、Z 同理。")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.62))
+                    .foregroundStyle(palette.muted)
             }
         }
     }
@@ -1212,7 +1209,7 @@ struct BlockReferenceParameterPanel: View {
 
             Text("红 X 与绿 Y 应优先取自同一个目标桌面或地面，交点区域用于自动定位工作面；蓝 Z 使用场景竖直边。也可手动拾取工作面中心。")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.58))
+                .foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -1222,13 +1219,13 @@ struct BlockReferenceParameterPanel: View {
         case .stable: return .green
         case .approximate: return .yellow
         case .poor: return .orange
-        case nil: return Color.white.opacity(0.42)
+        case nil: return palette.muted
         }
     }
 
     private func cameraControls(_ camera: BlockReferenceCamera) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(palette.divider)
             HStack {
                 sectionTitle("摄像机")
                 Spacer()
@@ -1299,7 +1296,7 @@ struct BlockReferenceParameterPanel: View {
 
             Text("中键环绕 · ⇧中键平移 · ⌃中键/滚轮缩放 · Home 全部 · 小键盘 1/3/7 视图")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.42))
+                .foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -1313,7 +1310,7 @@ struct BlockReferenceParameterPanel: View {
             : [.pivot, .organization, .array]
         let visibleDetail = expandedTransformDetail.flatMap { details.contains($0) ? $0 : nil }
         return VStack(alignment: .leading, spacing: 8) {
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(palette.divider)
             HStack(spacing: 5) {
                 ForEach(details, id: \.self) { detail in
                     transformDetailButton(
@@ -1343,7 +1340,7 @@ struct BlockReferenceParameterPanel: View {
             } else {
                 Text("枢轴、组织和阵列按需展开；同一时间只显示一组高级参数。")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.4))
+                    .foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -1366,7 +1363,7 @@ struct BlockReferenceParameterPanel: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
-        .tint(isSelected ? Color.accentColor : Color.gray)
+        .tint(isSelected ? palette.link : Color.gray)
     }
 
     @ViewBuilder
@@ -1416,7 +1413,7 @@ struct BlockReferenceParameterPanel: View {
             HStack(spacing: 6) {
                 Text("镜像")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.55))
+                    .foregroundStyle(palette.muted)
                 ForEach(BlockReferenceAxis.allCases, id: \.self) { axis in
                     Button(axis.displayName) { viewModel.mirrorSelectedBlockReferenceObjects(axis: axis) }
                         .tint(axisColor(axis))
@@ -1424,7 +1421,7 @@ struct BlockReferenceParameterPanel: View {
                 Spacer()
                 Text("⌃M → 轴")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.38))
+                    .foregroundStyle(palette.muted)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -1438,7 +1435,7 @@ struct BlockReferenceParameterPanel: View {
                 .font(.system(size: 11, weight: .medium))
             HStack(spacing: 7) {
                 Text("阵列轴")
-                    .foregroundStyle(Color.white.opacity(0.72))
+                    .foregroundStyle(palette.muted)
                 Picker("阵列轴", selection: $arrayAxis) {
                     ForEach(BlockReferenceAxis.allCases, id: \.self) { Text($0.displayName).tag($0) }
                 }
@@ -1482,7 +1479,7 @@ struct BlockReferenceParameterPanel: View {
 
     private func referenceConstructionControls(_ scene: BlockReferenceScene) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(palette.divider)
             sectionTitle("构造辅助")
             HStack(spacing: 6) {
                 ForEach(BlockReferenceAxis.allCases, id: \.self) { axis in
@@ -1509,7 +1506,7 @@ struct BlockReferenceParameterPanel: View {
                     .controlSize(.small)
             }
 
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(palette.divider)
             sectionTitle("剖切观察")
             HStack(spacing: 12) {
                 Toggle("启用", isOn: Binding(
@@ -1526,10 +1523,10 @@ struct BlockReferenceParameterPanel: View {
             .font(.system(size: 11, weight: .medium))
             Text("剖切面取自当前工作面；用“取工作面”后开启即可检查遮挡结构。")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.42))
+                .foregroundStyle(palette.muted)
 
             if !scene.measurements.isEmpty {
-                Divider().overlay(Color.white.opacity(0.08))
+                Divider().overlay(palette.divider)
                 sectionTitle("测量")
                 ForEach(scene.measurements) { measurement in
                     let delta = measurement.end - measurement.start
@@ -1538,7 +1535,7 @@ struct BlockReferenceParameterPanel: View {
                         measurement.length, delta.x, delta.y, delta.z
                     ))
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(Color.white.opacity(0.66))
+                    .foregroundStyle(palette.muted)
                 }
             }
         }
@@ -1546,7 +1543,7 @@ struct BlockReferenceParameterPanel: View {
 
     private func objectStyleControls(_ object: BlockReferenceObject) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(palette.divider)
             sectionTitle("对象显示")
             Picker("色标", selection: Binding(
                 get: { object.style.colorTag },
@@ -1597,7 +1594,7 @@ struct BlockReferenceParameterPanel: View {
 
     private func perspectiveLineControls(_ scene: BlockReferenceScene) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(palette.divider)
             sectionTitle("体块棱边透视")
             HStack(spacing: 6) {
                 Button(scene.display.showsPerspectiveGuides ? "隐藏实时线" : "显示实时线") {
@@ -1629,7 +1626,7 @@ struct BlockReferenceParameterPanel: View {
                 ? "正交投影没有有限消失点；先切换为透视投影。"
                 : "实时线直接延长活动体块的实际棱边，并随相机与体块同步；冻结后才成为可独立编辑的二维辅助。")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.62))
+                .foregroundStyle(palette.muted)
         }
     }
 
@@ -1677,7 +1674,7 @@ struct BlockReferenceParameterPanel: View {
 
     private func sceneSnapshotControls(_ scene: BlockReferenceScene) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(palette.divider)
             HStack {
                 sectionTitle("场景快照 · 最多 6 个")
                 Spacer()
@@ -1709,7 +1706,7 @@ struct BlockReferenceParameterPanel: View {
             }
             Text("工程保存会同时保存画布、体块场景、视角槽和场景快照。")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.42))
+                .foregroundStyle(palette.muted)
         }
     }
 
@@ -1867,7 +1864,7 @@ struct BlockReferenceParameterPanel: View {
     private func emptyTabHint(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Color.white.opacity(0.42))
+            .foregroundStyle(palette.muted)
             .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
     }
 
@@ -1901,10 +1898,10 @@ struct BlockReferenceParameterPanel: View {
                     .frame(maxWidth: .infinity, minHeight: 36)
                 }
             }
-            .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.72))
+            .foregroundStyle(isSelected ? palette.onAccent : palette.muted)
             .background(
                 RoundedRectangle(cornerRadius: 7)
-                    .fill(isSelected ? Color.accentColor.opacity(0.76) : Color.white.opacity(0.07))
+                    .fill(isSelected ? palette.accent : palette.button)
             )
         }
         .buttonStyle(.plain)
@@ -1922,10 +1919,10 @@ struct BlockReferenceParameterPanel: View {
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, minHeight: 30)
-            .foregroundStyle(Color.white.opacity(0.78))
+            .foregroundStyle(palette.text)
             .background(
                 RoundedRectangle(cornerRadius: 7)
-                    .fill(Color.white.opacity(0.07))
+                    .fill(palette.button)
             )
         }
         .buttonStyle(.plain)
@@ -1945,16 +1942,16 @@ struct BlockReferenceParameterPanel: View {
                         .lineLimit(1)
                     Text("\(asset.templateObjects.count) 个体块")
                         .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(Color.white.opacity(0.4))
+                        .foregroundStyle(palette.muted)
                 }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, minHeight: 34)
-            .foregroundStyle(Color.white.opacity(0.78))
+            .foregroundStyle(palette.text)
             .background(
                 RoundedRectangle(cornerRadius: 7)
-                    .fill(Color.white.opacity(0.07))
+                    .fill(palette.button)
             )
         }
         .buttonStyle(.plain)
@@ -1999,7 +1996,7 @@ struct BlockReferenceParameterPanel: View {
     private func sectionTitle(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(Color.white.opacity(0.68))
+            .foregroundStyle(palette.muted)
     }
 
     private func parameterSlider(
@@ -2011,7 +2008,7 @@ struct BlockReferenceParameterPanel: View {
         HStack(spacing: 8) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.58))
+                .foregroundStyle(palette.muted)
                 .frame(width: 44, alignment: .leading)
             Slider(
                 value: value,
@@ -2022,13 +2019,14 @@ struct BlockReferenceParameterPanel: View {
             )
             Text(valueText)
                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color.white.opacity(0.88))
+                .foregroundStyle(palette.text)
                 .frame(width: 48, alignment: .trailing)
         }
     }
 }
 
 private struct TripleBlockNumberFields: View {
+    @Environment(\.interfacePalette) private var palette
     let title: String
     let labels: [String]
     let values: [Double]
@@ -2041,7 +2039,7 @@ private struct TripleBlockNumberFields: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.55))
+                .foregroundStyle(palette.muted)
             HStack(spacing: 5) {
                 ForEach(0..<min(labels.count, values.count), id: \.self) { index in
                     BlockNumberField(
@@ -2063,6 +2061,7 @@ private struct TripleBlockNumberFields: View {
 }
 
 private struct BlockNumberField: View {
+    @Environment(\.interfacePalette) private var palette
     let label: String
     let value: Double
     let scrubSensitivity: Double
@@ -2077,7 +2076,7 @@ private struct BlockNumberField: View {
         HStack(spacing: 3) {
             Text(label)
                 .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(Color.white.opacity(0.45))
+                .foregroundStyle(palette.muted)
             BlockScrubbableNumberTextField(
                 text: $text,
                 value: value,

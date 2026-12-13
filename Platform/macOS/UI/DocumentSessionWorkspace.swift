@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct DocumentSessionWorkspace: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var documents: DocumentSessionController
     let presentationState: AppPresentationState
     let onCanvasReady: (WorkspaceViewModel) -> Void
@@ -22,7 +23,7 @@ struct DocumentSessionWorkspace: View {
                                 Button { documents.close(session.id) } label: { Image(systemName: "xmark").font(.system(size: 9)) }
                                     .buttonStyle(.plain).accessibilityLabel("关闭文档 \(session.model.workspace.document.metadata.name)")
                             }.padding(.horizontal, 12).padding(.vertical, 8)
-                                .background(documents.activeID == session.id ? Color.accentColor.opacity(0.3) : Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+                                .background(documents.activeID == session.id ? palette.selection : palette.raised, in: RoundedRectangle(cornerRadius: 5))
                                 .contextMenu {
                                     if session.id != documents.activeID {
                                         Button("将当前图层复制到此文档") { documents.copyActiveLayer(to: session.id) }
@@ -32,7 +33,7 @@ struct DocumentSessionWorkspace: View {
                                 }
                         }
                     }.padding(4)
-                }.frame(height: 36).background(Color.black.opacity(0.25))
+                }.frame(height: 36).background(palette.header)
             }
             MainWindowView(viewModel: documents.active, presentationState: presentationState,
                 onCanvasReady: { onCanvasReady(documents.active) }).id(documents.activeID)

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct CompoundBrushSaveSheet: View {
+    @Environment(\.interfacePalette) private var palette
     let brush: BrushSettings
     let library: BrushLibraryState
     let onSave: (String, BrushColorTag?, String?, Bool) -> Void
@@ -70,7 +71,7 @@ struct CompoundBrushSaveSheet: View {
                 Text("颜色标记")
                     .font(.system(size: 11, weight: .semibold))
                 HStack(spacing: 9) {
-                    colorTagButton(nil, color: Color.white.opacity(0.22), label: "无")
+                    colorTagButton(nil, color: palette.disabled, label: "无")
                     ForEach(BrushColorTag.allCases, id: \.self) { tag in
                         colorTagButton(tag, color: tag.color, label: tag.displayName)
                     }
@@ -116,9 +117,8 @@ struct CompoundBrushSaveSheet: View {
         }
         .padding(20)
         .frame(width: 470)
-        .foregroundStyle(Color.white.opacity(0.92))
-        .background(Color(red: 0.10, green: 0.10, blue: 0.11))
-        .preferredColorScheme(.dark)
+        .foregroundStyle(palette.text)
+        .background(palette.dialog)
     }
 
     private func colorTagButton(
@@ -133,7 +133,7 @@ struct CompoundBrushSaveSheet: View {
                 .fill(color)
                 .frame(width: 20, height: 20)
                 .overlay(
-                    Circle().stroke(selectedColorTag == tag ? Color.accentColor : Color.white.opacity(0.16), lineWidth: 2)
+                    Circle().stroke(selectedColorTag == tag ? palette.accent : palette.border, lineWidth: 2)
                 )
                 .overlay {
                     if selectedColorTag == tag {

@@ -19,6 +19,7 @@ struct NavigatorPreviewContainer: View {
 }
 
 private struct NavigatorPreviewPanel: View {
+    @Environment(\.interfacePalette) private var palette
     let sceneSnapshot: CanvasSceneSnapshot
     let redrawRevision: UInt64
     let visibleCanvasPolygon: [CanvasPoint]?
@@ -42,7 +43,7 @@ private struct NavigatorPreviewPanel: View {
 
             ZStack(alignment: .topLeading) {
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(Color.black.opacity(0.14))
+                    .fill(palette.field)
 
                 MetalCanvasHost(readOnly: viewModel, sceneSnapshot: sceneSnapshot, redrawRevision: redrawRevision)
                 .id(viewModel.documentRenderGeneration)
@@ -99,7 +100,7 @@ private struct NavigatorPreviewPanel: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                .stroke(palette.border, lineWidth: 1)
         )
     }
 
@@ -119,6 +120,7 @@ private struct NavigatorPreviewPanel: View {
 }
 
 private struct NavigatorVisibleRegionOverlay: View {
+    @Environment(\.interfacePalette) private var palette
     let polygon: [CanvasPoint]
     let presentation: CanvasPresentation
     let canvasSize: CanvasSize
@@ -134,12 +136,12 @@ private struct NavigatorVisibleRegionOverlay: View {
             path.closeSubpath()
         }
         regionPath
-            .fill(Color.accentColor.opacity(isDragging ? 0.16 : 0.08))
+            .fill(palette.accent.opacity(isDragging ? 0.16 : 0.08))
             .overlay(
                 regionPath.stroke(Color.black.opacity(0.72), lineWidth: 3)
             )
             .overlay(
-                regionPath.stroke(Color.accentColor.opacity(0.98), lineWidth: isDragging ? 2 : 1.5)
+                regionPath.stroke(palette.accent.opacity(0.98), lineWidth: isDragging ? 2 : 1.5)
             )
     }
 

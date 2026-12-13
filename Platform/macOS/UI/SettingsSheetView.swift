@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SettingsSheetView: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var settings: AppShortcutSettingsStore
     let onClose: () -> Void
 
@@ -15,6 +16,13 @@ struct SettingsSheetView: View {
 
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 18) {
+                    settingsSection(
+                        title: "外观",
+                        subtitle: "选择界面主题后立即生效并自动保存。画稿和导出颜色保持不变。"
+                    ) {
+                        InterfaceThemePicker()
+                    }
+
                     settingsSection(
                         title: "快捷键",
                         subtitle: "可调整工具栏、HUD 拾色器和仿真油画笔快捷键。"
@@ -82,7 +90,7 @@ struct SettingsSheetView: View {
                                     VStack(alignment: .leading, spacing: 10) {
                                         Text("沾色")
                                             .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(Color.white.opacity(0.72))
+                                            .foregroundStyle(palette.muted)
                                         ShortcutEditorRow(
                                             shortcut: Binding(
                                                 get: { settings.oilPaintLoadShortcut },
@@ -93,11 +101,11 @@ struct SettingsSheetView: View {
                                             )
                                         )
 
-                                        Divider().overlay(Color.white.opacity(0.08))
+                                        Divider().overlay(palette.divider)
 
                                         Text("洗笔")
                                             .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(Color.white.opacity(0.72))
+                                            .foregroundStyle(palette.muted)
                                         ShortcutEditorRow(
                                             shortcut: Binding(
                                                 get: { settings.oilPaintWashShortcut },
@@ -122,7 +130,7 @@ struct SettingsSheetView: View {
             }
         }
         .frame(width: 920, height: 620, alignment: .topLeading)
-        .background(Color(red: 0.12, green: 0.12, blue: 0.13))
+        .background(palette.dialog)
     }
 
     private var header: some View {
@@ -130,10 +138,10 @@ struct SettingsSheetView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("设置")
                     .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(0.96))
-                Text("当前先提供快捷键设置，后续可继续扩展。")
+                    .foregroundStyle(palette.text)
+                Text("外观与快捷键")
                     .font(.system(size: 12))
-                    .foregroundStyle(Color.white.opacity(0.58))
+                    .foregroundStyle(palette.muted)
             }
 
             Spacer(minLength: 0)
@@ -143,20 +151,20 @@ struct SettingsSheetView: View {
             }
             .buttonStyle(.plain)
             .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(Color.white.opacity(0.92))
+            .foregroundStyle(palette.onAccent)
             .padding(.horizontal, 12)
             .frame(height: 28)
             .background(
                 RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.accentColor.opacity(0.92))
+                    .fill(palette.accent)
             )
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 16)
-        .background(Color.white.opacity(0.04))
+        .background(palette.header)
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(Color.white.opacity(0.08))
+                .fill(palette.button)
                 .frame(height: 1)
         }
     }
@@ -165,21 +173,21 @@ struct SettingsSheetView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("说明")
                 .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(Color.white.opacity(0.9))
+                .foregroundStyle(palette.text)
 
             Text("重复分配不会自动交换。发生冲突时会在上方明确提示，请手动修改其中一个快捷键。")
                 .font(.system(size: 12))
-                .foregroundStyle(Color.white.opacity(0.62))
+                .foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 12)
-                .fill(Color.white.opacity(0.04))
+                .fill(palette.raised)
                 .overlay(
                     RoundedRectangle(cornerRadius: 12)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 )
         )
     }
@@ -193,10 +201,10 @@ struct SettingsSheetView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(0.94))
+                    .foregroundStyle(palette.text)
                 Text(subtitle)
                     .font(.system(size: 12))
-                    .foregroundStyle(Color.white.opacity(0.58))
+                    .foregroundStyle(palette.muted)
             }
 
             content()
@@ -212,10 +220,10 @@ struct SettingsSheetView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(0.92))
+                    .foregroundStyle(palette.text)
                 Text(description)
                     .font(.system(size: 12))
-                    .foregroundStyle(Color.white.opacity(0.58))
+                    .foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -225,10 +233,10 @@ struct SettingsSheetView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 12)
-                .fill(Color.white.opacity(0.06))
+                .fill(palette.panel)
                 .overlay(
                     RoundedRectangle(cornerRadius: 12)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 )
         )
     }
@@ -242,6 +250,7 @@ struct SettingsSheetView: View {
 }
 
 private struct ShortcutEditorRow: View {
+    @Environment(\.interfacePalette) private var palette
     @Binding var shortcut: AppKeyboardShortcut
 
     var body: some View {
@@ -264,7 +273,7 @@ private struct ShortcutEditorRow: View {
             HStack(spacing: 10) {
                 Text("主按键")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.74))
+                    .foregroundStyle(palette.text)
 
                 Picker("主按键", selection: Binding(
                     get: { shortcut.normalizedKey },
@@ -281,7 +290,7 @@ private struct ShortcutEditorRow: View {
 
                 Text("当前：\(shortcut.displayString)")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.88))
+                    .foregroundStyle(palette.text)
             }
         }
     }
@@ -290,16 +299,16 @@ private struct ShortcutEditorRow: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(isOn ? 0.98 : 0.72))
+                .foregroundStyle(isOn ? palette.onAccent : palette.muted)
                 .padding(.horizontal, 10)
                 .frame(height: 26)
                 .background(
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(isOn ? Color.accentColor.opacity(0.92) : Color.white.opacity(0.08))
+                        .fill(isOn ? palette.accent : palette.button)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
-                        .stroke(isOn ? Color.accentColor.opacity(0.95) : Color.white.opacity(0.08), lineWidth: 1)
+                        .stroke(isOn ? palette.accent.opacity(0.95) : palette.border, lineWidth: 1)
                 )
         }
         .buttonStyle(.plain)
@@ -307,6 +316,7 @@ private struct ShortcutEditorRow: View {
 }
 
 private struct ToolShortcutEditorRow: View {
+    @Environment(\.interfacePalette) private var palette
     let title: String
     let shortcutKey: String
     let onCommit: (String) -> Void
@@ -315,7 +325,7 @@ private struct ToolShortcutEditorRow: View {
         HStack(spacing: 10) {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.84))
+                .foregroundStyle(palette.text)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -329,20 +339,20 @@ private struct ToolShortcutEditorRow: View {
                 HStack(spacing: 6) {
                     Text(shortcutKey)
                         .font(.system(size: 12, weight: .bold, design: .rounded))
-                        .foregroundStyle(Color.white.opacity(0.92))
+                        .foregroundStyle(palette.text)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(0.5))
+                        .foregroundStyle(palette.muted)
                 }
                 .padding(.horizontal, 10)
                 .frame(width: 76, height: 28)
                 .background(
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.white.opacity(0.07))
+                        .fill(palette.field)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 )
             }
             .menuStyle(.borderlessButton)
@@ -351,7 +361,7 @@ private struct ToolShortcutEditorRow: View {
         .frame(height: 38)
         .background(
             RoundedRectangle(cornerRadius: 10)
-                .fill(Color.white.opacity(0.04))
+                .fill(palette.raised)
         )
     }
 }

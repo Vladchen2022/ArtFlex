@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct RecoverableDocumentsSheet: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var documents: DocumentSessionController
     @Environment(\.dismiss) private var dismiss
 
@@ -38,6 +39,7 @@ struct RecoverableDocumentsSheet: View {
         }
         .padding(20)
         .frame(width: 380)
+        .background(palette.dialog)
     }
 }
 
@@ -65,6 +67,7 @@ struct RecentProjectsMenu: View {
 }
 
 struct RecoveryProjectPopover: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var model: WorkspaceViewModel
     @ObservedObject private var access: ProjectAccessController
     @Environment(\.dismiss) private var dismiss
@@ -90,6 +93,7 @@ struct RecoveryProjectPopover: View {
                 Spacer()
                 Button("丢弃恢复副本", role: .destructive) { dismiss(); model.discardAutosavedProject() }
             }
-        }.padding(18).frame(width: 300).onAppear { model.inspectRecoveryProject() }
+        }.padding(18).frame(width: 300)
+            .background(palette.dialog).onAppear { model.inspectRecoveryProject() }
     }
 }

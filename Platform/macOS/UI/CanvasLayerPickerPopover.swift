@@ -54,6 +54,7 @@ final class CanvasLayerPickerModel: ObservableObject {
 }
 
 private struct CanvasLayerPickerContent: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var model: CanvasLayerPickerModel
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -62,9 +63,9 @@ private struct CanvasLayerPickerContent: View {
                 Spacer()
                 Button("关闭") { model.close?() }.keyboardShortcut(.cancelAction)
             }
-            Text("从上到下排列 · 悬停预览，点击选择").font(.caption).foregroundStyle(.secondary)
+            Text("从上到下排列 · 悬停预览，点击选择").font(.caption).foregroundStyle(palette.muted)
             if model.isLoading { ProgressView("正在查找…").frame(maxWidth: .infinity) }
-            else if model.candidates.isEmpty && model.error == nil { Text("此处没有可见图层内容").foregroundStyle(.secondary) }
+            else if model.candidates.isEmpty && model.error == nil { Text("此处没有可见图层内容").foregroundStyle(palette.muted) }
             if let error = model.error { Text(error).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             if !model.candidates.isEmpty {
                 ScrollView {
@@ -75,13 +76,13 @@ private struct CanvasLayerPickerContent: View {
                                     preview(candidate.id).frame(width: 44, height: 44)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(candidate.name).lineLimit(1)
-                                        if !candidate.groupPath.isEmpty { Text(candidate.groupPath).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-                                        if candidate.isEditableFill { Text("可编辑填充").font(.caption2).foregroundStyle(.secondary) }
+                                        if !candidate.groupPath.isEmpty { Text(candidate.groupPath).font(.caption).foregroundStyle(palette.muted).lineLimit(2) }
+                                        if candidate.isEditableFill { Text("可编辑填充").font(.caption2).foregroundStyle(palette.muted) }
                                     }
                                     Spacer(minLength: 2)
                                     if candidate.isLocked { Image(systemName: "lock.fill").help("图层已锁定，选择不会自动解锁") }
                                 }.padding(5).contentShape(Rectangle())
-                                    .background(model.hoveredID == candidate.id ? Color.accentColor.opacity(0.18) : .clear)
+                                    .background(model.hoveredID == candidate.id ? palette.selection : .clear)
                                     .clipShape(RoundedRectangle(cornerRadius: 5))
                             }.buttonStyle(.plain)
                                 .accessibilityLabel("选择图层 \(candidate.name)\(candidate.isLocked ? "，已锁定" : "")")
@@ -93,10 +94,11 @@ private struct CanvasLayerPickerContent: View {
                 if let id = model.hoveredID {
                     Divider()
                     preview(id).frame(maxWidth: .infinity).frame(height: 150)
-                    Text("单层内容预览").font(.caption2).foregroundStyle(.secondary)
+                    Text("单层内容预览").font(.caption2).foregroundStyle(palette.muted)
                 }
             }
         }.padding(12).frame(width: 310)
+            .background(palette.dialog)
             .task { await model.load() }
     }
 
@@ -158,7 +160,7 @@ final class CanvasLayerPickerPopover: NSObject, NSPopoverDelegate {
         self.model = model
         super.init()
         popover.behavior = .transient; popover.animates = false; popover.delegate = self
-        popover.contentViewController = NSHostingController(rootView: CanvasLayerPickerContent(model: model))
+        popover.contentViewController = NSHostingController(rootView: CanvasLayerPickerContent(model: model).artFlexAppearance())
         model.close = { [weak self] in self?.close() }
     }
 

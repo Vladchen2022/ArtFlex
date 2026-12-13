@@ -113,6 +113,7 @@ extension WorkspaceViewModel {
 }
 
 struct CommandSearchSheet: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var viewModel: WorkspaceViewModel
     @ObservedObject private var shortcuts: AppShortcutSettingsStore
     init(viewModel: WorkspaceViewModel) { self.viewModel = viewModel; self.shortcuts = viewModel.shortcutSettings }
@@ -137,18 +138,18 @@ struct CommandSearchSheet: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(command.title).fontWeight(.medium)
-                                    Text(command.unavailableReason ?? command.category).font(.caption).foregroundStyle(.secondary)
+                                    Text(command.unavailableReason ?? command.category).font(.caption).foregroundStyle(palette.muted)
                                 }
                                 Spacer()
-                                Text(command.shortcut).foregroundStyle(.secondary)
+                                Text(command.shortcut).foregroundStyle(palette.muted)
                             }.padding(9).frame(maxWidth: .infinity, alignment: .leading)
-                                .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                                .background(palette.raised, in: RoundedRectangle(cornerRadius: 7))
                         }.buttonStyle(.plain).disabled(command.unavailableReason != nil)
                     }
                     if matches.isEmpty { Text("没有匹配的命令").padding() }
                 }
             }.frame(height: 350)
-        }.padding(20).frame(width: 480).preferredColorScheme(.dark)
+        }.padding(20).frame(width: 480).background(palette.dialog)
             .onAppear { focused = true }
     }
     private func run(_ command: WorkspaceCommand) {

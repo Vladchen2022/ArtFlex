@@ -8,6 +8,7 @@ import Combine
 /// 3. 仅在拖动结束时提交最终值
 /// 4. 节流更新频率，避免过度渲染
 struct ThrottledSlider: View {
+    @Environment(\.interfacePalette) private var palette
     let title: String
     let valueText: (Double) -> String
     @Binding var value: Double
@@ -43,7 +44,7 @@ struct ThrottledSlider: View {
         HStack(spacing: 8) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.84))
+                .foregroundStyle(palette.text)
                 .frame(width: 44, alignment: .leading)
             
             Slider(
@@ -57,7 +58,7 @@ struct ThrottledSlider: View {
             
             Text(valueText(localValue))
                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color.white.opacity(0.96))
+                .foregroundStyle(palette.text)
                 .frame(width: 48, alignment: .trailing)
         }
         .onChange(of: value) { _, newValue in
@@ -102,6 +103,7 @@ struct ThrottledSlider: View {
 
 /// 🚀 优化的紧凑型滑块（用于 RightInspectorView）
 struct OptimizedCompactSlider: View {
+    @Environment(\.interfacePalette) private var palette
     let title: String
     let valueText: String
     @Binding var value: Double
@@ -155,7 +157,7 @@ struct OptimizedCompactSlider: View {
         HStack(spacing: 8) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.84))
+                .foregroundStyle(palette.text)
                 .frame(width: 44, alignment: .leading)
             
             Slider(
@@ -177,7 +179,7 @@ struct OptimizedCompactSlider: View {
             
             Text(isEditing ? (liveValueText?(localValue) ?? valueText) : valueText)
                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color.white.opacity(0.96))
+                .foregroundStyle(palette.text)
                 .frame(width: 48, alignment: .trailing)
         }
         .onChange(of: value) { _, newValue in
@@ -206,6 +208,7 @@ struct OptimizedCompactSlider: View {
 
 /// 图层透明度滑块：需要实时预览
 struct LayerOpacitySlider: View {
+    @Environment(\.interfacePalette) private var palette
     let layer: LayerRecord
     let onPreview: (Float) -> Void
     let onCommit: (Float) -> Void
@@ -230,7 +233,7 @@ struct LayerOpacitySlider: View {
         HStack(spacing: 6) {
             Image(systemName: "drop.fill")
                 .font(.system(size: 10))
-                .foregroundStyle(Color.white.opacity(0.48))
+                .foregroundStyle(palette.muted)
                 .frame(width: 12)
             
             Slider(
@@ -245,7 +248,7 @@ struct LayerOpacitySlider: View {
             
             Text("\(Int(localOpacity * 100))%")
                 .font(.system(size: 10, weight: .medium).monospacedDigit())
-                .foregroundStyle(Color.white.opacity(0.68))
+                .foregroundStyle(palette.muted)
                 .frame(width: 36, alignment: .trailing)
         }
         .onChange(of: layer.opacity) { _, newValue in

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SimplePaintingProfilePicker: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var viewModel: WorkspaceViewModel
     @AppStorage("artflex.simplePainting.profiles.v1") private var storedProfiles = Data()
     @State private var isPresented = false
@@ -43,7 +44,6 @@ struct SimplePaintingProfilePicker: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
-        .environment(\.colorScheme, .dark)
         .disabled(viewModel.ideationSession != nil || viewModel.snapshotCompareSession != nil)
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             Group {
@@ -58,7 +58,7 @@ struct SimplePaintingProfilePicker: View {
             }
             .padding(16)
             .frame(width: 410)
-            .preferredColorScheme(.dark)
+            .background(palette.dialog)
             .confirmationDialog("删除这套简易配置？", isPresented: Binding(
                 get: { deleteCandidate != nil },
                 set: { if !$0 { deleteCandidate = nil } }
@@ -98,7 +98,7 @@ struct SimplePaintingProfilePicker: View {
             Text("简易模式").font(.headline)
             if profiles.isEmpty {
                 Text("选择工具、画笔和图层上限，保存后即可一键进入。")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.muted)
             }
             if !profiles.isEmpty {
                 ScrollView {
@@ -110,7 +110,7 @@ struct SimplePaintingProfilePicker: View {
                                         Text(profile.name).lineLimit(1)
                                         Spacer()
                                         Text("\(profile.layerLimit) 层 · \(profile.brushIDs.count) 支笔刷")
-                                            .font(.caption).foregroundStyle(.secondary)
+                                            .font(.caption).foregroundStyle(palette.muted)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(8)
@@ -118,7 +118,7 @@ struct SimplePaintingProfilePicker: View {
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("进入 \(profile.name)")
-                                .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+                                .background(palette.button, in: RoundedRectangle(cornerRadius: 6))
                                 Button {
                                     blockedProfile = nil
                                     draft = profile
@@ -192,6 +192,7 @@ struct SimplePaintingProfilePicker: View {
 }
 
 private struct SimplePaintingProfileEditor: View {
+    @Environment(\.interfacePalette) private var palette
     @State var draft: SimplePaintingProfile
     let library: BrushLibraryState
     let onCancel: () -> Void
@@ -231,7 +232,7 @@ private struct SimplePaintingProfileEditor: View {
                     let names = draft.resolvedBrushes(in: library).map(\.name)
                     if !names.isEmpty {
                         Text(names.joined(separator: "、")).font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.muted)
                             .lineLimit(2)
                     }
                 }
@@ -239,7 +240,7 @@ private struct SimplePaintingProfileEditor: View {
                 Button("从画笔库选择…") { onChooseBrushes(draft) }
             }
             if let issue = draft.configurationIssue(in: library) {
-                Text(issue).font(.caption).foregroundStyle(.secondary)
+                Text(issue).font(.caption).foregroundStyle(palette.muted)
             }
             HStack {
                 Spacer()
