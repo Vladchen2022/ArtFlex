@@ -466,6 +466,70 @@ struct SavedSnapshotSessionTests {
         #expect(result.savedSnapshots.first?.pixels == savedSnapshot.snapshot)
     }
 
+    @Test(arguments: [ArtPixelFormat.rgba8, .rgba16Float]) @MainActor
+    func expiredRecoveryBetweenFramesPreservesLightStrokeUntilPenUp(format: ArtPixelFormat) async throws {
+        let h = try SavedSnapshotHarness(canvasSize: .init(width: 160, height: 96),
+            colorStandard: format == .rgba16Float ? .highPrecision : .stageOneDefault)
+        defer { try? FileManager.default.removeItem(at: h.recoveryRootURL) }
+        let vm = h.viewModel
+        let engine = h.bootstrap.strokeEngine
+        vm.addLayer()
+        let layer = vm.workspace.document.activeLayerID
+        vm.selectTool(.brush)
+        vm.setBrushSize(22)
+        vm.setBrushBuildMode(.opacityCap)
+        vm.setBrushSpacingPercent(5)
+        vm.setPressureSizeAmount(0.23)
+        vm.setPressureOpacityAmount(1)
+        vm.setPressureSensitivity(1.16)
+        vm.setOpacityCurveValues(low: 0.045, mid: 0.784, high: 1)
+
+        func renderFrame() throws {
+            let command = try #require(h.bootstrap.metalContext.commandQueue.makeCommandBuffer())
+            _ = vm.flushPendingBrushWork(into: command)
+            command.commit()
+            command.waitUntilCompleted()
+            try #require(command.status == .completed)
+        }
+
+        // Retain a previous stroke for adjustment, then render a second one without lifting.
+        vm.beginStrokeIfNeeded()
+        vm.applyStroke(samples: [.init(location: .init(x: 18, y: 18), pressure: 1)])
+        vm.endStroke()
+        try renderFrame()
+        vm.beginStrokeIfNeeded()
+        vm.applyStroke(samples: stride(from: 20, through: 130, by: 2).map {
+            .init(location: .init(x: Double($0), y: 68), pressure: 0.1)
+        })
+        try renderFrame()
+        try #require(engine.hasPendingBrushCommitJobs && !engine.hasPendingBrushWork)
+        let preview = try #require(engine.displayTexture(for: layer))
+        let visible = try h.bootstrap.textureSerializer.samplePixel(texture: preview, x: 60, y: 68)
+        try #require(visible.alpha > 0)
+
+        vm.debugExpireRecoveryAutosaveDeadlineForTests()
+        vm.debugPerformRecoveryAutosaveNowForTests()
+        #expect(vm.debugRecoveryAutosaveIsScheduled)
+        #expect(!vm.debugRecoveryAutosaveWriteInFlight)
+        #expect(engine.displayTexture(for: layer) != nil)
+        vm.applyStroke(samples: [.init(location: .init(x: 132, y: 68), pressure: 0.1)])
+        vm.endStroke()
+        try renderFrame()
+        vm.debugPerformRecoveryAutosaveNowForTests()
+        for _ in 0..<300 where !vm.hasRecoveryProject { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(vm.hasRecoveryProject)
+        let persistence = h.bootstrap.persistenceController
+        let recovered = try persistence.openProject(from: persistence.recoveryProjectURL)
+        let saved = try #require(recovered.layerSnapshots.first { $0.layerID == layer })
+        #expect(try h.samplePixel(in: saved.texture, x: 60, y: 68) == visible)
+        #expect(try h.samplePixel(in: vm, x: 60, y: 68) == visible)
+        vm.undo()
+        #expect(try h.samplePixel(in: vm, x: 60, y: 68).alpha == 0)
+        #expect(try h.samplePixel(in: vm, x: 18, y: 18).alpha > 0)
+        vm.redo()
+        #expect(try h.samplePixel(in: vm, x: 60, y: 68) == visible)
+    }
+
     @Test
     @MainActor
     func expiredRecoveryDeadlineCommitsRetainedBrushJobsAndWritesRecovery() async throws {
