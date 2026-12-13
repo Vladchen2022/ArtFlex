@@ -990,7 +990,7 @@ final class ReferenceImageFloatingPanelController: NSObject, NSWindowDelegate {
         if let panel {
             panel.delegate = self
             panel.contentView = FirstMouseHostingView(
-                rootView: ReferenceImageFloatingPanelContent(viewModel: viewModel)
+                rootView: ReferenceImageFloatingPanelContent(viewModel: viewModel).artFlexAppearance()
             )
             panel.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -1033,7 +1033,7 @@ final class ReferenceImageFloatingPanelController: NSObject, NSWindowDelegate {
         panel.standardWindowButton(.zoomButton)?.isHidden = true
         panel.delegate = self
         panel.contentView = FirstMouseHostingView(
-            rootView: ReferenceImageFloatingPanelContent(viewModel: viewModel)
+            rootView: ReferenceImageFloatingPanelContent(viewModel: viewModel).artFlexAppearance()
         )
         return panel
     }
@@ -1094,6 +1094,7 @@ private final class ReferenceImageFloatingPanel: NSPanel {
 }
 
 private struct ReferenceImageFloatingPanelContent: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var viewModel: WorkspaceViewModel
     @State private var floatingHoverColor: RGBAColor?
     @State private var resetToFitToken: Int = 0
@@ -1116,7 +1117,7 @@ private struct ReferenceImageFloatingPanelContent: View {
         VStack(spacing: 10) {
             ReferenceImageBrowser(
                 asset: viewModel.selectedReferenceImageSlot?.asset,
-                backgroundColor: NSColor(calibratedWhite: 0.045, alpha: 1),
+                backgroundColor: NSColor(palette.field),
                 resetToFitToken: resetToFitToken,
                 onHoverColorChanged: { color in
                     floatingHoverColor = color
@@ -1128,7 +1129,7 @@ private struct ReferenceImageFloatingPanelContent: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                    .stroke(palette.border, lineWidth: 1)
                     .allowsHitTesting(false)
             )
 
@@ -1138,12 +1139,12 @@ private struct ReferenceImageFloatingPanelContent: View {
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.92))
+                .foregroundStyle(palette.text)
                 .padding(.horizontal, 12)
                 .frame(height: 28)
                 .background(
                     RoundedRectangle(cornerRadius: 9)
-                        .fill(Color.white.opacity(0.10))
+                        .fill(palette.button)
                 )
 
                 ZStack {
@@ -1155,21 +1156,21 @@ private struct ReferenceImageFloatingPanelContent: View {
                     }
 
                     Rectangle()
-                        .fill(Color.white.opacity(0.10))
+                        .fill(palette.button)
                         .frame(width: 1)
                 }
                 .frame(width: 92, height: 28)
                 .clipShape(RoundedRectangle(cornerRadius: 9))
                 .overlay(
                     RoundedRectangle(cornerRadius: 9)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 )
 
                 Spacer(minLength: 0)
             }
         }
         .padding(14)
-        .background(Color(red: 0.12, green: 0.12, blue: 0.13))
+        .background(palette.dialog)
         .onAppear {
             resetToFitToken += 1
             floatingHoverColor = nil

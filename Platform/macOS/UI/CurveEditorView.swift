@@ -9,7 +9,8 @@ enum CurveEditorAppearance {
 struct CurveEditorView: NSViewRepresentable {
     var state: CurveChannelState
     var isEnabled: Bool
-    var appearance: CurveEditorAppearance = .dark
+    @Environment(\.colorScheme) private var colorScheme
+    private var appearance: CurveEditorAppearance { colorScheme == .dark ? .dark : .light }
     var allowsEndpointMovement: Bool = true
     var allowsPointInsertion: Bool = true
     var allowsPointRemoval: Bool = true

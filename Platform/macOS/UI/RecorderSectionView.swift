@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct RecorderSectionView: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var viewModel: WorkspaceViewModel
     @ObservedObject var recorder: TimelapseRecorderController
     var dismissForFilePanel: () -> Void
@@ -40,8 +41,8 @@ struct RecorderSectionView: View {
                 actionButton("打开导出视频") { viewModel.openLastExportedTimelapseVideo() }
             }
         }
-        .foregroundStyle(Color.white.opacity(0.9))
-        .preferredColorScheme(.dark)
+        .foregroundStyle(palette.text)
+        .background(palette.dialog)
     }
 
     private var settings: some View {
@@ -49,12 +50,12 @@ struct RecorderSectionView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("录像数据文件夹")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.58))
+                    .foregroundStyle(palette.muted)
 
                 HStack(spacing: 8) {
                     Text(recorder.outputDirectoryPath.isEmpty ? "未选择目录" : recorder.outputDirectoryPath)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(recorder.outputDirectoryPath.isEmpty ? 0.45 : 0.82))
+                        .foregroundStyle(recorder.outputDirectoryPath.isEmpty ? palette.muted : palette.text)
                         .lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -72,11 +73,11 @@ struct RecorderSectionView: View {
                 .padding(8)
                 .background(
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.black.opacity(0.16))
+                        .fill(palette.field)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
-                        .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 )
             }
 
@@ -85,7 +86,7 @@ struct RecorderSectionView: View {
                     Slider(value: $recorder.captureInterval, in: 1...10, step: 1)
                     Text("\(Int(recorder.captureInterval)) 秒")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.88))
+                        .foregroundStyle(palette.text)
                         .frame(width: 46, alignment: .trailing)
                 }
             })
@@ -107,7 +108,7 @@ struct RecorderSectionView: View {
                         .disabled(recorder.frameFormat == .png)
                     Text(recorder.frameFormat == .png ? "无损" : "\(Int(recorder.qualityPercent))%")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.88))
+                        .foregroundStyle(palette.text)
                         .frame(width: 46, alignment: .trailing)
                 }
             })
@@ -125,11 +126,11 @@ struct RecorderSectionView: View {
 
             Toggle("自动开始录制", isOn: $recorder.autoStart)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.88))
+                .foregroundStyle(palette.text)
                 .toggleStyle(.checkbox)
             Text("开始与停止时各保存当前画面；中间只在画面变化时捕获。手动停止后，本工程不再自动重启。")
                 .font(.system(size: 11))
-                .foregroundStyle(Color.white.opacity(0.6))
+                .foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 4) {
@@ -151,7 +152,7 @@ struct RecorderSectionView: View {
                         Slider(value: $recorder.exportFPS, in: 6...30, step: 1)
                         Text("\(Int(recorder.exportFPS.rounded()))")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Color.white.opacity(0.88))
+                            .foregroundStyle(palette.text)
                             .frame(width: 32, alignment: .trailing)
                     }
                 }
@@ -162,7 +163,7 @@ struct RecorderSectionView: View {
                     Slider(value: $recorder.exportLeadInSeconds, in: 0...5, step: 0.5)
                     Text(String(format: "%.1f 秒", recorder.exportLeadInSeconds))
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.88))
+                        .foregroundStyle(palette.text)
                         .frame(width: 54, alignment: .trailing)
                 }
             })
@@ -172,7 +173,7 @@ struct RecorderSectionView: View {
                     Slider(value: $recorder.exportTailHoldSeconds, in: 0...5, step: 0.5)
                     Text(String(format: "%.1f 秒", recorder.exportTailHoldSeconds))
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.88))
+                        .foregroundStyle(palette.text)
                         .frame(width: 54, alignment: .trailing)
                 }
             })
@@ -184,7 +185,7 @@ struct RecorderSectionView: View {
         HStack(alignment: .center, spacing: 12) {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.58))
+                .foregroundStyle(palette.muted)
                 .frame(width: 56, alignment: .leading)
             content()
         }
@@ -193,10 +194,10 @@ struct RecorderSectionView: View {
     private func infoLine(_ title: String, _ value: String) -> some View {
         HStack(spacing: 8) {
             Text(title)
-                .foregroundStyle(Color.white.opacity(0.58))
+                .foregroundStyle(palette.muted)
             Spacer()
             Text(value)
-                .foregroundStyle(Color.white.opacity(0.88))
+                .foregroundStyle(palette.text)
         }
         .font(.system(size: 12, weight: .semibold))
     }
@@ -207,11 +208,11 @@ struct RecorderSectionView: View {
         } label: {
             Text("\(Int(fps))")
                 .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(Color.white.opacity(0.96))
+                .foregroundStyle(Int(recorder.exportFPS.rounded()) == Int(fps) ? palette.onAccent : palette.text)
                 .frame(width: 36, height: 24)
                 .background(
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(Int(recorder.exportFPS.rounded()) == Int(fps) ? Color.accentColor : Color.white.opacity(0.12))
+                        .fill(Int(recorder.exportFPS.rounded()) == Int(fps) ? palette.accent : palette.button)
                 )
         }
         .buttonStyle(.plain)
@@ -222,16 +223,16 @@ struct RecorderSectionView: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.96))
+                .foregroundStyle(palette.text)
                 .frame(maxWidth: .infinity, minHeight: 28)
                 .padding(.horizontal, 8)
                 .background(
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.white.opacity(0.18))
+                        .fill(palette.button)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
-                        .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 )
         }
         .buttonStyle(.plain)
@@ -241,15 +242,15 @@ struct RecorderSectionView: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(Color.white.opacity(0.96))
+                .foregroundStyle(palette.text)
                 .frame(width: 30, height: 30)
                 .background(
                     RoundedRectangle(cornerRadius: 7)
-                        .fill(Color.white.opacity(0.18))
+                        .fill(palette.button)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 7)
-                        .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 )
         }
         .buttonStyle(.plain)

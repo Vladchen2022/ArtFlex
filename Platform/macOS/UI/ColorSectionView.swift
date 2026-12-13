@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 // 色彩面板独立 View，只订阅 ColorPanelProxy
 // 拖动色盘时只有这个 View 重绘，图层列表/画笔库等不受影响
 struct ColorSectionView: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var proxy: WorkspaceViewModel.ColorPanelProxy
     let viewModel: WorkspaceViewModel
     @State private var isColorPaletteDropTarget = false
@@ -27,10 +28,10 @@ struct ColorSectionView: View {
             .frame(maxWidth: .infinity)
             .background(
                 RoundedRectangle(cornerRadius: 12)
-                    .fill(Color.black.opacity(0.16))
+                    .fill(palette.field)
                     .overlay(
                         RoundedRectangle(cornerRadius: 12)
-                            .stroke(Color.white.opacity(0.05), lineWidth: 1)
+                            .stroke(palette.border, lineWidth: 1)
                     )
             )
             .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -43,7 +44,7 @@ struct ColorSectionView: View {
             if proxy.colorPanel.mode == .blocks, proxy.colorPanel.baseSource == .image {
                 Text("图片色板 · \(proxy.colorPanel.baseName)")
                     .font(.system(size: 10))
-                    .foregroundStyle(Color.white.opacity(0.75))
+                    .foregroundStyle(palette.text)
                     .lineLimit(1)
                     .help("默认参数保留提取颜色；调节后可用重置恢复。透明背景不参与取色。")
             }
@@ -200,10 +201,10 @@ struct ColorSectionView: View {
                 VStack(spacing: 4) {
                     Image(systemName: isAdvancedControlsExpanded ? "chevron.up" : "chevron.down")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(0.78))
+                        .foregroundStyle(palette.text)
 
                     Capsule()
-                        .fill(Color.white.opacity(0.22))
+                        .fill(palette.disabled)
                         .frame(width: 44, height: 4)
                 }
 
@@ -262,7 +263,7 @@ struct ColorSectionView: View {
                 .frame(width: squareSize, height: squareSize)
                 .overlay(
                     Rectangle()
-                        .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                         .allowsHitTesting(false)
                 )
             }
@@ -289,7 +290,7 @@ struct ColorSectionView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             .background(
                 RoundedRectangle(cornerRadius: 12)
-                    .stroke(isColorPaletteDropTarget ? Color.accentColor.opacity(0.9) : Color.clear, lineWidth: 2)
+                    .stroke(isColorPaletteDropTarget ? palette.accent.opacity(0.9) : Color.clear, lineWidth: 2)
             )
             .contentShape(Rectangle())
             .onTapGesture { viewModel.setColorBlocksPanelFocused(true) }
@@ -328,7 +329,7 @@ struct ColorSectionView: View {
                                     .frame(width: cellSize, height: cellSize)
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 6)
-                                            .stroke(Color.white.opacity(0.15), lineWidth: 1)
+                                            .stroke(palette.border, lineWidth: 1)
                                     )
                                     .onTapGesture {
                                         viewModel.selectGrayscaleBlock(at: index, count: count)
@@ -377,16 +378,16 @@ struct ColorSectionView: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: topInspectorControlIconSize, weight: .bold))
-                .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.98))
+                .foregroundStyle(isSelected ? palette.onAccent : palette.text)
                 .frame(width: topInspectorControlButtonWidth, height: topInspectorControlButtonHeight)
                 .background(
                     RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
-                        .fill(isSelected ? Color.accentColor : Color.white.opacity(0.18))
+                        .fill(isSelected ? palette.accent : palette.button)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: topInspectorControlCornerRadius)
                         .stroke(
-                            isSelected ? Color.accentColor.opacity(0.95) : Color.white.opacity(0.16),
+                            isSelected ? palette.accent.opacity(0.95) : palette.border,
                             lineWidth: 1
                         )
                 )
@@ -583,6 +584,7 @@ struct ColorLightingHueBarView: View {
 }
 
 private struct BufferedCompactSlider: View {
+    @Environment(\.interfacePalette) private var palette
     let title: String
     let valueText: String
     let value: Double
@@ -597,7 +599,7 @@ private struct BufferedCompactSlider: View {
         HStack(spacing: 8) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.58))
+                .foregroundStyle(palette.muted)
                 .frame(width: 44, alignment: .leading)
             Slider(
                 value: Binding(
@@ -619,13 +621,14 @@ private struct BufferedCompactSlider: View {
             )
             Text(valueText)
                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color.white.opacity(0.88))
+                .foregroundStyle(palette.text)
                 .frame(width: 48, alignment: .trailing)
         }
     }
 }
 
 private struct PaletteImportFeedbackView: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var extractor: ImagePaletteExtractor
 
     var body: some View {
@@ -638,7 +641,7 @@ private struct PaletteImportFeedbackView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("取消色板提取")
             }
-            .foregroundStyle(Color.white.opacity(0.9))
+            .foregroundStyle(palette.text)
         } else if let error = extractor.errorMessage {
             HStack(alignment: .top, spacing: 6) {
                 Text(error).font(.system(size: 10)).fixedSize(horizontal: false, vertical: true)

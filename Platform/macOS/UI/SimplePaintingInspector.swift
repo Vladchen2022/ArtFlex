@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SimplePaintingInspector: View {
+    @Environment(\.interfacePalette) private var palette
     static let width: CGFloat = 264
     @ObservedObject var viewModel: WorkspaceViewModel
 
@@ -25,8 +26,7 @@ struct SimplePaintingInspector: View {
             .padding(10)
         }
         .frame(width: Self.width)
-        .background(Color(red: 0.12, green: 0.12, blue: 0.13))
-        .environment(\.colorScheme, .dark)
+        .background(palette.sidebar)
     }
 
     private var brushes: some View {
@@ -43,7 +43,7 @@ struct SimplePaintingInspector: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 3)
                     .background(
-                        selected ? Color.accentColor.opacity(0.55) : .white.opacity(0.08),
+                        selected ? palette.selection : palette.button,
                         in: RoundedRectangle(cornerRadius: 5)
                     )
                 }
@@ -71,17 +71,17 @@ struct SimplePaintingInspector: View {
             }
         case .lassoFill:
             VStack(alignment: .leading, spacing: 6) {
-                Text("纯色填充 · 使用当前颜色").font(.caption).foregroundStyle(.secondary)
-                Text("按住 Option 圈选可擦除").font(.caption).foregroundStyle(.secondary)
+                Text("纯色填充 · 使用当前颜色").font(.caption).foregroundStyle(palette.muted)
+                Text("按住 Option 圈选可擦除").font(.caption).foregroundStyle(palette.muted)
                 toolOpacity
             }
         case .lassoSelection:
             Button("取消选区") { viewModel.clearSelection() }
                 .disabled(viewModel.workspace.selection.displayRect == nil)
         case .canvasCrop:
-            Text("拖出裁剪范围，在画布上确认或取消。").font(.caption).foregroundStyle(.secondary)
+            Text("拖出裁剪范围，在画布上确认或取消。").font(.caption).foregroundStyle(palette.muted)
         case .freeTransform:
-            Text("拖动选区或当前图层，在画布上应用或取消。").font(.caption).foregroundStyle(.secondary)
+            Text("拖动选区或当前图层，在画布上应用或取消。").font(.caption).foregroundStyle(palette.muted)
         default:
             EmptyView()
         }
@@ -119,7 +119,7 @@ struct SimplePaintingInspector: View {
                 }
                 .padding(.horizontal, 6)
                 .background(
-                    layer.id == document.activeLayerID ? Color.accentColor.opacity(0.35) : .white.opacity(0.06),
+                    layer.id == document.activeLayerID ? palette.selection : palette.raised,
                     in: RoundedRectangle(cornerRadius: 5)
                 )
             }

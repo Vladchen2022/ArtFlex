@@ -31,6 +31,7 @@ private struct CompoundBrushEditorSizePreferenceKey: PreferenceKey {
 /// mutated while this sheet is open; Apply is the only operation that writes
 /// the isolated draft back to the tool session.
 struct CompoundBrushBuilderSheet: View {
+    @Environment(\.interfacePalette) private var palette
     private enum TipLibraryTarget: String, Identifiable {
         case range
         case primary
@@ -106,21 +107,21 @@ struct CompoundBrushBuilderSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(palette.divider)
 
             GeometryReader { proxy in
                 if proxy.size.width >= 820 {
                     HStack(spacing: 0) {
                         previewColumn
                             .frame(width: min(max(proxy.size.width * 0.42, 360), 430))
-                        Divider().overlay(Color.white.opacity(0.08))
+                        Divider().overlay(palette.divider)
                         settingsColumn
                     }
                 } else {
                     ScrollView {
                         VStack(spacing: 0) {
                             previewColumn
-                            Divider().overlay(Color.white.opacity(0.08))
+                            Divider().overlay(palette.divider)
                             settingsContent
                                 .padding(16)
                         }
@@ -128,7 +129,7 @@ struct CompoundBrushBuilderSheet: View {
                 }
             }
 
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(palette.divider)
             footer
         }
         .frame(minWidth: 760, idealWidth: 1040, minHeight: 660, idealHeight: 760)
@@ -144,9 +145,8 @@ struct CompoundBrushBuilderSheet: View {
             guard size.width > 0, size.height > 0 else { return }
             editorViewportSize = size
         }
-        .background(Color(red: 0.10, green: 0.10, blue: 0.11))
-        .foregroundStyle(.white)
-        .preferredColorScheme(.dark)
+        .background(palette.dialog)
+        .foregroundStyle(palette.text)
         .interactiveDismissDisabled()
         .onAppear {
             previewPathToken &+= 1
@@ -185,7 +185,7 @@ struct CompoundBrushBuilderSheet: View {
                 Text(draftBrush.engineV2?.combination == .overlayMask
                      ? "主笔尖颜料 · 蒙版盖印 · 浓度压感" : "独立盖印 · 流量累积 · 压力混合")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.52))
+                    .foregroundStyle(palette.muted)
             }
 
             Spacer()
@@ -227,10 +227,10 @@ struct CompoundBrushBuilderSheet: View {
                 } else {
                     Text("普通笔刷")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.58))
+                        .foregroundStyle(palette.muted)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
-                        .background(Color.white.opacity(0.06), in: Capsule())
+                        .background(palette.raised, in: Capsule())
                 }
                 Spacer()
                 Menu {
@@ -266,7 +266,7 @@ struct CompoundBrushBuilderSheet: View {
                 onPressure: { value,tablet in inputPressure=value;tabletInput=tablet }
             )
             .aspectRatio(1,contentMode:.fit)
-            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.white.opacity(0.11), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(palette.border, lineWidth: 1))
 
             Text("修改参数会重新计算试笔；与主画布共用 Metal 绘制引擎")
                 .font(.system(size: 10)).foregroundStyle(.secondary)
@@ -274,7 +274,7 @@ struct CompoundBrushBuilderSheet: View {
             HStack(spacing: 6) {
                 Text("试笔")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.48))
+                    .foregroundStyle(palette.muted)
                 ForEach(CompoundBrushPreviewPath.allCases) { path in
                     Button {
                         previewPath = path
@@ -284,10 +284,10 @@ struct CompoundBrushBuilderSheet: View {
                             .frame(width: 26, height: 24)
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(previewPath == path ? Color.accentColor : Color.white.opacity(0.68))
+                    .foregroundStyle(previewPath == path ? palette.link : palette.muted)
                     .background(
                         RoundedRectangle(cornerRadius: 6)
-                            .fill(previewPath == path ? Color.accentColor.opacity(0.14) : Color.white.opacity(0.05))
+                            .fill(previewPath == path ? palette.accent.opacity(0.14) : palette.raised)
                     )
                     .buttonTooltip(path.rawValue)
                 }
@@ -298,7 +298,7 @@ struct CompoundBrushBuilderSheet: View {
                     Image(systemName: previewSeedLocked ? "lock.fill" : "lock.open")
                 }
                 .buttonStyle(.borderless)
-                .foregroundStyle(previewSeedLocked ? Color.accentColor : Color.white.opacity(0.6))
+                .foregroundStyle(previewSeedLocked ? palette.link : palette.muted)
                 Button(action: randomizePreviewSeed) { Image(systemName: "dice.fill") }
                     .buttonStyle(.borderless)
                     .buttonTooltip("重新随机纹理")
@@ -307,7 +307,7 @@ struct CompoundBrushBuilderSheet: View {
             HStack(spacing: 8) {
                 Text("模拟压力")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.5))
+                    .foregroundStyle(palette.muted)
                 Slider(
                     value: Binding(
                         get: { Double(previewPressure) },
@@ -319,7 +319,7 @@ struct CompoundBrushBuilderSheet: View {
                 Text("\(Int((previewPressure * 100).rounded()))%")
                     .font(.system(size: 10, weight: .semibold).monospacedDigit())
                     .frame(width: 38, alignment: .trailing)
-                    .foregroundStyle(Color.white.opacity(0.62))
+                    .foregroundStyle(palette.muted)
             }
 
             Text(tabletInput ? "数位笔输入 \(Int(inputPressure*100))% → 校准 \(Int((draftBrush.engineV2?.pressure(inputPressure) ?? inputPressure)*100))%" : "鼠标使用模拟压力 · 数位笔自动使用真实压力")
@@ -339,7 +339,7 @@ struct CompoundBrushBuilderSheet: View {
                 HStack {
                     Text("轻压 / 中压 / 重压")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(0.62))
+                        .foregroundStyle(palette.muted)
                     Spacer()
                     if previewTask != nil { ProgressView().controlSize(.mini) }
                 }
@@ -353,7 +353,7 @@ struct CompoundBrushBuilderSheet: View {
             Spacer(minLength: 0)
         }
         .padding(16)
-        .background(Color.black.opacity(0.14))
+        .background(palette.field)
     }
 
     private var settingsColumn: some View {
@@ -564,7 +564,7 @@ struct CompoundBrushBuilderSheet: View {
                 if primary {brush.compoundBrush.primary?.pressureOpacityAmount=Float(value)}
                 else {brush.compoundBrush.secondary.pressureOpacityAmount=Float(value)}
             }
-            CurveEditorView(state:state,isEnabled:true,appearance:.dark,onEditingChanged:handleInteractiveEditing) { next in
+            CurveEditorView(state:state,isEnabled:true,onEditingChanged:handleInteractiveEditing) { next in
                 previewEdit { brush in
                     if primary {brush.compoundBrush.primary?.opacityPressureCurve=next}
                     else {brush.compoundBrush.secondary.opacityPressureCurve=next}
@@ -604,11 +604,11 @@ struct CompoundBrushBuilderSheet: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("组合笔刷")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(0.9))
+                        .foregroundStyle(palette.text)
                     Text(draftBrush.compoundBrush.enabled
                          ? (draftBrush.engineV2?.combination == .overlayMask ? "主笔尖绘制颜料，蒙版笔尖调制覆盖" : "A 与 B 都实际绘制，压力决定两者贡献") : "当前只使用主笔尖 A")
                         .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.5))
+                        .foregroundStyle(palette.muted)
                 }
                 Spacer()
                 Toggle(
@@ -626,8 +626,8 @@ struct CompoundBrushBuilderSheet: View {
                 .controlSize(.small)
             }
             .padding(10)
-            .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.08), lineWidth: 1))
+            .background(palette.raised, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 1))
         }
     }
 
@@ -729,7 +729,7 @@ struct CompoundBrushBuilderSheet: View {
             HStack(spacing: 10) {
                 Text("跟随笔迹方向")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.82))
+                    .foregroundStyle(palette.text)
                     .frame(width: 92, alignment: .leading)
                 Toggle(
                     "",
@@ -821,7 +821,7 @@ struct CompoundBrushBuilderSheet: View {
                 Text(title).font(.system(size: 12, weight: .bold))
                 Text(detail)
                     .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.46))
+                    .foregroundStyle(palette.muted)
             }
             content()
         }
@@ -831,8 +831,8 @@ struct CompoundBrushBuilderSheet: View {
 
     private var panelBackground: some View {
         RoundedRectangle(cornerRadius: 10)
-            .fill(Color.white.opacity(0.035))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.07), lineWidth: 1))
+            .fill(palette.raised)
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
     }
 
     private func tipCard(
@@ -861,7 +861,7 @@ struct CompoundBrushBuilderSheet: View {
 
             Text(summary)
                 .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.56))
+                .foregroundStyle(palette.muted)
                 .lineLimit(1)
 
             HStack(spacing: 6) {
@@ -882,13 +882,13 @@ struct CompoundBrushBuilderSheet: View {
                         .frame(width: 25, height: 23)
                 }
                 .buttonStyle(.plain)
-                .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 6))
+                .background(palette.raised, in: RoundedRectangle(cornerRadius: 6))
                 .buttonTooltip("从素材库选择")
             }
         }
         .padding(9)
         .frame(maxWidth: .infinity)
-        .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func editorSlider(
@@ -1025,7 +1025,7 @@ struct CompoundBrushBuilderSheet: View {
             .clipShape(RoundedRectangle(cornerRadius: 6))
             Text(label)
                 .font(.system(size: 9, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color.white.opacity(0.45))
+                .foregroundStyle(palette.muted)
         }
         .frame(maxWidth: .infinity)
     }
@@ -1244,7 +1244,7 @@ struct CompoundBrushBuilderSheet: View {
                     Text(target.title).font(.system(size: 19, weight: .bold))
                     Text("选择一个素材作为\(target.detailName)")
                         .font(.system(size: 11))
-                        .foregroundStyle(Color.white.opacity(0.52))
+                        .foregroundStyle(palette.muted)
                 }
                 Spacer()
                 Button("导入") {
@@ -1297,10 +1297,10 @@ struct CompoundBrushBuilderSheet: View {
                                 }
                                 .padding(7)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                                .background(palette.raised, in: RoundedRectangle(cornerRadius: 7))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 7)
-                                        .stroke(selection == item.id ? Color.accentColor : Color.white.opacity(0.07), lineWidth: 2)
+                                        .stroke(selection == item.id ? palette.accent : palette.border, lineWidth: 2)
                                 )
                             }
                             .buttonStyle(.plain)
@@ -1318,9 +1318,8 @@ struct CompoundBrushBuilderSheet: View {
         }
         .padding(18)
         .frame(width: sheetSize.width, height: sheetSize.height, alignment: .topLeading)
-        .foregroundStyle(.white)
-        .background(Color(red: 0.10, green: 0.10, blue: 0.11))
-        .preferredColorScheme(.dark)
+        .foregroundStyle(palette.text)
+        .background(palette.dialog)
     }
 
     private func applyPendingTip(for target: TipLibraryTarget) {
@@ -1368,21 +1367,22 @@ private struct CompoundPreviewImages: @unchecked Sendable {
 }
 
 private struct CompoundEditorButtonStyle: ButtonStyle {
+    @Environment(\.interfacePalette) private var palette
     let isProminent: Bool
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(Color.white.opacity(configuration.isPressed ? 0.72 : 0.92))
+            .foregroundStyle(isProminent ? palette.onAccent : palette.text)
             .padding(.horizontal, 10)
             .frame(minHeight: 30)
             .background(
                 RoundedRectangle(cornerRadius: 7)
-                    .fill(isProminent ? Color.accentColor.opacity(0.82) : Color.white.opacity(0.07))
+                    .fill(isProminent ? palette.accent : palette.button)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 7)
-                    .stroke(isProminent ? Color.accentColor : Color.white.opacity(0.08), lineWidth: 1)
+                    .stroke(isProminent ? palette.accent : palette.border, lineWidth: 1)
             )
     }
 }

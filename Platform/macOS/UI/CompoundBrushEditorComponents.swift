@@ -118,6 +118,7 @@ enum CompoundEditorSliderScale {
 }
 
 struct CompoundEditorSlider: View {
+    @Environment(\.interfacePalette) private var palette
     let title: String
     let value: Double
     let range: ClosedRange<Double>
@@ -158,7 +159,7 @@ struct CompoundEditorSlider: View {
         HStack(spacing: 8) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.82))
+                .foregroundStyle(palette.text)
                 .frame(width: 92, alignment: .leading)
 
             Slider(
@@ -191,18 +192,18 @@ struct CompoundEditorSlider: View {
             TextField("", text: $text)
                 .textFieldStyle(.plain)
                 .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color.white.opacity(0.96))
+                .foregroundStyle(palette.text)
                 .multilineTextAlignment(.trailing)
                 .frame(width: 68, height: 22)
                 .padding(.horizontal, 5)
                 .background(
                     RoundedRectangle(cornerRadius: 5)
-                        .fill(Color.black.opacity(isTextFocused ? 0.32 : 0.18))
+                        .fill(palette.field)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 5)
                         .stroke(
-                            isTextFocused ? Color.accentColor.opacity(0.75) : Color.white.opacity(0.08),
+                            isTextFocused ? palette.accent.opacity(0.75) : palette.border,
                             lineWidth: 1
                         )
                 )

@@ -30,6 +30,7 @@ private struct CanvasPresetDefinition: Identifiable, Equatable {
 }
 
 struct NewCanvasSheetView: View {
+    @Environment(\.interfacePalette) private var palette
     private var capacityPolicy: CanvasCapacityPolicy { viewModel.canvasCapacityPolicy }
     private static let maxCanvasEdge = CanvasCapacityPolicy.standard.maximumEdge
     private static let defaultResolution = 300
@@ -49,14 +50,14 @@ struct NewCanvasSheetView: View {
             presetColumn
 
             Rectangle()
-                .fill(Color.white.opacity(0.08))
+                .fill(palette.divider)
                 .frame(width: 1)
                 .padding(.vertical, 34)
 
             infoColumn
         }
         .frame(width: 980, height: 680)
-        .background(Color(red: 0.13, green: 0.13, blue: 0.14))
+        .background(palette.dialog)
         .onAppear {
             applyPresetDefaults()
         }
@@ -66,7 +67,7 @@ struct NewCanvasSheetView: View {
         VStack(alignment: .leading, spacing: 20) {
             Text("自定义与预设画布")
                 .font(.system(size: 22, weight: .bold))
-                .foregroundStyle(Color.white.opacity(0.9))
+                .foregroundStyle(palette.text)
                 .padding(.top, 28)
 
             LazyVGrid(columns: [
@@ -82,7 +83,7 @@ struct NewCanvasSheetView: View {
             VStack(alignment: .center, spacing: 10) {
                 Text("横竖画布选择")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.72))
+                    .foregroundStyle(palette.muted)
 
                 HStack(spacing: 10) {
                     orientationButton(title: "横", systemImage: "rectangle", orientation: .landscape)
@@ -103,7 +104,7 @@ struct NewCanvasSheetView: View {
         VStack(alignment: .leading, spacing: 20) {
             Text("预设信息")
                 .font(.system(size: 22, weight: .bold))
-                .foregroundStyle(Color.white.opacity(0.9))
+                .foregroundStyle(palette.text)
                 .padding(.top, 28)
 
             VStack(alignment: .leading, spacing: 18) {
@@ -141,12 +142,12 @@ struct NewCanvasSheetView: View {
                 Text("8 位 · 标准").tag(ArtPixelFormat.rgba8)
                 Text("16 位浮点 · 柔和渐变").tag(ArtPixelFormat.rgba16Float)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(palette.text)
             if pixelFormat == .rgba16Float {
                 Toggle("广色域（保留 P3 颜色）", isOn: $usesWideGamut)
             }
             Text(pixelFormat == .rgba16Float ? "图层像素占用约为 8 位的两倍；可导出 16 位 PNG / TIFF。" : "适合常规绘画，保持现有工程的颜色行为。")
-                .font(.caption).foregroundStyle(.white.opacity(0.65))
+                .font(.caption).foregroundStyle(palette.muted)
 
             Spacer(minLength: 0)
 
@@ -158,12 +159,12 @@ struct NewCanvasSheetView: View {
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.86))
+                .foregroundStyle(palette.text)
                 .padding(.horizontal, 24)
                 .padding(.vertical, 10)
                 .background(
                     RoundedRectangle(cornerRadius: 9)
-                        .fill(Color.white.opacity(0.1))
+                        .fill(palette.button)
                 )
 
                 Button("创建") {
@@ -176,12 +177,12 @@ struct NewCanvasSheetView: View {
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.92))
+                .foregroundStyle(palette.text)
                 .padding(.horizontal, 24)
                 .padding(.vertical, 10)
                 .background(
                     RoundedRectangle(cornerRadius: 9)
-                        .fill(Color.white.opacity(isValidCanvasInput ? 0.18 : 0.08))
+                        .fill(isValidCanvasInput ? palette.hover : palette.button)
                 )
                 .disabled(!isValidCanvasInput)
             }
@@ -201,11 +202,11 @@ struct NewCanvasSheetView: View {
             VStack(spacing: 10) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12)
-                        .fill(Color.white.opacity(0.03))
+                        .fill(palette.raised)
                         .overlay(
                             RoundedRectangle(cornerRadius: 12)
                                 .stroke(
-                                    selectedPreset == preset ? Color.white.opacity(0.55) : Color.white.opacity(0.16),
+                                    selectedPreset == preset ? palette.accent : palette.border,
                                     lineWidth: selectedPreset == preset ? 1.5 : 1
                                 )
                         )
@@ -216,7 +217,7 @@ struct NewCanvasSheetView: View {
 
                 Text(preset.title)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.86))
+                    .foregroundStyle(palette.text)
             }
         }
         .buttonStyle(.plain)
@@ -234,11 +235,11 @@ struct NewCanvasSheetView: View {
                 Text(title)
                     .font(.system(size: 14, weight: .bold))
             }
-            .foregroundStyle(self.orientation == orientation ? Color.white.opacity(0.96) : Color.white.opacity(0.76))
+            .foregroundStyle(self.orientation == orientation ? palette.onAccent : palette.muted)
             .frame(width: 74, height: 38)
             .background(
                 RoundedRectangle(cornerRadius: 8)
-                    .fill(self.orientation == orientation ? Color.blue.opacity(0.9) : Color.white.opacity(0.08))
+                    .fill(self.orientation == orientation ? palette.accent : palette.button)
             )
         }
         .buttonStyle(.plain)
@@ -250,27 +251,27 @@ struct NewCanvasSheetView: View {
         HStack(spacing: 14) {
             Text(title)
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.82))
+                .foregroundStyle(palette.text)
                 .frame(width: 60, alignment: .leading)
 
             TextField("", text: text)
                 .textFieldStyle(.plain)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(palette.text)
                 .padding(.horizontal, 12)
                 .frame(width: 126, height: 40)
                 .background(
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.white.opacity(0.04))
+                        .fill(palette.raised)
                         .overlay(
                             RoundedRectangle(cornerRadius: 8)
-                                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                                .stroke(palette.border, lineWidth: 1)
                         )
                 )
 
             Text(unit)
                 .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.6))
+                .foregroundStyle(palette.muted)
         }
     }
 
@@ -278,10 +279,10 @@ struct NewCanvasSheetView: View {
         VStack(alignment: .leading, spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 12)
-                    .fill(Color.white.opacity(0.03))
+                    .fill(palette.raised)
                     .overlay(
                         RoundedRectangle(cornerRadius: 12)
-                            .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                            .stroke(palette.border, lineWidth: 1)
                     )
 
                 aspectPreview(
@@ -303,7 +304,7 @@ struct NewCanvasSheetView: View {
                 )
             }
             .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(assessment.isSupported ? Color.white.opacity(0.58) : Color.orange)
+            .foregroundStyle(assessment.isSupported ? palette.muted : Color.orange)
             .fixedSize(horizontal: false, vertical: true)
         }
     }

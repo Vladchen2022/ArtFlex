@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct GradientStopsEditor: View {
+    @Environment(\.interfacePalette) private var palette
     let settings: GradientSettings
     let followsCurrentColor: Bool
     let onAdd: () -> Void
@@ -14,11 +15,11 @@ struct GradientStopsEditor: View {
             HStack {
                 Text("颜色节点")
                     .font(.system(size: 10.5, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(0.76))
+                    .foregroundStyle(palette.text)
                 Spacer()
                 Text("\(settings.stops.count)/8")
                     .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(Color.white.opacity(0.46))
+                    .foregroundStyle(palette.muted)
                 Button("添加") { onAdd() }
                     .disabled(settings.stops.count >= GradientSettings.maximumStopCount)
                 Button("当前色渐隐") { onReset() }
@@ -42,13 +43,13 @@ struct GradientStopsEditor: View {
                 .frame(height: 18)
                 .overlay(
                     RoundedRectangle(cornerRadius: 5)
-                        .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 )
 
             if followsCurrentColor {
                 Text("首节点跟随当前颜色；编辑后转为独立渐变")
                     .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.46))
+                    .foregroundStyle(palette.muted)
             }
 
             ForEach(settings.stops) { stop in
@@ -68,7 +69,7 @@ struct GradientStopsEditor: View {
 
                     Text("\(Int((stop.position * 100).rounded()))%")
                         .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(Color.white.opacity(0.68))
+                        .foregroundStyle(palette.muted)
                         .frame(width: 34, alignment: .trailing)
 
                     Button {
@@ -83,10 +84,10 @@ struct GradientStopsEditor: View {
             }
         }
         .padding(8)
-        .background(Color.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+        .background(palette.field, in: RoundedRectangle(cornerRadius: 8))
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.white.opacity(0.07), lineWidth: 1)
+                .stroke(palette.border, lineWidth: 1)
         )
     }
 

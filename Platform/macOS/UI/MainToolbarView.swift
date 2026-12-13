@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct MainToolbarView: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var hostViewModel: WorkspaceViewModel
     @ObservedObject var editingViewModel: WorkspaceViewModel
     let openSettings: () -> Void
@@ -29,10 +30,10 @@ struct MainToolbarView: View {
         .frame(height: 24)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Color(red: 0.13, green: 0.13, blue: 0.14))
+        .background(palette.header)
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(Color.white.opacity(0.07))
+                .fill(palette.divider)
                 .frame(height: 1)
         }
     }
@@ -74,7 +75,7 @@ struct MainToolbarView: View {
             } label: {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.86))
+                    .foregroundStyle(palette.text)
                     .frame(width: 20, height: 18)
             }
             .buttonStyle(.plain)
@@ -169,20 +170,19 @@ struct MainToolbarView: View {
                 }
             }
         }
-        .environment(\.colorScheme, .dark)
     }
 
     private var documentTitle: some View {
         HStack(spacing: 10) {
             Text(hostViewModel.workspace.document.metadata.name)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.82))
+                .foregroundStyle(palette.text)
                 .lineLimit(1)
 
             Circle()
                 .fill(saveIndicatorColor)
                 .frame(width: 10, height: 10)
-                .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                .overlay(Circle().stroke(palette.border, lineWidth: 1))
                 .help(saveIndicatorDescription)
                 .accessibilityLabel(saveIndicatorDescription)
         }
@@ -195,7 +195,7 @@ struct MainToolbarView: View {
         case .saved:
             return .green
         case .notYetSaved:
-            return Color.white.opacity(0.45)
+            return palette.muted
         case .saving:
             return .blue
         }
@@ -216,7 +216,7 @@ struct MainToolbarView: View {
 
     private var divider: some View {
         Rectangle()
-            .fill(Color.white.opacity(0.1))
+            .fill(palette.divider)
             .frame(width: 1, height: 20)
     }
 
@@ -224,7 +224,7 @@ struct MainToolbarView: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.86))
+                .foregroundStyle(palette.text)
                 .frame(minWidth: 28)
                 .frame(height: 18)
         }
@@ -265,16 +265,16 @@ struct MainToolbarView: View {
                         .font(.system(size: 11, weight: .semibold))
                 }
             }
-            .foregroundStyle(Color.white.opacity(isOn ? 0.98 : 0.86))
+            .foregroundStyle(isOn ? palette.onAccent : palette.text)
             .padding(.horizontal, showsLabel ? 10 : 8)
             .frame(height: 24)
             .background(
                 RoundedRectangle(cornerRadius: 8)
-                    .fill(isOn ? Color.accentColor.opacity(0.92) : Color.white.opacity(0.09))
+                    .fill(isOn ? palette.accent : palette.button)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
-                    .stroke(isOn ? Color.accentColor.opacity(0.95) : Color.white.opacity(0.08), lineWidth: 1)
+                    .stroke(isOn ? palette.accent.opacity(0.95) : palette.border, lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
@@ -288,6 +288,7 @@ struct MainToolbarView: View {
 }
 
 private struct ToolbarCommitSlider: View {
+    @Environment(\.interfacePalette) private var palette
     let title: String
     @Binding var value: Double
     let range: ClosedRange<Double>
@@ -316,7 +317,7 @@ private struct ToolbarCommitSlider: View {
         HStack(spacing: 6) {
             Text(title)
                 .font(.system(size: 11))
-                .foregroundStyle(Color.white.opacity(0.68))
+                .foregroundStyle(palette.muted)
                 .fixedSize(horizontal: true, vertical: false)
 
             Slider(
@@ -332,7 +333,7 @@ private struct ToolbarCommitSlider: View {
 
             Text(valueText(localValue))
                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color.white.opacity(0.88))
+                .foregroundStyle(palette.text)
                 .frame(width: 36, alignment: .leading)
         }
         .onChange(of: value) { _, newValue in

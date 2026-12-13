@@ -14,6 +14,7 @@ private let snapshotCountBadgeTrailingPadding: CGFloat = 8
 private let snapshotCountBadgeReservedWidth: CGFloat = 28
 
 struct ToolSidebarView: View {
+    @Environment(\.interfacePalette) private var palette
     static let standardWidth: CGFloat = 152
     @ObservedObject var viewModel: WorkspaceViewModel
     @ObservedObject var hostViewModel: WorkspaceViewModel
@@ -34,7 +35,7 @@ struct ToolSidebarView: View {
                         switch entry.kind {
                         case .divider:
                             Rectangle()
-                                .fill(Color.white.opacity(0.08))
+                                .fill(palette.divider)
                                 .frame(width: 104, height: 1)
                                 .padding(.vertical, 8)
                         case .group(let groupID):
@@ -73,7 +74,7 @@ struct ToolSidebarView: View {
         .padding(.horizontal, 8)
         .frame(width: Self.standardWidth)
         .frame(maxHeight: .infinity)
-        .background(Color(red: 0.13, green: 0.13, blue: 0.14))
+        .background(palette.header)
         .disabled(!viewModel.isSimplePainting && viewModel.isWorkflowAdjustmentActive)
     }
 
@@ -104,19 +105,19 @@ struct ToolSidebarView: View {
                     .fill(
                         hostViewModel.isGeneratorStrokeModeEnabled || hostViewModel.isGeneratorRegionSelectionArmed
                             ? Color.green
-                            : Color.white.opacity(0.25)
+                            : palette.disabled
                     )
                     .frame(width: 8, height: 8)
             }
-            .foregroundStyle(Color.white.opacity(0.9))
+            .foregroundStyle(palette.text)
             .padding(.horizontal, sidebarButtonHorizontalPadding)
             .frame(width: sidebarButtonWidth, height: sidebarButtonHeight)
             .background(
                 RoundedRectangle(cornerRadius: sidebarButtonCornerRadius)
                     .fill(
                         hostViewModel.isGeneratorStrokeModeEnabled || hostViewModel.isGeneratorRegionSelectionArmed
-                            ? Color.accentColor.opacity(0.22)
-                            : Color.white.opacity(0.08)
+                            ? palette.selection
+                            : palette.button
                     )
             )
         }
@@ -142,14 +143,14 @@ struct ToolSidebarView: View {
                 Image(systemName: "camera.viewfinder")
                     .font(.system(size: sidebarButtonIconFontSize, weight: .semibold))
                     .frame(width: sidebarButtonLeadingIconWidth)
-                    .foregroundStyle(Color.white.opacity(0.9))
+                    .foregroundStyle(palette.text)
 
                 Text("快照保存")
                     .font(.system(size: sidebarButtonLabelFontSize, weight: .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(1)
                     .layoutPriority(1)
-                    .foregroundStyle(Color.white.opacity(0.9))
+                    .foregroundStyle(palette.text)
 
                 Spacer(minLength: 0)
             }
@@ -163,25 +164,20 @@ struct ToolSidebarView: View {
                 RoundedRectangle(cornerRadius: sidebarButtonCornerRadius)
                     .fill(
                         hostViewModel.snapshotCompareSession == nil
-                            ? Color.white.opacity(0.08)
-                            : Color.accentColor.opacity(0.22)
+                            ? palette.button
+                            : palette.selection
                     )
             )
             .overlay(alignment: .trailing) {
                 Text("\(hostViewModel.savedSnapshotCount)")
                     .font(.system(size: 9, weight: .bold, design: .rounded))
-                    .foregroundStyle(Color.white.opacity(hostViewModel.savedSnapshotCount == 0 ? 0.48 : 0.92))
+                    .foregroundStyle(hostViewModel.savedSnapshotCount == 0 ? palette.muted : palette.text)
                     .frame(minWidth: 10)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 2)
                     .fixedSize(horizontal: true, vertical: true)
                     .background(
-                        Capsule()
-                            .fill(
-                                hostViewModel.snapshotCompareSession == nil
-                                    ? Color.white.opacity(0.12)
-                                    : Color.white.opacity(0.18)
-                            )
+                        Capsule().fill(palette.raised)
                     )
                     .padding(.trailing, snapshotCountBadgeTrailingPadding + 23)
             }
@@ -192,7 +188,7 @@ struct ToolSidebarView: View {
             } label: {
                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold))
                     .frame(width: 24, height: sidebarButtonHeight)
-                    .background(Color.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                    .background(palette.field, in: RoundedRectangle(cornerRadius: 6))
             }
             .buttonStyle(.plain).accessibilityLabel("查看快照与对比")
             .help("打开快照对比与管理")
@@ -222,14 +218,14 @@ struct ToolSidebarView: View {
                         Spacer(minLength: 10)
                         Text("\(hostViewModel.savedSnapshotCount)/6")
                             .font(.system(size: 11, weight: .bold, design: .rounded))
-                            .foregroundStyle(Color.white.opacity(0.65))
+                            .foregroundStyle(palette.muted)
                     }
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(palette.text)
                     .padding(.horizontal, 10)
                     .frame(width: 188, height: 32)
                     .background(
                         RoundedRectangle(cornerRadius: 8)
-                            .fill(Color.white.opacity(0.08))
+                            .fill(palette.button)
                     )
                 }
                 .buttonStyle(.plain)
@@ -246,7 +242,7 @@ struct ToolSidebarView: View {
                         Image(systemName: "trash")
                             .font(.system(size: 11, weight: .bold))
                     }
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(palette.text)
                     .padding(.horizontal, 10)
                     .frame(width: 188, height: 32)
                     .background(
@@ -259,7 +255,7 @@ struct ToolSidebarView: View {
             }
             .padding(8)
             .frame(width: 204)
-            .background(Color(red: 0.16, green: 0.16, blue: 0.17))
+            .background(palette.dialog)
         }
         .disabled(
             hostViewModel.ideationSession != nil
@@ -289,26 +285,26 @@ struct ToolSidebarView: View {
                 Image(systemName: "square.grid.2x2")
                     .font(.system(size: sidebarButtonIconFontSize, weight: .semibold))
                     .frame(width: sidebarButtonLeadingIconWidth)
-                    .foregroundStyle(Color.white.opacity(0.9))
+                    .foregroundStyle(palette.text)
 
                 Text("方案试探")
                     .font(.system(size: sidebarButtonLabelFontSize, weight: .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.95)
-                    .foregroundStyle(Color.white.opacity(0.9))
+                    .foregroundStyle(palette.text)
 
                 Spacer(minLength: sidebarButtonTrailingGap)
 
                 Circle()
                     .fill(
                         hostViewModel.snapshotCompareSession != nil
-                            ? Color.white.opacity(0.16)
-                            : (hostViewModel.ideationSession == nil ? Color.white.opacity(0.25) : Color.accentColor)
+                            ? palette.button
+                            : (hostViewModel.ideationSession == nil ? palette.disabled : palette.accent)
                     )
                     .frame(width: 8, height: 8)
                     .overlay(
                         Circle()
-                            .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                            .stroke(palette.border, lineWidth: 1)
                     )
             }
             .padding(.horizontal, sidebarButtonHorizontalPadding)
@@ -317,8 +313,8 @@ struct ToolSidebarView: View {
                 RoundedRectangle(cornerRadius: sidebarButtonCornerRadius)
                     .fill(
                         hostViewModel.snapshotCompareSession != nil
-                            ? Color.white.opacity(0.05)
-                            : (hostViewModel.ideationSession == nil ? Color.white.opacity(0.08) : Color.accentColor.opacity(0.22))
+                            ? palette.raised
+                            : (hostViewModel.ideationSession == nil ? palette.button : palette.selection)
                     )
             )
         }
@@ -350,13 +346,13 @@ struct ToolSidebarView: View {
                 Image(systemName: "chart.bar.xaxis")
                     .font(.system(size: sidebarButtonIconFontSize, weight: .semibold))
                     .frame(width: sidebarButtonLeadingIconWidth)
-                    .foregroundStyle(Color.white.opacity(0.9))
+                    .foregroundStyle(palette.text)
 
                 Text("绘画数据")
                     .font(.system(size: sidebarButtonLabelFontSize, weight: .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.95)
-                    .foregroundStyle(Color.white.opacity(0.9))
+                    .foregroundStyle(palette.text)
 
                 Spacer(minLength: sidebarButtonTrailingGap)
             }
@@ -364,7 +360,7 @@ struct ToolSidebarView: View {
             .frame(width: sidebarButtonWidth, height: sidebarButtonHeight)
             .background(
                 RoundedRectangle(cornerRadius: sidebarButtonCornerRadius)
-                    .fill(showsDrawingStatsPopover ? Color.accentColor.opacity(0.22) : Color.white.opacity(0.08))
+                    .fill(showsDrawingStatsPopover ? palette.selection : palette.button)
             )
         }
         .buttonStyle(.plain)
@@ -389,13 +385,13 @@ struct ToolSidebarView: View {
                 Image(systemName: "record.circle")
                     .font(.system(size: sidebarButtonIconFontSize, weight: .semibold))
                     .frame(width: sidebarButtonLeadingIconWidth)
-                    .foregroundStyle(Color.white.opacity(0.9))
+                    .foregroundStyle(palette.text)
 
                 Text("录像工具")
                     .font(.system(size: sidebarButtonLabelFontSize, weight: .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.95)
-                    .foregroundStyle(Color.white.opacity(0.9))
+                    .foregroundStyle(palette.text)
 
                 Spacer(minLength: sidebarButtonTrailingGap)
 
@@ -408,7 +404,7 @@ struct ToolSidebarView: View {
                     .frame(width: 8, height: 8)
                     .overlay(
                         Circle()
-                            .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                            .stroke(palette.border, lineWidth: 1)
                     )
             }
             .padding(.horizontal, sidebarButtonHorizontalPadding)
@@ -418,7 +414,7 @@ struct ToolSidebarView: View {
                     .fill(
                         hostViewModel.ideationSession != nil || hostViewModel.snapshotCompareSession != nil
                             ? Color.orange.opacity(0.16)
-                            : Color.white.opacity(0.08)
+                            : palette.button
                     )
             )
         }
@@ -442,8 +438,7 @@ struct ToolSidebarView: View {
             )
             .padding(12)
             .frame(width: 320, height: min(620, max(260, windowHeight - 80)))
-            .background(Color(red: 0.16, green: 0.16, blue: 0.17))
-            .preferredColorScheme(.dark)
+            .background(palette.dialog)
         }
     }
 
@@ -468,6 +463,7 @@ struct ToolSidebarView: View {
 }
 
 private struct ToolSidebarGroupButton: View {
+    @Environment(\.interfacePalette) private var palette
     let group: ToolSidebarGroup
     @ObservedObject var shortcutSettings: AppShortcutSettingsStore
     let displayedTool: ToolKind
@@ -482,14 +478,14 @@ private struct ToolSidebarGroupButton: View {
                     Image(systemName: displayedTool.sidebarIconName)
                         .font(.system(size: sidebarButtonIconFontSize, weight: .semibold))
                         .frame(width: sidebarButtonLeadingIconWidth)
-                        .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.85))
+                        .foregroundStyle(isSelected ? palette.onAccent : palette.text)
 
                     Text(displayLabel)
                         .font(.system(size: sidebarButtonLabelFontSize, weight: .semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(group.isGrouped ? 0.82 : 0.95)
                         .layoutPriority(1)
-                        .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.9))
+                        .foregroundStyle(isSelected ? palette.onAccent : palette.text)
 
                     Spacer(minLength: sidebarButtonTrailingGap)
                 }
@@ -516,7 +512,7 @@ private struct ToolSidebarGroupButton: View {
                 } label: {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Color.white.opacity(0.58))
+                        .foregroundStyle(isSelected ? palette.onAccent : palette.muted)
                         .frame(width: 28, height: sidebarButtonHeight)
                         .contentShape(Rectangle())
                 }
@@ -529,7 +525,7 @@ private struct ToolSidebarGroupButton: View {
         .frame(width: sidebarButtonWidth, height: sidebarButtonHeight)
         .background(
             RoundedRectangle(cornerRadius: sidebarButtonCornerRadius)
-                .fill(isSelected ? Color.accentColor : Color.white.opacity(0.08))
+                .fill(isSelected ? palette.accent : palette.button)
         )
         .padding(.vertical, 4)
     }

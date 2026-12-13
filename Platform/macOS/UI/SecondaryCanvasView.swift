@@ -2,6 +2,7 @@ import SwiftUI
 
 /// A synchronized observation view. Editing, undo and file state belong to the primary document.
 struct SecondaryCanvasView: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var viewModel: WorkspaceViewModel
     @State private var zoom = 1.0
     var body: some View {
@@ -15,7 +16,7 @@ struct SecondaryCanvasView: View {
                 Button("适合") { zoom = 1 }
                 Button { viewModel.showsDualCanvas = false } label: { Image(systemName: "xmark") }
                     .accessibilityLabel("关闭同稿观察")
-            }.buttonStyle(.borderless).padding(8).background(Color.black.opacity(0.25))
+            }.buttonStyle(.borderless).padding(8).background(palette.field)
             GeometryReader { geometry in
                 let size = viewModel.workspace.document.canvasSize
                 let fit = min(max(1, geometry.size.width - 24) / Double(size.width), max(1, geometry.size.height - 24) / Double(size.height))
@@ -28,11 +29,10 @@ struct SecondaryCanvasView: View {
                         .allowsHitTesting(false)
                         .padding(12)
                         .frame(minWidth: geometry.size.width, minHeight: geometry.size.height)
-                }.background(Color(white: 0.22))
+                }.background(palette.backdrop)
             }
             Text("左侧绘画同步显示；本视图独立缩放与滚动。")
                 .font(.caption2).foregroundStyle(.secondary).padding(7)
         }
-        .environment(\.colorScheme, .dark)
     }
 }

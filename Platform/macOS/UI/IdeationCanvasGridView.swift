@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct IdeationCanvasGridView: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var hostViewModel: WorkspaceViewModel
     @ObservedObject var session: IdeationSessionState
 
@@ -51,7 +52,7 @@ struct IdeationCanvasGridView: View {
             .padding(outerPadding)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
-            .background(Color(red: 0.18, green: 0.18, blue: 0.19))
+            .background(palette.window)
         }
     }
 
@@ -99,7 +100,7 @@ struct IdeationCanvasGridView: View {
         .frame(height: controlsBarHeight)
         .background(
             RoundedRectangle(cornerRadius: 12)
-                .fill(Color.white.opacity(0.08))
+                .fill(palette.button)
         )
     }
 
@@ -119,16 +120,16 @@ struct IdeationCanvasGridView: View {
                             .padding(.vertical, 4)
                             .background(
                                 Capsule()
-                                    .fill(Color.accentColor.opacity(0.22))
+                                    .fill(palette.selection)
                             )
                     }
                 }
-                .foregroundStyle(Color.white.opacity(0.9))
+                .foregroundStyle(palette.text)
                 .padding(.horizontal, 10)
                 .frame(height: 30)
                 .background(
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(session.selectedBranchIndex == branch.index ? Color.accentColor.opacity(0.18) : Color.white.opacity(0.06))
+                        .fill(session.selectedBranchIndex == branch.index ? palette.selection : palette.raised)
                 )
             }
             .buttonStyle(.plain)
@@ -145,7 +146,7 @@ struct IdeationCanvasGridView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 12)
                         .stroke(
-                            session.selectedBranchIndex == branch.index ? Color.accentColor : Color.white.opacity(0.12),
+                            session.selectedBranchIndex == branch.index ? palette.accent : palette.border,
                             lineWidth: session.selectedBranchIndex == branch.index ? 2 : 1
                         )
                 )
@@ -160,7 +161,7 @@ struct IdeationCanvasGridView: View {
             HStack(spacing: 10) {
                 Label("当前仅临时放大查看 \(branch.title)，这不是主画布", systemImage: "rectangle.on.rectangle")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.92))
+                    .foregroundStyle(palette.text)
 
                 Spacer(minLength: 8)
 
@@ -192,7 +193,7 @@ struct IdeationCanvasGridView: View {
 
             Text("放大查看不会改变同步推进 / 差异推进状态，只是临时专注编辑当前小画布。")
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.72))
+                .foregroundStyle(palette.muted)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }

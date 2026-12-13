@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct GeneratorParameterPanel: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var viewModel: WorkspaceViewModel
 
     private var selectedKind: GeneratorKind {
@@ -17,10 +18,10 @@ struct GeneratorParameterPanel: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(selectedKind.displayName)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.white)
+                        .foregroundStyle(palette.text)
                     Text(generatorDescription)
                         .font(.system(size: 10))
-                        .foregroundStyle(Color.white.opacity(0.72))
+                        .foregroundStyle(palette.muted)
                 }
                 Spacer(minLength: 8)
                 Circle()
@@ -46,7 +47,7 @@ struct GeneratorParameterPanel: View {
                 }
             }
             .pickerStyle(.menu)
-            .foregroundStyle(Color.white)
+            .foregroundStyle(palette.text)
 
             generatorSlider(
                 title: "密度",
@@ -107,7 +108,7 @@ struct GeneratorParameterPanel: View {
                     viewModel.exitGeneratorMode()
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Color.white.opacity(0.72))
+                .foregroundStyle(palette.muted)
                 .disabled(!viewModel.isGeneratorStrokeModeEnabled && !viewModel.isGeneratorRegionSelectionArmed)
             }
         }
@@ -115,11 +116,10 @@ struct GeneratorParameterPanel: View {
         .frame(width: 310)
         .background(
             RoundedRectangle(cornerRadius: 14)
-                .fill(Color(red: 0.115, green: 0.12, blue: 0.135))
+                .fill(palette.dialog)
         )
-        .foregroundStyle(Color.white)
-        .tint(Color.accentColor)
-        .preferredColorScheme(.dark)
+        .foregroundStyle(palette.text)
+        .tint(palette.link)
     }
 
     private var generatorDescription: String {
@@ -145,7 +145,7 @@ struct GeneratorParameterPanel: View {
         HStack(spacing: 8) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.92))
+                .foregroundStyle(palette.text)
                 .frame(width: 54, alignment: .leading)
             Slider(
                 value: Binding(
@@ -157,7 +157,7 @@ struct GeneratorParameterPanel: View {
             Text("\(Int((value * 100).rounded()))%")
                 .font(.system(size: 10, weight: .semibold).monospacedDigit())
                 .frame(width: 36, alignment: .trailing)
-                .foregroundStyle(Color.white.opacity(0.72))
+                .foregroundStyle(palette.muted)
         }
     }
 }

@@ -2,6 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SnapshotCompareGridView: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var hostViewModel: WorkspaceViewModel
     @ObservedObject var session: SnapshotCompareSessionState
     @State private var draggedSnapshotID: UUID?
@@ -42,7 +43,7 @@ struct SnapshotCompareGridView: View {
             }
             .padding(outerPadding)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(red: 0.18, green: 0.18, blue: 0.19))
+            .background(palette.window)
         }
     }
 
@@ -51,10 +52,10 @@ struct SnapshotCompareGridView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("快照对比")
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(0.94))
+                    .foregroundStyle(palette.text)
                 Text("拖拽左侧快照到右侧 3 个对比位，右下角固定显示进入时冻结的当前画面。")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.62))
+                    .foregroundStyle(palette.muted)
             }
 
             Spacer(minLength: 10)
@@ -81,7 +82,7 @@ struct SnapshotCompareGridView: View {
         .frame(height: controlsBarHeight)
         .background(
             RoundedRectangle(cornerRadius: 12)
-                .fill(Color.white.opacity(0.08))
+                .fill(palette.button)
         )
     }
 
@@ -100,7 +101,7 @@ struct SnapshotCompareGridView: View {
             HStack {
                 Text("已保存快照")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.88))
+                    .foregroundStyle(palette.text)
                 Spacer(minLength: 8)
                 Text("\(hostViewModel.savedSnapshotCount)/6")
                     .font(.system(size: 11, weight: .bold, design: .rounded))
@@ -146,7 +147,7 @@ struct SnapshotCompareGridView: View {
                 HStack(spacing: 8) {
                     Text("快照 \(index)")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(0.9))
+                        .foregroundStyle(palette.text)
                     Spacer(minLength: 6)
                     if isSelected {
                         Text("已选")
@@ -170,11 +171,11 @@ struct SnapshotCompareGridView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 12)
-                    .fill(isSelected ? Color(red: 0.94, green: 0.35, blue: 0.58).opacity(0.14) : Color.white.opacity(0.06))
+                    .fill(isSelected ? Color(red: 0.94, green: 0.35, blue: 0.58).opacity(0.14) : palette.raised)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
-                    .stroke(isSelected ? Color(red: 0.94, green: 0.35, blue: 0.58) : Color.white.opacity(0.12), lineWidth: isSelected ? 2 : 1)
+                    .stroke(isSelected ? Color(red: 0.94, green: 0.35, blue: 0.58) : palette.border, lineWidth: isSelected ? 2 : 1)
             )
         }
         .buttonStyle(.plain)
@@ -184,7 +185,7 @@ struct SnapshotCompareGridView: View {
             } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(0.92))
+                    .foregroundStyle(palette.text)
                     .padding(6)
             }
             .buttonStyle(.plain)
@@ -200,30 +201,30 @@ struct SnapshotCompareGridView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("快照 \(index)")
                 .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(Color.white.opacity(0.4))
+                .foregroundStyle(palette.muted)
 
             RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.white.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [6, 5]))
+                .stroke(palette.border, style: StrokeStyle(lineWidth: 1, dash: [6, 5]))
                 .background(
                     RoundedRectangle(cornerRadius: 10)
-                        .fill(Color.white.opacity(0.03))
+                        .fill(palette.raised)
                 )
                 .frame(height: 118)
                 .overlay {
                     Text("等待保存")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.38))
+                        .foregroundStyle(palette.muted)
                 }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 12)
-                .fill(Color.white.opacity(0.04))
+                .fill(palette.raised)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                .stroke(palette.border, lineWidth: 1)
         )
     }
 
@@ -239,7 +240,7 @@ struct SnapshotCompareGridView: View {
             HStack(spacing: 8) {
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.9))
+                    .foregroundStyle(palette.text)
                 Spacer(minLength: 8)
                 if let assignedSnapshot,
                    let index = hostViewModel.savedSnapshotDisplayIndex(for: assignedSnapshot.id) {
@@ -249,7 +250,7 @@ struct SnapshotCompareGridView: View {
                         .padding(.vertical, 4)
                         .background(
                             Capsule()
-                                .fill((isSelected ? Color.accentColor : Color.white).opacity(isSelected ? 0.28 : 0.14))
+                                .fill((isSelected ? palette.accent : palette.text).opacity(isSelected ? 0.28 : 0.14))
                         )
                 }
             }
@@ -270,7 +271,7 @@ struct SnapshotCompareGridView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(Color.white.opacity(0.92))
+                            .foregroundStyle(palette.text)
                             .padding(8)
                     }
                     .buttonStyle(.plain)
@@ -282,12 +283,12 @@ struct SnapshotCompareGridView: View {
         .padding(8)
         .background(
             RoundedRectangle(cornerRadius: 12)
-                .fill(Color.white.opacity(0.06))
+                .fill(palette.raised)
         )
         .frame(height: canvasSize.height + compareCardChromeHeight)
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(isSelected ? Color.accentColor : Color.white.opacity(0.12), lineWidth: isSelected ? 2 : 1)
+                .stroke(isSelected ? palette.accent : palette.border, lineWidth: isSelected ? 2 : 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 12))
         .onTapGesture {
@@ -305,7 +306,7 @@ struct SnapshotCompareGridView: View {
             HStack(spacing: 8) {
                 Text("当前画面")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.9))
+                    .foregroundStyle(palette.text)
                 Spacer(minLength: 8)
                 Text("冻结")
                     .font(.system(size: 11, weight: .bold))
@@ -330,7 +331,7 @@ struct SnapshotCompareGridView: View {
         .padding(8)
         .background(
             RoundedRectangle(cornerRadius: 12)
-                .fill(Color.white.opacity(0.06))
+                .fill(palette.raised)
         )
         .frame(height: canvasSize.height + compareCardChromeHeight)
         .overlay(
@@ -370,10 +371,10 @@ struct SnapshotCompareGridView: View {
                 VStack(spacing: 8) {
                     Image(systemName: "photo.on.rectangle.angled")
                         .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.32))
+                        .foregroundStyle(palette.disabled)
                     Text(placeholderTitle)
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.4))
+                        .foregroundStyle(palette.muted)
                 }
             }
         }

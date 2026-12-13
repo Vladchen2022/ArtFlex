@@ -33,6 +33,7 @@ struct PatternTransparencyBackdrop: View {
 }
 
 struct PatternImportSheet: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var viewModel: WorkspacePatternImport
 
     var body: some View {
@@ -65,7 +66,7 @@ struct PatternImportSheet: View {
             .padding(.vertical, 14)
         }
         .frame(minWidth: 940, minHeight: 560)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(palette.dialog)
     }
 
     private var fileListColumn: some View {
@@ -86,7 +87,7 @@ struct PatternImportSheet: View {
                             .frame(maxWidth: .infinity, minHeight: 140)
                             .background(
                                 RoundedRectangle(cornerRadius: 10)
-                                    .fill(Color.black.opacity(0.03))
+                                    .fill(palette.field)
                             )
                     }
                 }
@@ -140,12 +141,12 @@ struct PatternImportSheet: View {
             .padding(.vertical, 8)
             .background(
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(isSelected ? Color.accentColor.opacity(0.16) : Color.black.opacity(0.03))
+                    .fill(isSelected ? palette.selection : palette.field)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(
-                        isSelected ? Color.accentColor.opacity(0.9) : Color.black.opacity(0.06),
+                        isSelected ? palette.accent.opacity(0.9) : palette.field,
                         lineWidth: 1
                     )
             )
@@ -226,13 +227,13 @@ struct PatternImportSheet: View {
                 }
                 .buttonStyle(.borderless)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color.accentColor.opacity(viewModel.patternImportCurrentEraseMaskData == nil ? 0.45 : 0.92))
+                .foregroundStyle(palette.link.opacity(viewModel.patternImportCurrentEraseMaskData == nil ? 0.45 : 0.92))
                 .disabled(viewModel.patternImportCurrentEraseMaskData == nil)
             }
 
             ZStack {
                 RoundedRectangle(cornerRadius: 12)
-                    .fill(Color.black.opacity(0.04))
+                    .fill(palette.field)
 
                 if viewModel.patternImportSheetState.recipe.mode == .transparentMonochrome {
                     PatternTransparencyBackdrop(squareSize: 12)
@@ -256,7 +257,7 @@ struct PatternImportSheet: View {
             }
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
-                    .stroke(Color.black.opacity(0.06), lineWidth: 1)
+                    .stroke(palette.border, lineWidth: 1)
             )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -274,7 +275,7 @@ struct PatternImportSheet: View {
 
             ZStack {
                 RoundedRectangle(cornerRadius: 12)
-                    .fill(Color.black.opacity(0.04))
+                    .fill(palette.field)
 
                 if usesCheckerboard {
                     PatternTransparencyBackdrop(squareSize: 12)
@@ -290,7 +291,7 @@ struct PatternImportSheet: View {
             }
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
-                    .stroke(Color.black.opacity(0.06), lineWidth: 1)
+                    .stroke(palette.border, lineWidth: 1)
             )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -417,16 +418,16 @@ struct PatternImportSheet: View {
         } label: {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(isSelected ? Color.white : Color.primary.opacity(0.76))
+                .foregroundStyle(isSelected ? palette.onAccent : palette.text)
                 .frame(maxWidth: .infinity, minHeight: 30)
                 .background(
                     RoundedRectangle(cornerRadius: 10)
-                        .fill(isSelected ? Color.accentColor.opacity(0.92) : Color.black.opacity(0.05))
+                        .fill(isSelected ? palette.accent : palette.field)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 10)
                         .stroke(
-                            isSelected ? Color.accentColor.opacity(0.98) : Color.black.opacity(0.08),
+                            isSelected ? palette.accent.opacity(0.98) : palette.field,
                             lineWidth: 1
                         )
                 )
@@ -442,16 +443,16 @@ struct PatternImportSheet: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(isSelected ? Color.white : Color.primary.opacity(0.76))
+                .foregroundStyle(isSelected ? palette.onAccent : palette.text)
                 .frame(maxWidth: .infinity, minHeight: 30)
                 .background(
                     RoundedRectangle(cornerRadius: 10)
-                        .fill(isSelected ? Color.accentColor.opacity(0.92) : Color.black.opacity(0.05))
+                        .fill(isSelected ? palette.accent : palette.field)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 10)
                         .stroke(
-                            isSelected ? Color.accentColor.opacity(0.98) : Color.black.opacity(0.08),
+                            isSelected ? palette.accent.opacity(0.98) : palette.field,
                             lineWidth: 1
                         )
                 )

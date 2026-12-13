@@ -25,6 +25,7 @@ struct ManagedColorProfilePicker: View {
 }
 
 struct ColorManagementSheet: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var viewModel: WorkspaceViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var profile = ManagedRGBProfile.sRGB
@@ -46,7 +47,8 @@ struct ColorManagementSheet: View {
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("启用校样") { viewModel.colorProofProfile = profile; dismiss() }.keyboardShortcut(.defaultAction)
             }
-        }.padding(24).frame(width: 490).onAppear { profile = viewModel.colorProofProfile ?? .sRGB }
+        }.padding(24).frame(width: 490)
+            .background(palette.dialog).onAppear { profile = viewModel.colorProofProfile ?? .sRGB }
     }
 }
 

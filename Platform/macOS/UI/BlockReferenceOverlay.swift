@@ -1098,6 +1098,7 @@ func blockReferenceGizmoPopupViewportPoint(
 }
 
 struct BlockReferenceHUD: View {
+    @Environment(\.interfacePalette) private var palette
     let scene: BlockReferenceScene
     let editorState: BlockReferenceEditorState
     let onCancel: () -> Void
@@ -1124,10 +1125,10 @@ struct BlockReferenceHUD: View {
                 .buttonStyle(.borderless)
                 .font(.system(size: 10, weight: .semibold))
         }
-        .foregroundStyle(Color.white)
+        .foregroundStyle(palette.text)
         .padding(.horizontal, 12)
         .frame(height: 32)
-        .background(Capsule().fill(Color.black.opacity(0.68)))
+        .background(Capsule().fill(palette.dialog.opacity(0.96)).overlay(Capsule().strokeBorder(palette.border)))
         .frame(maxWidth: 820)
     }
 }

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct StoredBranchesSheet: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var viewModel: WorkspaceViewModel
     @State private var name = "新方案"
     @State private var selection: UUID?
@@ -39,6 +40,7 @@ struct StoredBranchesSheet: View {
             }.disabled(viewModel.branches.isBusy)
             HStack { Spacer(); Button("关闭") { viewModel.branches.isPresented = false }.keyboardShortcut(.cancelAction) }
         }.padding(22).frame(width: 620)
+            .background(palette.dialog)
             .onChange(of: selection) { _, _ in if let selected { name = selected.name } }
     }
 }

@@ -1061,18 +1061,15 @@ struct CanvasContainerView: View {
 }
 
 private struct CanvasWorkspaceBackdrop: View {
-    private let baseColor = Color(
-        red: 136.0 / 255.0,
-        green: 136.0 / 255.0,
-        blue: 136.0 / 255.0
-    )
+    @Environment(\.interfacePalette) private var palette
     private let majorGridSpacing: CGFloat = 100
     private let minorGridSpacing: CGFloat = 50
-    private let majorGridColor = Color.white.opacity(0.16)
-    private let minorGridColor = Color.white.opacity(0.08)
     private let gridLineThickness: CGFloat = 1
 
     var body: some View {
+        let baseColor = palette.backdrop
+        let majorGridColor = palette.majorGrid
+        let minorGridColor = palette.grid
         Canvas(opaque: true, colorMode: .nonLinear, rendersAsynchronously: true) { context, size in
             context.fill(
                 Path(CGRect(origin: .zero, size: size)),
@@ -1389,6 +1386,7 @@ private struct DebugLassoPathOverlay: View {
 }
 
 private struct CanvasRotationHUD: View {
+    @Environment(\.interfacePalette) private var palette
     let angleDegrees: Double
     let isLocked: Bool
     let onReset: () -> Void
@@ -1397,21 +1395,21 @@ private struct CanvasRotationHUD: View {
         HStack(spacing: 10) {
             Image(systemName: "rotate.3d")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.82))
+                .foregroundStyle(palette.muted)
 
             Text("\(formattedAngle)")
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(palette.text)
 
             Button(action: onReset) {
                 Text("回正")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(palette.text)
                     .padding(.horizontal, 8)
                     .frame(height: 24)
                     .background(
                         RoundedRectangle(cornerRadius: 7)
-                            .fill(Color.white.opacity(0.12))
+                            .fill(palette.button)
                     )
             }
             .buttonStyle(.plain)
@@ -1423,7 +1421,8 @@ private struct CanvasRotationHUD: View {
         .frame(height: 32)
         .background(
             Capsule()
-                .fill(Color.black.opacity(0.55))
+                .fill(palette.dialog.opacity(0.96))
+                .overlay(Capsule().strokeBorder(palette.border))
         )
     }
 
@@ -1435,6 +1434,7 @@ private struct CanvasRotationHUD: View {
 }
 
 private struct CanvasCropHUD: View {
+    @Environment(\.interfacePalette) private var palette
     let bounds: CanvasRect?
     let onApply: () -> Void
     let onCancel: () -> Void
@@ -1445,20 +1445,20 @@ private struct CanvasCropHUD: View {
         HStack(spacing: 10) {
             Image(systemName: "crop")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.82))
+                .foregroundStyle(palette.muted)
 
             Text(sizeText)
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(palette.text)
                 .frame(minWidth: 72)
 
             Text("保留框外像素")
                 .font(.system(size: 10))
-                .foregroundStyle(Color.white.opacity(0.8))
+                .foregroundStyle(palette.muted)
             if canExpand {
                 Button("展开保留区域", action: onExpand)
                     .buttonStyle(.plain)
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(palette.text)
                     .buttonTooltip("展开保留区域", help: "恢复裁剪框外的像素；保留裁剪后新画的内容")
             }
 
@@ -1468,8 +1468,8 @@ private struct CanvasCropHUD: View {
                     .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(Color.white)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.12)))
+            .foregroundStyle(palette.text)
+            .background(RoundedRectangle(cornerRadius: 6).fill(palette.button))
             .disabled(bounds == nil)
             .opacity(bounds == nil ? 0.4 : 1)
             .buttonTooltip("应用裁剪", help: "应用裁剪 (Enter)")
@@ -1480,13 +1480,13 @@ private struct CanvasCropHUD: View {
                     .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(Color.white)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.12)))
+            .foregroundStyle(palette.text)
+            .background(RoundedRectangle(cornerRadius: 6).fill(palette.button))
             .buttonTooltip("取消裁剪", help: "取消裁剪 (Esc)")
         }
         .padding(.horizontal, 12)
         .frame(height: 32)
-        .background(Capsule().fill(Color.black.opacity(0.62)))
+        .background(Capsule().fill(palette.dialog.opacity(0.96)).overlay(Capsule().strokeBorder(palette.border)))
     }
 
     private var sizeText: String {
@@ -2140,6 +2140,7 @@ private struct PerspectiveGuideOverlay: View {
 }
 
 private struct PerspectiveGuideHUD: View {
+    @Environment(\.interfacePalette) private var palette
     let guide: PerspectiveGuideState
     let onToggleLock: () -> Void
     let onClear: () -> Void
@@ -2161,10 +2162,10 @@ private struct PerspectiveGuideHUD: View {
             .buttonStyle(.borderless)
             .font(.system(size: 10, weight: .semibold))
         }
-        .foregroundStyle(Color.white)
+        .foregroundStyle(palette.text)
         .padding(.horizontal, 12)
         .frame(height: 32)
-        .background(Capsule().fill(Color.black.opacity(0.62)))
+        .background(Capsule().fill(palette.dialog.opacity(0.96)).overlay(Capsule().strokeBorder(palette.border)))
     }
 }
 
@@ -2301,6 +2302,7 @@ private struct CanvasPixelGridOverlay: View {
 }
 
 private struct FreeTransformHUD: View {
+    @Environment(\.interfacePalette) private var palette
     let isApplying: Bool
     let toolMode: FreeTransformToolMode
     let selectedMeshPointCount: Int
@@ -2318,23 +2320,23 @@ private struct FreeTransformHUD: View {
         HStack(spacing: 10) {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.82))
+                .foregroundStyle(palette.muted)
 
             Text(isApplying ? "应用中" : (toolMode == .mesh ? "网格变形" : "自由变形"))
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(palette.text)
 
             HStack(spacing: 2) {
                 transformModeButton(title: "自由", mode: .standard)
                 transformModeButton(title: "网格", mode: .mesh)
             }
             .padding(2)
-            .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 7))
+            .background(palette.field, in: RoundedRectangle(cornerRadius: 7))
 
             if toolMode == .mesh, !isApplying {
                 Text(selectedMeshPointCount > 0 ? "已选 \(selectedMeshPointCount) 点" : "Shift 多选")
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.72))
+                    .foregroundStyle(palette.muted)
                     .help("按住 Shift 点击可追加或移除四角锚点；拖动格内区域可局部变形")
             }
 
@@ -2369,12 +2371,12 @@ private struct FreeTransformHUD: View {
             Button(action: onApply) {
                 Text("应用")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(palette.text)
                     .padding(.horizontal, 8)
                     .frame(height: 24)
                     .background(
                         RoundedRectangle(cornerRadius: 7)
-                            .fill(Color.white.opacity(0.12))
+                            .fill(palette.button)
                     )
             }
             .buttonStyle(.plain)
@@ -2385,12 +2387,12 @@ private struct FreeTransformHUD: View {
             Button(action: onCancel) {
                 Text("取消")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(palette.text)
                     .padding(.horizontal, 8)
                     .frame(height: 24)
                     .background(
                         RoundedRectangle(cornerRadius: 7)
-                            .fill(Color.white.opacity(0.12))
+                            .fill(palette.button)
                     )
             }
             .buttonStyle(.plain)
@@ -2402,7 +2404,8 @@ private struct FreeTransformHUD: View {
         .frame(height: 32)
         .background(
             Capsule()
-                .fill(Color.black.opacity(0.55))
+                .fill(palette.dialog.opacity(0.96))
+                .overlay(Capsule().strokeBorder(palette.border))
         )
     }
 
@@ -2415,12 +2418,12 @@ private struct FreeTransformHUD: View {
         } label: {
             Text(title)
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(toolMode == mode ? 1 : 0.62))
+                .foregroundStyle(toolMode == mode ? palette.onAccent : palette.muted)
                 .padding(.horizontal, 8)
                 .frame(height: 20)
                 .background(
                     RoundedRectangle(cornerRadius: 5)
-                        .fill(toolMode == mode ? Color.accentColor.opacity(0.72) : Color.clear)
+                        .fill(toolMode == mode ? palette.accent : Color.clear)
                 )
         }
         .buttonStyle(.plain)
@@ -2436,11 +2439,11 @@ private struct FreeTransformHUD: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(isActive ? 1 : 0.78))
+                .foregroundStyle(isActive ? palette.onAccent : palette.text)
                 .frame(width: 24, height: 22)
                 .background(
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(isActive ? Color.accentColor.opacity(0.72) : Color.white.opacity(0.1))
+                        .fill(isActive ? palette.accent : palette.button)
                 )
         }
         .buttonStyle(.plain)
@@ -2450,6 +2453,7 @@ private struct FreeTransformHUD: View {
 }
 
 private struct GradientToolHUD: View {
+    @Environment(\.interfacePalette) private var palette
     let title: String
     let isApplying: Bool
     let onApply: () -> Void
@@ -2459,21 +2463,21 @@ private struct GradientToolHUD: View {
         HStack(spacing: 10) {
             Image(systemName: "sparkles")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.82))
+                .foregroundStyle(palette.muted)
 
             Text(title)
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(palette.text)
 
             Button(action: onApply) {
                 Text("应用")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(palette.text)
                     .padding(.horizontal, 8)
                     .frame(height: 24)
                     .background(
                         RoundedRectangle(cornerRadius: 7)
-                            .fill(Color.white.opacity(0.12))
+                            .fill(palette.button)
                     )
             }
             .buttonStyle(.plain)
@@ -2483,12 +2487,12 @@ private struct GradientToolHUD: View {
             Button(action: onCancel) {
                 Text("取消")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(palette.text)
                     .padding(.horizontal, 8)
                     .frame(height: 24)
                     .background(
                         RoundedRectangle(cornerRadius: 7)
-                            .fill(Color.white.opacity(0.12))
+                            .fill(palette.button)
                     )
             }
             .buttonStyle(.plain)
@@ -2499,7 +2503,8 @@ private struct GradientToolHUD: View {
         .frame(height: 32)
         .background(
             Capsule()
-                .fill(Color.black.opacity(0.55))
+                .fill(palette.dialog.opacity(0.96))
+                .overlay(Capsule().strokeBorder(palette.border))
         )
     }
 }
@@ -3577,6 +3582,7 @@ private struct CanvasDocumentShadow: View {
 }
 
 private struct PatternPlacementHUD: View {
+    @Environment(\.interfacePalette) private var palette
     let opacity: Float
     let onRotateLeft: () -> Void
     let onRotateRight: () -> Void
@@ -3600,7 +3606,7 @@ private struct PatternPlacementHUD: View {
 
             Text("透明")
                 .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.72))
+                .foregroundStyle(palette.muted)
             Slider(
                 value: Binding(
                     get: { Double(opacity) },
@@ -3623,10 +3629,10 @@ private struct PatternPlacementHUD: View {
         .padding(.vertical, 7)
         .background(
             Capsule()
-                .fill(Color.black.opacity(0.76))
-                .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
+                .fill(palette.dialog.opacity(0.96))
+                .overlay(Capsule().stroke(palette.border, lineWidth: 1))
         )
-        .foregroundStyle(Color.white.opacity(0.94))
+        .foregroundStyle(palette.text)
     }
 
     private func patternButton(

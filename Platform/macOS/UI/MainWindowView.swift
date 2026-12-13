@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct MainWindowView: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var viewModel: WorkspaceViewModel
     let presentationState: AppPresentationState
     let onCanvasReady: () -> Void
@@ -27,7 +28,7 @@ struct MainWindowView: View {
                 )
             }
         }
-        .background(Color(red: 0.11, green: 0.11, blue: 0.12))
+        .background(palette.window)
         .overlay(alignment: .top) {
             if let progress = viewModel.projectSaveProgress {
                 ProjectLoadingView(progress: progress, isSaving: true, cancel: viewModel.cancelProjectSave).padding(.top, 58)
@@ -127,6 +128,7 @@ enum WorkspaceInspectorLayout {
 }
 
 private struct SnapshotCompareWorkspaceShell: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var hostViewModel: WorkspaceViewModel
     @ObservedObject var session: SnapshotCompareSessionState
     let openSettings: () -> Void
@@ -157,7 +159,7 @@ private struct SnapshotCompareWorkspaceShell: View {
                         .frame(maxHeight: .infinity, alignment: .top)
                         .overlay(alignment: .trailing) {
                             Divider()
-                                .overlay(Color.white.opacity(0.08))
+                                .overlay(palette.divider)
                         }
                 }
 
@@ -176,7 +178,7 @@ private struct SnapshotCompareWorkspaceShell: View {
                         .frame(maxHeight: .infinity, alignment: .top)
                         .overlay(alignment: .leading) {
                             Divider()
-                                .overlay(Color.white.opacity(0.08))
+                                .overlay(palette.divider)
                         }
                         .allowsHitTesting(false)
                         .opacity(0.64)
@@ -191,6 +193,7 @@ private struct SnapshotCompareWorkspaceShell: View {
 }
 
 private struct StandardWorkspaceShell: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var viewModel: WorkspaceViewModel
     let openSettings: () -> Void
     let onCanvasReady: () -> Void
@@ -218,7 +221,7 @@ private struct StandardWorkspaceShell: View {
                         ToolSidebarView(viewModel: viewModel, hostViewModel: viewModel)
                             .frame(maxHeight: .infinity, alignment: .top)
                             .overlay(alignment: .trailing) {
-                                Divider().overlay(Color.white.opacity(0.08))
+                                Divider().overlay(palette.divider)
                             }
                     }
 
@@ -237,7 +240,7 @@ private struct StandardWorkspaceShell: View {
                             .disabled(viewModel.selectionRefinementDraft != nil || viewModel.textureAdjustmentSettings != nil)
                             .frame(maxHeight: .infinity, alignment: .top)
                             .overlay(alignment: .leading) {
-                                Divider().overlay(Color.white.opacity(0.08))
+                                Divider().overlay(palette.divider)
                             }
                     }
                 }
@@ -288,6 +291,7 @@ private struct StandardWorkspaceShell: View {
 }
 
 private struct IdeationWorkspaceShell: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var hostViewModel: WorkspaceViewModel
     @ObservedObject var session: IdeationSessionState
     let openSettings: () -> Void
@@ -311,7 +315,7 @@ private struct IdeationWorkspaceShell: View {
                         .frame(maxHeight: .infinity, alignment: .top)
                         .overlay(alignment: .trailing) {
                             Divider()
-                                .overlay(Color.white.opacity(0.08))
+                                .overlay(palette.divider)
                         }
                 }
 
@@ -328,7 +332,7 @@ private struct IdeationWorkspaceShell: View {
                         .frame(maxHeight: .infinity, alignment: .top)
                         .overlay(alignment: .leading) {
                             Divider()
-                                .overlay(Color.white.opacity(0.08))
+                                .overlay(palette.divider)
                         }
                 }
             }
@@ -351,20 +355,22 @@ private struct SettingsSheetPresenter: View {
                     settings: shortcutSettings,
                     onClose: presentationState.dismissSettingsSheet
                 )
+                .artFlexAppearance()
             }
     }
 }
 
 private struct WorkspaceStatusBarChrome: View {
+    @Environment(\.interfacePalette) private var palette
     let status: WorkspaceStatus?
 
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .leading) {
-                Color(red: 0.14, green: 0.14, blue: 0.15)
+                palette.header
                     .overlay(alignment: .top) {
                         Rectangle()
-                            .fill(Color.white.opacity(0.07))
+                            .fill(palette.divider)
                             .frame(height: 1)
                     }
 
@@ -378,6 +384,7 @@ private struct WorkspaceStatusBarChrome: View {
 }
 
 private struct WorkspaceOperationStatusBar: View {
+    @Environment(\.interfacePalette) private var palette
     let status: WorkspaceStatus?
     static let width: CGFloat = 340
 
@@ -401,11 +408,11 @@ private struct WorkspaceOperationStatusBar: View {
         if let shortcutLabel = status?.shortcutLabel, !shortcutLabel.isEmpty {
             Text(shortcutLabel)
                 .font(.system(size: 10, weight: .bold, design: .rounded))
-                .foregroundStyle(Color.white.opacity(0.45))
+                .foregroundStyle(palette.muted)
                 .frame(width: 62, height: 16)
                 .overlay(
                     RoundedRectangle(cornerRadius: 4)
-                        .stroke(Color.white.opacity(0.04), lineWidth: 1)
+                        .stroke(palette.border, lineWidth: 1)
                 )
         } else {
             Color.clear
@@ -420,9 +427,9 @@ private struct WorkspaceOperationStatusBar: View {
         case .error:
             return Color.red.opacity(0.95)
         case .info:
-            return Color.white.opacity(0.82)
+            return palette.text
         case nil:
-            return Color.white.opacity(0.5)
+            return palette.muted
         }
     }
 }

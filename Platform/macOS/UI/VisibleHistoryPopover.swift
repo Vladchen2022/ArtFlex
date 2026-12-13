@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct VisibleHistoryPopover: View {
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var viewModel: WorkspaceViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var scrubPosition = 0.0
@@ -20,12 +21,12 @@ struct VisibleHistoryPopover: View {
                 Spacer()
                 Text("最多保留 \(HistoryController.defaultMaxEntries) 步")
                     .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.muted)
             }
 
             Text("这里只显示撤销/重做的状态序列，不支持单独删除中间一步。")
                 .font(.system(size: 10))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.muted)
 
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 VStack(alignment: .leading, spacing: 3) {
@@ -35,7 +36,7 @@ struct VisibleHistoryPopover: View {
                     }
                 }
                 .font(.system(size: 10))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -44,7 +45,7 @@ struct VisibleHistoryPopover: View {
             if timeline.appliedEntries.isEmpty && timeline.redoEntries.isEmpty {
                 Text("当前还没有可预览的操作")
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.muted)
                     .frame(maxWidth: .infinity, minHeight: 90)
             } else {
                 VStack(alignment: .leading, spacing: 5) {
@@ -55,7 +56,7 @@ struct VisibleHistoryPopover: View {
                             .monospacedDigit()
                     }
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.muted)
 
                     HistoryScrubber(
                         value: Binding(
@@ -101,14 +102,15 @@ struct VisibleHistoryPopover: View {
 
             Text("最新操作在上方。点击眼睛或拖动滑块只会临时更新主画布；关闭窗口会恢复，点“应用此状态”才保留。")
                 .font(.system(size: 10))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
             Text("历史受内存及磁盘预算限制，关闭工程后清除；不替代保存和自动恢复。")
                 .font(.system(size: 9))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.muted)
         }
         .padding(14)
         .frame(width: 370)
+        .background(palette.dialog)
         .onAppear {
             viewModel.prepareVisibleHistoryPresentation()
             scrubPosition = Double(previewCount)
@@ -157,21 +159,21 @@ struct VisibleHistoryPopover: View {
                         .lineLimit(1)
                     Text(entry.createdAt, style: .time)
                         .font(.system(size: 9))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.muted)
                 }
 
                 Spacer(minLength: 8)
                 if !entry.affectedLayerIDs.isEmpty {
                     Text("\(entry.affectedLayerIDs.count) 层")
                         .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.muted)
                 }
             }
             .padding(.horizontal, 8)
             .frame(height: 38)
             .background(
                 RoundedRectangle(cornerRadius: 7)
-                    .fill(isPreviewed ? Color.green.opacity(0.1) : Color.primary.opacity(0.04))
+                    .fill(isPreviewed ? Color.green.opacity(0.1) : palette.raised)
             )
             .overlay {
                 if isPreviewed {
@@ -200,7 +202,7 @@ struct VisibleHistoryPopover: View {
             .frame(height: 38)
             .background(
                 RoundedRectangle(cornerRadius: 7)
-                    .fill(previewCount == 0 ? Color.green.opacity(0.1) : Color.primary.opacity(0.04))
+                    .fill(previewCount == 0 ? Color.green.opacity(0.1) : palette.raised)
             )
         }
         .buttonStyle(.plain)
